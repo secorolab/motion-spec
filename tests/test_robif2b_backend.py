@@ -82,7 +82,7 @@ def test_a_sensor_reading_has_one_writer_and_only_its_readers_need_it(
         if ir["computation"]["data_access"][row["id"]]["write"]["kind"] == "sensor"
     ]
     assert readings, "the real-world models carry an FT sensor; this checks nothing without one"
-    for header in (generated / "controller" / "headers").glob("motion_*.hpp"):
+    for header in (generated / "code" / "headers").glob("motion_*.hpp"):
         text = header.read_text()
         for reading in readings:
             assert f"shared.{reading} =" not in text, f"{header.name} writes '{reading}'"

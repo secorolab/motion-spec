@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shutil
 from dataclasses import dataclass
@@ -18,18 +19,23 @@ from uuid import uuid4
 
 import rdflib
 from rdflib import URIRef
-from rdflib.namespace import PROV, RDF
+from rdflib.namespace import PROV, RDF, SDO
 
 from motion_spec.setup import BUILD_TYPE, BUILD_TYPE_VARIABLE, build_jobs
 from motion_spec.utils import LOG_DIRECTORY, tee
 
 if TYPE_CHECKING:
+    from urllib.request import OpenerDirector
+
     from rdf_utils.models.prov import PackageInfo
 
     from motion_spec.rdf_parser.model import Model
 
 
 IMPORT_PACKAGES = {".scenex": "scene_dsl", ".fsm": "coord_dsl"}
+log = logging.getLogger(__name__)
+# the CLI prints a record with this extra as a step; details are DEBUG, shown with --verbose
+STEP = {"level": "step"}
 
 
 @dataclass
@@ -139,12 +145,18 @@ def load_model(model: Path, model_dir: Path) -> LoadedModel:
 
 
 def generate_model(
-    model: Path, generation: Path, *, stage: str = "code", env: dict[str, str] | None = None
+    model: Path,
+    generation: Path,
+    *,
+    stage: str = "code",
+    env: dict[str, str] | None = None,
+    resolver: OpenerDirector | None = None,
 ) -> Path:
     """Generate MODEL through IR or C++ code and return its generated-artifact directory.
 
     ENV is the environment the caller resolved; codegen looks for `stst` along its PATH, so a
-    workspace tool is found rather than whatever this process happens to have first.
+    workspace tool is found rather than whatever this process happens to have first. RESOLVER is
+    the installed opener; the sources it recorded opening are what the generation used remotely.
     """
     import coord_dsl
     from coord_dsl.generators.fsm import RENDERERS, gen_json
@@ -155,6 +167,7 @@ def generate_model(
         add_activity,
         add_agent,
         add_directory_location,
+        add_resolver_prov,
         capture_file_prov,
         create_bundle,
         get_py_pkg_info,
@@ -180,40 +193,51 @@ def generate_model(
     model_dir = generated / "model"
     generation_activity = URIRef(uuid4().urn)
     generation_started = datetime.now(UTC)
+    log.info("loading %s", model, extra=STEP)
     loaded = load_model(model, model_dir)
     dataset, fsm = loaded.dataset, loaded.fsm
+    for source, _, graph_id in loaded.imports:
+        log.debug("joined %s as %s (%d triples)", source, graph_id, len(dataset.graph(graph_id)))
     motion_spec = get_py_pkg_info("motion_spec").purl
     record = dataset.graph(create_bundle(dataset, motion_spec))
     roots = {generation.resolve(): add_directory_location(record, generation)}
     dsl = get_py_pkg_info("motion_spec_dsl").purl
     source_dir = generated / "source"
     source_dir.mkdir(parents=True)
+    log.info("keeping sources in %s", source_dir, extra=STEP)
     originals = keep_sources(dataset, record, source_dir, roots, generation_activity)
-    graph_files = {capture_file_prov(record, loaded.document, roots=roots): dsl}
     started = datetime.now(UTC)
-    written = {}
-    for source, _document, graph_id in loaded.imports:
-        path = model_dir / f"{source.name}.ld.json"
-        document_graphs = rdflib.Dataset()
-        document_graphs.add_graph(dataset.graph(graph_id))
-        document_graphs.serialize(destination=path, format="json-ld")
-        written[graph_id] = capture_file_prov(record, path, roots=roots)
-    if written:
+    # the DSL's document joined with the scene and FSM graphs; the other bundles are provenance
+    model_graphs = rdflib.Dataset()
+    for graph in dataset.graphs():
+        is_bundle = (graph.identifier, RDF.type, PROV.Bundle) in graph
+        if not is_bundle or (graph.identifier, PROV.wasAttributedTo, dsl) in graph:
+            model_graphs.add_graph(graph)
+    loaded.document.write_text(
+        model_graphs.serialize(format=DatasetFormat.JSON_LD, indent=2, auto_compact=True)
+    )
+    log.debug("wrote %s (%d graphs)", loaded.document, len(list(model_graphs.graphs())) - 1)
+    document = capture_file_prov(record, loaded.document, roots=roots)
+    if loaded.imports:
         load_transformation_prov(
             record,
-            set(written),
-            set(written.values()),
+            {graph_id for _, _, graph_id in loaded.imports},
+            {document},
             add_package(record, "motion_spec"),
             started=started,
             ended=datetime.now(UTC),
         )
-        graph_files.update(dict.fromkeys(written.values(), motion_spec))
+    graph_files = {document: dsl}
     shapes = {str(o) for _, _, o, _ in dataset.quads((None, APP["constraints"], None, None))}
+    log.info("checking %d SHACL shape files", len(shapes), extra=STEP)
+    for shape in sorted(shapes):
+        log.debug("shapes %s", shape)
     try:
         check_shacl_constraints(dataset, dict.fromkeys(shapes, "turtle"))
     except SHACLViolation as exc:
         raise RuntimeError(f"generated RDF failed SHACL validation:\n{exc}") from exc
     ir_path = model_dir / "ir.json"
+    log.info("writing the IR", extra=STEP)
     started = datetime.now(UTC)
     ir_text = json.dumps(generate_ir(loaded.model, fsm), cls=DataclassJSONEncoder, indent=4)
     ir_path.write_text(ir_text)
@@ -232,6 +256,8 @@ def generate_model(
             format=DatasetFormat.JSON_LD, indent=2, auto_compact=True
         )
     )
+    log.debug("wrote %s", ir_path)
+    log.debug("wrote %s", derived_path)
     ir_entity = record_ir_generation(
         record,
         generation,
@@ -247,24 +273,20 @@ def generate_model(
         from motion_spec.generation.codegen import generate_code
         from motion_spec.setup import find_stst
 
-        controller_dir = generated / "controller"
-        controller_dir.mkdir()
+        code_dir = generated / "code"
+        code_dir.mkdir()
+        log.info("generating code in %s", code_dir, extra=STEP)
         started = datetime.now(UTC)
         stst = find_stst((env or {}).get("PATH")) or "stst"
         written_code = generate_code(
-            ir_path, controller_dir, generated / "contract", stst, fsm, generation.parent.name
+            ir_path, code_dir, generated / "contract", stst, fsm, generation.parent.name
         )
+        for path in written_code:
+            log.debug("wrote %s", path)
         record_code_generation(
             record,
             generation,
-            [
-                ir_entity,
-                *(
-                    written[graph_id]
-                    for source, _, graph_id in loaded.imports
-                    if source.suffix == ".fsm"
-                ),
-            ],
+            [ir_entity, document] if fsm else [ir_entity],
             written_code,
             started=started,
             ended=datetime.now(UTC),
@@ -281,7 +303,7 @@ def generate_model(
                     lambda graph, namespace=namespace, name=source.name: scene_gens.kdl_header(
                         graph, namespace, name
                     ),
-                    controller_dir / "headers" / header,
+                    code_dir / "headers" / header,
                     source_files=[Path(scene_gens.__file__).parent / scene_gens.KDL_TEMPLATE],
                 )
             else:
@@ -295,9 +317,10 @@ def generate_model(
                     lambda graph, fsm=loaded_document.fsm.uri, render=renderer: render(
                         gen_json(graph, fsm)
                     ),
-                    controller_dir / f"{loaded_document.fsm.name}.hpp",
+                    code_dir / f"{loaded_document.fsm.name}.hpp",
                     source_files=[Path(coord_dsl.__file__).parent / template],
                 )
+    log.info("recording provenance", extra=STEP)
     add_activity(
         record,
         generation_activity,
@@ -307,6 +330,7 @@ def generate_model(
         add_wall_instant(record, generation_started),
         add_wall_instant(record, datetime.now(UTC)),
     )
+    add_resolver_prov(record, resolver, generation_activity, roots=roots)
     for key in ("motion_spec_dsl", *loaded.bundles):
         tool = get_py_pkg_info(key).purl
         add_agent(record, tool, (PROV.SoftwareAgent,), key)
@@ -325,12 +349,18 @@ def keep_sources(
     """Copy into SOURCE_DIR every file a bundle of DATASET used, recording in RECORD each copy
     as generated by ACTIVITY and an alternate of its original; the originals.
 
-    Raises:
-        RuntimeError: two used files of one name differ.
+    The copies keep the layout their imports reach them by, so the kept model parses on its own:
+    a file in a package under `<package>/<path in it>`, every other file at its path from the
+    directory all of them share.
     """
     from rdf_utils.models.prov import add_entity, capture_file_prov, get_file_path
+    from rdf_utils.models.vocab import (
+        URI_PROV_EXT_PRED_REL_PATH,
+        URI_ROS_TYPE_PACKAGE,
+        URI_SPDX_SW_TYPE_PACKAGE,
+    )
 
-    originals = set()
+    used = {}
     for bundle in dataset.graphs():
         if (bundle.identifier, RDF.type, PROV.Bundle) not in bundle:
             continue
@@ -338,16 +368,28 @@ def keep_sources(
             path = get_file_path(bundle, original)
             if path is None or not path.is_file():
                 continue
-            kept = source_dir / path.name
-            if kept.exists() and kept.read_bytes() != path.read_bytes():
-                raise RuntimeError(f"generated source-name collision: {path.name}")
-            shutil.copy2(path, kept)
-            add_entity(record, original)
-            originals.add(original)
-            copy = capture_file_prov(record, kept, roots=roots)
-            record.add((copy, PROV.wasGeneratedBy, activity))
-            record.add((copy, PROV.alternateOf, original))
-    return originals
+            location = bundle.value(original, PROV.atLocation)
+            root = bundle.value(location, PROV.atLocation)
+            package = None
+            if {URI_SPDX_SW_TYPE_PACKAGE, URI_ROS_TYPE_PACKAGE} & set(
+                bundle.objects(root, RDF.type)
+            ):
+                rel_path = bundle.value(location, URI_PROV_EXT_PRED_REL_PATH)
+                package = Path(str(bundle.value(root, SDO.name)), str(rel_path))
+            used[original] = (path, package)
+    shared = Path(
+        os.path.commonpath([path.parent for path, package in used.values() if not package])
+    )
+    for original, (path, package) in used.items():
+        kept = source_dir / (package or path.relative_to(shared))
+        kept.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(path, kept)
+        log.debug("kept %s as %s", path, kept.relative_to(source_dir))
+        add_entity(record, original)
+        copy = capture_file_prov(record, kept, roots=roots)
+        record.add((copy, PROV.wasGeneratedBy, activity))
+        record.add((copy, PROV.alternateOf, original))
+    return set(used)
 
 
 def generation_document(dataset: rdflib.Dataset, dsl: URIRef) -> rdflib.Dataset:
@@ -375,14 +417,14 @@ def build_generation(
 
     ENV is what both cmake invocations run under; None inherits this process's.
     """
-    controller = generation / "generated" / "controller"
-    if not (controller / "CMakeLists.txt").is_file():
-        raise RuntimeError(f"generated CMake project not found: {controller}")
+    code = generation / "generated" / "code"
+    if not (code / "CMakeLists.txt").is_file():
+        raise RuntimeError(f"generated CMake project not found: {code}")
     build = generation / "build"
     configure = [
         "cmake",
         "-S",
-        str(controller),
+        str(code),
         "-B",
         str(build),
         # CMake's default is no build type, i.e. unoptimized
@@ -394,14 +436,20 @@ def build_generation(
         )
     from motion_spec.runs.provenance import record_build
 
-    log = generation / LOG_DIRECTORY / "console.log"
+    console = generation / LOG_DIRECTORY / "console.log"
+    compile_command = ["cmake", "--build", str(build), "--parallel", str(build_jobs(jobs))]
     started = datetime.now(UTC)
-    tee(configure, log=log, env=env)
-    tee(["cmake", "--build", str(build), "--parallel", str(build_jobs(jobs))], log=log, env=env)
+    log.info("configuring %s", code, extra=STEP)
+    log.debug("%s", " ".join(configure))
+    tee(configure, log=console, env=env)
+    log.info("compiling into %s", build, extra=STEP)
+    log.debug("%s", " ".join(compile_command))
+    tee(compile_command, log=console, env=env)
     executable = build / generation.parent.name
     if not executable.is_file():
         raise RuntimeError(f"controller executable not found after build: {executable}")
+    log.info("recording the build", extra=STEP)
     record_build(
-        generation / "generated", controller, executable, started=started, ended=datetime.now(UTC)
+        generation / "generated", code, executable, started=started, ended=datetime.now(UTC)
     )
     return executable

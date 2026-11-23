@@ -164,7 +164,7 @@ EPILOG = f"""\b
 ARTIFACTS
   generated/source/      Authored DSL inputs.
   generated/model/       JSON-LD graphs, FSM artifacts, and IR.
-  generated/controller/  Generated C++ and CMake project.
+  generated/code/        Generated C++ and CMake project.
   generated/contract/    Schema, frame layout, and frame-log protocol.
   generated/provenance/  Generation and derivation provenance.
   build/                 Reusable compiled controller.
@@ -229,7 +229,7 @@ def main(ctx: click.Context) -> None:
     if ctx.invoked_subcommand != "setup":
         from rdf_utils.resolver import install_resolver
 
-        install_resolver()
+        ctx.obj = install_resolver()
     handler = SayHandler()
     for name in TOOL_LOGGERS:
         logger = logging.getLogger(name)
@@ -272,6 +272,25 @@ def environment_options(command):
             "Shell file to source first; defaults to $MOTION_SPEC_ENV, "
             "then the nearest setup-motion-spec.bash above the generation."
         ),
+    )(command)
+
+
+def show_details(_ctx: click.Context, _param: click.Parameter, verbose: bool) -> None:
+    """With --verbose, motion-spec's DEBUG records print too: every file it writes or keeps,
+    every shape file it checks, every command it runs."""
+    if verbose:
+        logging.getLogger("motion_spec").setLevel(logging.DEBUG)
+
+
+def verbose_option(command):
+    """``-v/--verbose``, for every command that generates or builds."""
+    return click.option(
+        "-v",
+        "--verbose",
+        is_flag=True,
+        expose_value=False,
+        callback=show_details,
+        help="Also show each file written, shape file checked and command run.",
     )(command)
 
 
@@ -729,7 +748,9 @@ def show_check(check: HealthCheck, dependency_width: int, what_width: int) -> No
 @click.option(
     "--name", help="Name the generation tree under $MOTION_SPEC_GEN; defaults to the model's stem."
 )
-def gen(stage_or_model: str, model: Path | None, name: str | None) -> None:
+@verbose_option
+@click.pass_obj
+def gen(resolver, stage_or_model: str, model: Path | None, name: str | None) -> None:
     """Generate IR or C++ from a .robmot MODEL; CODE is the default stage."""
     from rdf_utils.constraints import ConstraintViolation
 
@@ -741,7 +762,8 @@ def gen(stage_or_model: str, model: Path | None, name: str | None) -> None:
     try:
         generation = new_generation(model, name)
         with mirrored_stderr(generation / LOG_DIRECTORY / "console.log"):
-            generate_model(model, generation, stage=stage)
+            generate_model(model, generation, stage=stage, resolver=resolver)
+            say("done", f"generated {generation}")
     except (
         ConstraintViolation,
         MissingAssets,
@@ -750,7 +772,6 @@ def gen(stage_or_model: str, model: Path | None, name: str | None) -> None:
         subprocess.CalledProcessError,
     ) as exc:
         raise pipeline_failure(exc, "generation failed") from exc
-    say("done", f"generated {generation}")
     click.echo(generation)
 
 
@@ -797,6 +818,7 @@ def stage_and_model(stage_or_model: str, model: Path | None) -> tuple[str, Path]
 )
 @click.option("-j", "--jobs", type=click.IntRange(min=1))
 @environment_options
+@verbose_option
 def build(
     generation: Path,
     prefixes: tuple[Path, ...],
@@ -812,33 +834,31 @@ def build(
     try:
         with mirrored_stderr(generation / LOG_DIRECTORY / "console.log"):
             executable = build_generation(generation, prefixes=prefixes, jobs=jobs, env=env)
+            say("done", f"built {executable}")
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         raise internal_failure("build failed", exc) from exc
-    say("done", f"built {executable}")
     click.echo(executable)
 
 
 @main.command()
-@click.argument("manifest", type=click.Path(exists=True, dir_okay=False, path_type=Path))
-def check(manifest: Path) -> None:
-    """Validate MANIFEST against its SHACL constraints."""
+@click.argument("document", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+def check(document: Path) -> None:
+    """Validate a model DOCUMENT against the SHACL shapes its graphs name."""
     with requirements_reported():
         from motion_spec_dsl.vocab import APP
         from rdf_utils.constraints import SHACLViolation, check_shacl_constraints
-        from rdf_utils.resolver import install_resolver
         from rdflib import Dataset
         from rdflib.util import guess_format
 
-    install_resolver()
     dataset = Dataset(default_union=True)
-    dataset.parse(str(manifest), format=guess_format(str(manifest)))
+    dataset.parse(str(document), format=guess_format(str(document)))
     shapes = {str(o) for _, _, o, _ in dataset.quads((None, APP["constraints"], None, None))}
     try:
         check_shacl_constraints(dataset, dict.fromkeys(shapes, "turtle"))
     except SHACLViolation as exc:
         click.echo(exc)
         raise click.exceptions.Exit(1) from exc
-    say("done", f"{manifest.name} conforms")
+    say("done", f"{document.name} conforms")
 
 
 @main.command()
@@ -953,7 +973,10 @@ def view(scenex: Path, config: Path | None, headless: bool) -> None:
 )
 @run_options
 @environment_options
+@verbose_option
+@click.pass_obj
 def run(
+    resolver,
     input: Path,
     prefixes: tuple[Path, ...],
     jobs: int | None,
@@ -984,7 +1007,7 @@ def run(
             env, environment_script = environment(env_script, no_env, generation)
             with mirrored_stderr(generation / LOG_DIRECTORY / "console.log"):
                 say("step", "generating")
-                generate_model(input, generation, stage="code", env=env)
+                generate_model(input, generation, stage="code", env=env, resolver=resolver)
                 say("step", "building")
                 executable = build_generation(generation, prefixes=prefixes, jobs=jobs, env=env)
                 say("done", f"built {executable}")

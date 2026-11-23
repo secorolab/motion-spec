@@ -51,9 +51,9 @@ def source_tree(tmp_path: Path) -> Path:
     )
     # A run runs what the generation's build generated.
     (tmp_path / "main").write_text("binary\n")
-    (path / "controller" / "headers").mkdir(parents=True)
-    (path / "controller" / "headers" / "runtime.hpp").write_text("// generated runtime\n")
-    (path / "controller" / "main.cpp").write_text("// generated main\n")
+    (path / "code" / "headers").mkdir(parents=True)
+    (path / "code" / "headers" / "runtime.hpp").write_text("// generated runtime\n")
+    (path / "code" / "main.cpp").write_text("// generated main\n")
     # motion-spec's bundle: the IR derived from the DSL's document, the controller sources from
     # the IR and the build's executable from them, which the runner and the verifier read back.
     dataset = Dataset()
@@ -68,7 +68,7 @@ def source_tree(tmp_path: Path) -> Path:
     ir = capture_file_prov(bundle, path / "model" / "ir.json", roots=roots)
     load_transformation_prov(bundle, [document], [ir], motion_spec, started=now, ended=now)
     sources = [
-        capture_file_prov(bundle, path / "controller" / name, roots=roots)
+        capture_file_prov(bundle, path / "code" / name, roots=roots)
         for name in ("headers/runtime.hpp", "main.cpp")
     ]
     load_transformation_prov(bundle, [ir], sources, motion_spec, started=now, ended=now)

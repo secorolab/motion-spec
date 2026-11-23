@@ -43,7 +43,7 @@ def test_each_run_names_its_own_shared_memory_blocks(tmp_path: Path, source_tree
     executable.chmod(0o755)
     # A run runs what its generation's build generated.
     now = datetime.now(UTC)
-    record_build(source_tree, source_tree / "controller", executable, started=now, ended=now)
+    record_build(source_tree, source_tree / "code", executable, started=now, ended=now)
     header = frame_log_pb.read_contract(source_tree / "contract" / frame_log_pb.HEADER_FILE).header
     schema_hash = header.schema_hash[:16]
 
@@ -67,7 +67,7 @@ def test_run_without_a_log_still_catalogs_itself(tmp_path: Path, source_tree: Pa
     executable.write_text(NOISY_EXECUTABLE.format(exit_code=0, source_log=""))
     executable.chmod(0o755)
     now = datetime.now(UTC)
-    record_build(source_tree, source_tree / "controller", executable, started=now, ended=now)
+    record_build(source_tree, source_tree / "code", executable, started=now, ended=now)
     run_dir = tmp_path / "runs" / "run-005"
 
     result = run_cataloged(
@@ -100,7 +100,7 @@ def test_a_run_cancelled_in_progress_stops_and_ends_canceled(
     )
     executable.chmod(0o755)
     now = datetime.now(UTC)
-    record_build(source_tree, source_tree / "controller", executable, started=now, ended=now)
+    record_build(source_tree, source_tree / "code", executable, started=now, ended=now)
     run_dir = tmp_path / "runs" / "run-006"
     # What `motion-spec cancel` does, from another handle on the run, while the program runs.
     asker = threading.Timer(3.0, lambda: rec_run(run_dir).cancel())

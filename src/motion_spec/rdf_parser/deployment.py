@@ -13,13 +13,14 @@ import tomllib
 from pathlib import Path
 
 from motion_spec_dsl.vocab import CSTR, ENV, EXEC, GEOM_ENT, MAP, SOSA
+from rdf_utils import MediaType
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import get_node_types
 from rdf_utils.models.geom_rel import relation_neighbors
-from rdf_utils.models.prov import get_linked_file_path
+from rdf_utils.models.prov import get_file_path
 from rdf_utils.models.vocab import URI_GEOM_TYPE_POSE, URI_GEOM_TYPE_RIGID_BODY
 from rdflib import URIRef
-from rdflib.namespace import PROV, RDF, SDO, SSN
+from rdflib.namespace import DCTERMS, PROV, RDF, SDO, SSN
 from scene_dsl.rdf_parser.kinematics import get_kinematic_mappings
 
 from motion_spec.rdf_parser import quantities
@@ -51,16 +52,15 @@ def platform_facts(graph) -> dict:
     """The execution platform the model in GRAPH declares, as one record every consumer reads.
 
     The authored node's IRI, its name, whether it is simulated, the backend serving it (None for
-    a simulation platform no backend serves) and the deployment config beside it, from the
-    location the DSL states for the file. Platform identity comes from here and is never
+    a simulation platform no backend serves) and the deployment config beside it, the one TOML
+    file entity the DSL's provenance locates. Platform identity comes from here and is never
     re-derived from the backend token or from substrings of an id. A reader of a generation reads
     it from the generation's model document; generation checks it with `read_platform`.
     """
     simulation = next(graph.subjects(RDF.type, EXEC.Simulation), None)
     context = simulation or next(graph.subjects(RDF.type, EXEC.RealWorld), None)
-    path = (
-        get_linked_file_path(graph, context, EXEC["has-config"]) if context is not None else None
-    )
+    config = next(graph.subjects(DCTERMS.format, MediaType.TOML.iri), None)
+    path = get_file_path(graph, config) if config is not None else None
     name = (
         str(graph.value(graph.value(simulation, SSN.deployedOnPlatform), SDO.name) or "")
         if simulation is not None
@@ -258,16 +258,12 @@ def config_poses(model, config: dict) -> list[dict]:
             position and an orientation of three numbers each.
     """
     entries = []
-    # other provenance in the dataset derives files too
     derived = {
         node
-        for context in model.graph.subjects(RDF.type, EXEC.ExecutionContext)
-        for config_file in model.graph.objects(context, PROV.wasDerivedFrom)
-        for node in model.graph.subjects(PROV.wasDerivedFrom, config_file)
+        for config in model.graph.subjects(DCTERMS.format, MediaType.TOML.iri)
+        for node in model.graph.subjects(PROV.wasDerivedFrom, config)
     }
     for node in derived:
-        if EXEC.ExecutionContext in get_node_types(model.graph, node):
-            continue
         key = str(model.graph.value(node, SDO.identifier))
         section = config
         for segment in key.split("."):

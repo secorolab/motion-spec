@@ -31,8 +31,9 @@ CONFIG_POSE = f"""
 @prefix app: <{APP}> .
 @prefix exec: <{EXEC}> .
 @prefix prov: <http://www.w3.org/ns/prov#> .
-app:demo-exec a exec:ExecutionContext ; exec:has-config app:demo-exec.config .
-app:demo-exec.config a prov:Entity ; prov:atLocation <file:///somewhere/robot.toml> .
+app:demo-exec a exec:ExecutionContext .
+app:demo-exec.config a prov:Entity ; prov:atLocation <file:///somewhere/robot.toml> ;
+    <http://purl.org/dc/terms/format> <https://www.iana.org/assignments/media-types/application/toml> .
 <{APP}shared/spec/look-at-table> prov:wasDerivedFrom app:demo-exec.config ;
     <https://schema.org/identifier> "poses.table" .
 """
@@ -65,8 +66,9 @@ def test_the_platform_is_read_from_the_model_with_the_config_it_states() -> None
         @prefix app: <{APP}> .
         @prefix exec: <{EXEC}> .
         @prefix prov: <http://www.w3.org/ns/prov#> .
-        app:demo-exec a exec:RealWorld ; exec:has-config app:demo-exec.config .
-        app:demo-exec.config a prov:Entity ; prov:atLocation <file:///somewhere/robot.toml> .
+        app:demo-exec a exec:RealWorld .
+        app:demo-exec.config a prov:Entity ; prov:atLocation <file:///somewhere/robot.toml> ;
+            <http://purl.org/dc/terms/format> <https://www.iana.org/assignments/media-types/application/toml> .
         """,
         format="turtle",
     )
@@ -118,7 +120,7 @@ def test_robot_config_must_cover_every_bound_device(tmp_path: Path, source: Path
             }
         )
     )
-    render_template(STST, ROBIF2B, "config_check", payload, source / "controller" / CONFIG_CHECK)
+    render_template(STST, ROBIF2B, "config_check", payload, source / "code" / CONFIG_CHECK)
     config = tmp_path / "robot.toml"
 
     with pytest.raises(RunnerError, match="robot config not found"):
@@ -159,7 +161,7 @@ def test_a_pose_the_model_reads_binds_its_section(tmp_path: Path, source: Path) 
             }
         )
     )
-    render_template(STST, ROBIF2B, "config_check", payload, source / "controller" / CONFIG_CHECK)
+    render_template(STST, ROBIF2B, "config_check", payload, source / "code" / CONFIG_CHECK)
     config = tmp_path / "robot.toml"
     pose = "[poses.home]\nposition = [0.1, 0.2, 0.3]\norientation = [0.0, 0.0, 0.0]\n"
 
@@ -192,7 +194,7 @@ def test_a_home_is_rejected_on_a_real_device(tmp_path: Path, source: Path) -> No
             }
         )
     )
-    render_template(STST, ROBIF2B, "config_check", payload, source / "controller" / CONFIG_CHECK)
+    render_template(STST, ROBIF2B, "config_check", payload, source / "code" / CONFIG_CHECK)
     config = tmp_path / "robot.toml"
 
     config.write_text(ARM_SECTION + "home = [0.0, 0.6, 3.14, -2.0, 0.0, 1.1, 1.57]\n")
@@ -233,7 +235,7 @@ def test_the_authored_device_decides_which_sections_the_config_needs(
             }
         )
     )
-    render_template(STST, ROBIF2B, "config_check", payload, source / "controller" / CONFIG_CHECK)
+    render_template(STST, ROBIF2B, "config_check", payload, source / "code" / CONFIG_CHECK)
     config = tmp_path / "robot.toml"
     config.write_text(ARM_SECTION + FT_SECTION)
     if missing:

@@ -205,7 +205,7 @@ def validate_robot_config(source_dir: Path, cwd: Path | None = None) -> None:
     reads baked in, so it reads the config file alone; run in CWD, which a relative config path
     is resolved against, as the program resolves it. A simulation ships none.
     """
-    check = source_dir / "controller" / CONFIG_CHECK
+    check = source_dir / "code" / CONFIG_CHECK
     if not check.is_file():
         return
     done = subprocess.run(

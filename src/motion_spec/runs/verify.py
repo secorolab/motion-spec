@@ -10,7 +10,6 @@ from rdf_utils.constraints import SHACLViolation, check_shacl_constraints
 from rdf_utils.models.prov import add_file_hash, get_file_path
 from rdf_utils.models.vocab import URI_PROV_EXT_TYPE_EXECUTION
 from rdf_utils.namespace import URL_MM_PROV_EXT_SHACL, URL_MM_PROV_SHACL, URL_SECORO_MM
-from rdf_utils.resolver import install_resolver
 from rdflib.namespace import DCTERMS, PROV, RDF
 
 from motion_spec.runs.provenance import (
@@ -79,7 +78,6 @@ def verify_run(run_dir: Path | str) -> Path:
     if errors:
         raise RecordError(run_dir, *errors)
 
-    install_resolver()
     provenance = generation_provenance(generated, provenance_path)
     rec = parse_rdf(rdflib.Dataset(default_union=True), rec_path)
     errors = [error for graph in rec.graphs() for error in rehash_errors(graph)]

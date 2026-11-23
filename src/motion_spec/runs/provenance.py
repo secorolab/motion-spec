@@ -15,7 +15,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from packageurl import PackageURL
-from rdf_utils import DatasetFormat
+from rdf_utils import DatasetFormat, MediaType
 from rdf_utils.models.prov import (
     PackageInfo,
     add_agent,
@@ -89,8 +89,6 @@ def generation_model(generated: Path):
     Raises:
         ValueError: the generation's provenance records no model document.
     """
-    from rdf_utils.resolver import install_resolver
-
     from motion_spec.rdf_parser.model import Model
 
     graph = read_generation_dataset(generated / GENERATION_DOCUMENT)
@@ -102,7 +100,6 @@ def generation_model(generated: Path):
     documents = [path for path in paths if path is not None]
     if not documents:
         raise ValueError(f"{generated}: its provenance records no model document")
-    install_resolver()
     dataset = Dataset(default_union=True)
     for path in documents:
         dataset.parse(path, format="json-ld")
@@ -117,6 +114,9 @@ def kept_sources(provenance: Graph) -> dict[Path, Node]:
     """
     kept = {}
     for copy in provenance.subjects(PROV.alternateOf):
+        # a cached download is an alternate too, but no step wrote it
+        if (copy, PROV.wasGeneratedBy, None) not in provenance:
+            continue
         path = get_file_path(provenance, copy)
         if path is None:
             raise ValueError(f"kept source '{copy}' has no location -- provenance is incomplete")
@@ -169,11 +169,8 @@ def add_delegation(graph: Graph, delegate: URIRef, responsible: URIRef, activity
 
 def read_generation_dataset(document: Path) -> Dataset:
     """The generation document as a dataset; empty when it has not been written yet."""
-    from rdf_utils.resolver import install_resolver
-
     dataset = Dataset(default_union=True)
     if Path(document).is_file():
-        install_resolver()
         dataset.parse(document, format="json-ld")
     return dataset
 
@@ -250,7 +247,7 @@ def record_build(
     }
     bundle = dataset.graph(create_bundle(dataset, get_py_pkg_info("motion_spec").purl))
     roots = {generated.parent.resolve(): add_directory_location(bundle, generated.parent)}
-    target = capture_file_prov(bundle, executable, roots=roots)
+    target = capture_file_prov(bundle, executable, roots=roots, fmt=MediaType.EXECUTABLE)
     activity = load_transformation_prov(
         bundle, sources, [target], add_package(bundle, "cmake"), started=started, ended=ended
     )
@@ -394,9 +391,8 @@ def record_execution(
     built = next(
         (
             entity
-            for entity in generation.subjects(PROV.atLocation)
-            if (entity, RDF.type, PROV.Location) not in generation
-            and get_file_path(generation, entity) == executable_path
+            for entity in generation.subjects(PROV.wasGeneratedBy)
+            if get_file_path(generation, entity) == executable_path
         ),
         None,
     )

@@ -67,7 +67,7 @@ def test_the_generation_document_conforms_to_the_prov_shapes(tmp_path: Path) -> 
         pytest.skip("metamodels is not in this checkout")
     pyshacl = __import__("pyshacl")
     generated = tmp_path / "generated"
-    controller = generated / "controller"
+    controller = generated / "code"
     (controller / "headers").mkdir(parents=True)
     written = [controller / "CMakeLists.txt", controller / "main.cpp", controller / "headers/r.hpp"]
     # Distinct bytes: a file is named by them, and one file is generated once.

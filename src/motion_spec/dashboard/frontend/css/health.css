@@ -1,0 +1,187 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de) */
+/* Author: Vamsi Kalagaturu */
+
+/* The health page. */
+
+.health {
+  max-width: 820px;
+}
+.health-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 20px 0 26px;
+}
+.health-verdict {
+  font: 13px var(--mono);
+  color: var(--good);
+}
+.health-verdict[data-ok="false"] {
+  color: var(--accent);
+}
+.health-spacer {
+  flex: 1;
+}
+.health-recheck {
+  padding: 5px 12px;
+  border: 1px solid var(--accent);
+  color: var(--accent);
+  font: 10px var(--mono);
+  letter-spacing: 0.08em;
+}
+.health-recheck:hover:enabled {
+  background: var(--accent-tint);
+}
+.health-recheck:disabled {
+  border-color: var(--line);
+  color: var(--dim);
+  cursor: default;
+}
+.health-state {
+  color: var(--dim);
+  font: 10px var(--mono);
+}
+.health-groups {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 28px;
+}
+.health-profile {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  padding: 0 2px 6px;
+  border-bottom: 1px solid var(--line);
+  color: var(--accent);
+  font: 11px var(--mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+.health-count {
+  color: var(--dim);
+  font-size: 10px;
+  letter-spacing: 0.04em;
+  text-transform: none;
+}
+.health-count[data-ok="false"] {
+  color: var(--accent);
+}
+.health-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 7px 2px;
+  border-bottom: 1px solid var(--rule);
+  font: 12px var(--mono);
+}
+.health-env {
+  flex: 1;
+  min-width: 0;
+  padding: 4px 6px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--text);
+  font: 12px var(--mono);
+}
+.health-env:hover {
+  border-color: var(--accent);
+}
+.health-action {
+  flex: none;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  background: var(--bg);
+  color: var(--muted);
+  font: 10px var(--mono);
+  letter-spacing: 0.08em;
+  cursor: pointer;
+}
+.health-action:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.health-mark {
+  flex: none;
+  width: 12px;
+  color: var(--good);
+}
+.health-mark:empty {
+  display: none;
+}
+.health-row[data-mark="fail"] .health-mark {
+  color: var(--accent);
+}
+.health-row[data-mark="absent"] {
+  color: var(--dim);
+}
+.health-row[data-mark="absent"] .health-mark,
+.health-row[data-mark="absent"] .health-key {
+  color: var(--dim);
+}
+.health-key {
+  flex: none;
+  color: var(--text);
+  white-space: nowrap;
+}
+.health-what {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dim);
+  font-size: 10px;
+  letter-spacing: 0.06em;
+}
+.health-what:empty {
+  display: none;
+}
+.health-value {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  direction: rtl;
+  color: var(--muted);
+  font-size: 11px;
+  text-align: right;
+}
+.health-value::-webkit-scrollbar {
+  display: none;
+}
+.health-fix {
+  display: grid;
+  gap: 4px;
+  padding: 7px 8px 9px 24px;
+  border-bottom: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--muted);
+  font: 11px var(--mono);
+  line-height: 1.45;
+}
+.health-fix > * {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  justify-self: start;
+}
+.health-fix code {
+  color: var(--accent);
+}
+.health-fix code::before {
+  content: "$ ";
+  color: var(--dim);
+}
+.health-fix a {
+  color: var(--text);
+  font-size: 10px;
+}
+.health-fix a:hover {
+  color: var(--accent);
+}
+
+

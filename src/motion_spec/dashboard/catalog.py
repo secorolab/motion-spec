@@ -45,7 +45,8 @@ from motion_spec.runs.verify import RecordError
 def generation_summary(path: Path) -> dict:
     layout = GenerationInfo(path, roots.GENERATIONS).layout
     provenance = read_generation_dataset(path / "generated" / GENERATION_DOCUMENT)
-    began = provenance.value(provenance.value(predicate=PROV.hadActivity), TIME.hasBeginning)
+    activity = next(provenance.objects(None, PROV.hadActivity), None)
+    began = provenance.value(activity, TIME.hasBeginning)
     created = provenance.value(began, TIME.inXSDDateTimeStamp)
     platform = generation_platform(path)
     source = next((path for path in kept_sources(provenance) if path.suffix == ".robmot"), None)
@@ -201,7 +202,9 @@ def generation_details(path: Path) -> dict:
     kept = kept_sources(provenance)
     robmot = next((source for source in kept if source.suffix == ".robmot"), None)
     try:
-        description = generation_model(generated).graph.value(predicate=URI_FSM_PRED_DESCRIPTION)
+        description = next(
+            generation_model(generated).graph.objects(None, URI_FSM_PRED_DESCRIPTION), None
+        )
     except ValueError:
         description = None
     constraints = authored_lines(robmot) if robmot else {}

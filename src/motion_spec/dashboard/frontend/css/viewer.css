@@ -1,0 +1,216 @@
+/* SPDX-License-Identifier: MPL-2.0 */
+/* SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de) */
+/* Author: Vamsi Kalagaturu */
+
+/* The source viewer and the drift diff. */
+
+.diff-state {
+  margin: 4px 0 16px;
+  color: var(--muted);
+  font: 12px var(--mono);
+}
+
+.diff-columns,
+.diff-row {
+  display: grid;
+  grid-template-columns: 46px minmax(0, 1fr) 46px minmax(0, 1fr);
+}
+
+.diff-columns {
+  gap: 0;
+}
+
+.diff-head {
+  grid-column: span 2;
+  overflow: hidden;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-bottom: 0;
+  background: var(--side);
+  color: var(--dim);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 10px var(--mono);
+}
+
+.diff-head + .diff-head {
+  border-left: 0;
+}
+
+.diff-body {
+  max-height: calc(100vh - 260px);
+  overflow: auto;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.diff-n {
+  padding: 1px 6px;
+  color: var(--dim);
+  text-align: right;
+  font: 11px/1.55 var(--code);
+  user-select: none;
+}
+
+.diff-text {
+  padding: 1px 8px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font: 11.5px/1.55 var(--code);
+}
+
+.diff-text[data-blank] {
+  background: #1b1c1e;
+}
+
+.diff-row[data-kind="delete"] .diff-left,
+.diff-row[data-kind="replace"] .diff-left {
+  background: var(--accent-tint);
+  color: var(--accent);
+}
+
+.diff-row[data-kind="insert"] .diff-right,
+.diff-row[data-kind="replace"] .diff-right {
+  background: #23302a;
+  color: var(--good);
+}
+
+
+/* explicit track: a grid item's auto min-width lets long lines push past the page */
+.viewer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-width: 0;
+}
+/* #content's top padding is inside the scrollport, so the viewer carries it */
+#content:has(.viewer) {
+  padding-top: 0;
+}
+.viewer-top {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  padding: 9px 0 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--bg);
+}
+.viewer-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 30px;
+}
+.viewer-heading .path {
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.syntax-state {
+  margin: 8px 0 0;
+  padding: 6px 9px;
+  background: var(--accent-tint);
+  color: var(--accent);
+  font: 11px var(--mono);
+  cursor: pointer;
+}
+#source-text {
+  min-width: 0;
+}
+#source-text .cm-editor {
+  height: auto;
+}
+#source-text .cm-scroller {
+  overflow: visible;
+  line-height: 1.6;
+}
+.plain-source {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: 12.5px/1.6 var(--code);
+}
+.open-with {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.open-with .bar {
+  display: flex;
+  align-items: stretch;
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+.open-with .bar > button,
+.open-with .split > button,
+.open-with #editor-choice summary {
+  display: flex;
+  align-items: center;
+  padding: 5px 11px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: 10px var(--mono);
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.open-with .bar > button + button,
+.open-with .bar > .split + button,
+.open-with #editor-choice,
+.open-with .bar > button:not([hidden]) + .split {
+  border-left: 1px solid var(--line);
+}
+.open-with .bar > button:hover,
+.open-with .split > button:hover {
+  background: var(--bg);
+  color: var(--text);
+}
+.open-with .is-primary {
+  color: var(--accent);
+}
+.open-with .is-primary:hover {
+  background: var(--accent-tint);
+}
+.open-with #save-source {
+  color: var(--accent);
+}
+.split,
+.split #editor-choice {
+  display: flex;
+  align-items: stretch;
+}
+.split #editor-choice summary {
+  flex: 1;
+  min-width: 0;
+  gap: 0;
+  justify-content: center;
+  padding: 5px 9px;
+}
+.split #editor-choice summary:hover,
+.split #editor-choice[open] summary {
+  background: var(--bg);
+  color: var(--text);
+}
+.split #editor-choice summary::after {
+  content: none;
+}
+.split #editor-choice summary svg {
+  width: 12px;
+  height: 12px;
+  fill: none;
+  stroke: var(--muted);
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.split #editor-choice summary:hover svg,
+.split #editor-choice[open] summary svg {
+  stroke: var(--accent);
+}
+.split #editor-choice[open] summary svg {
+  transform: rotate(180deg);
+}
+
+

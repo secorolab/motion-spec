@@ -209,7 +209,7 @@ function bindBrowserTools() {
       <option value="pinned">Pinned</option>
       <option value="running">Running</option>
       <option value="failed">Failed</option>
-      <option value="hardware">Hardware</option>
+      <option value="hardware">Real world</option>
       <option value="simulation">Simulation</option>
     </select>
     <select id="generation-sort" aria-label="Sort generations">
@@ -339,7 +339,7 @@ function bindGenerationConsole(page, path) {
 
 function factsMarkup(generation) {
   return [
-    fact("Runtime", generation.simulated ? "Simulated" : "Hardware", "fact-key"),
+    fact("Runtime", generation.simulated ? "Simulated" : "Real world", "fact-key"),
     fact("Platform", generation.platform, "fact-key fact-wide", generation.toolchain?.mujoco),
     fact("Backend", generation.backend, "", generation.toolchain?.wrapper),
     fact("Motions", generation.motions),

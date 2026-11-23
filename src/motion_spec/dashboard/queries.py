@@ -161,17 +161,24 @@ def run_query(run_dir: Path, sparql: str, offset: int = 0) -> dict:
     }
 
 
-def constructed_quads(dataset: rdflib.Dataset, rows: list) -> list:
+def constructed_quads(service: GraphService, rows: list) -> list:
     """A constructed graph's triples, each in the named graph it was read from."""
     # a derived triple is in no named graph
     return [
-        (*triple, next((graph_name(quad[3]) for quad in dataset.quads(triple)), "result"))
+        (
+            *triple,
+            next(
+                (graph_name(quad[3], service.labels) for quad in service.dataset.quads(triple)),
+                "result",
+            ),
+        )
         for triple in rows
     ]
 
 
-def selected_quads(dataset: rdflib.Dataset, rows: list) -> list:
+def selected_quads(service: GraphService, rows: list) -> list:
     """The quads about the IRIs a selection bound, plus the unbound terms joining two of them."""
+    dataset = service.dataset
     bound = {t for row in rows for t in row if isinstance(t, rdflib.URIRef)}
     # one hop only; a single answer's neighbourhood is Expand's
     joins: dict = {}
@@ -183,7 +190,7 @@ def selected_quads(dataset: rdflib.Dataset, rows: list) -> list:
                 joins.setdefault(term, set()).add(other)
     drawn = bound | {term for term, reached in joins.items() if len(reached) > 1}
     return [
-        (subject, predicate, obj, graph_name(context))
+        (subject, predicate, obj, graph_name(context, service.labels))
         for subject, predicate, obj, context in dataset.quads((None, None, None, None))
         if subject in drawn
         and (obj in drawn or isinstance(obj, rdflib.Literal) or predicate == rdflib.RDF.type)
@@ -206,10 +213,10 @@ def result_graph(service: GraphService, kind: str, rows: list) -> dict | None:
     quads_of = RESULT_QUADS.get(kind)
     if quads_of is None:
         return None
-    quads = quads_of(service.dataset, rows)
+    quads = quads_of(service, rows)
     if not quads or len(quads) > GRAPH_MAX_TRIPLES:
         return None
-    return classify_quads(quads, term_graphs(service.dataset))
+    return classify_quads(quads, term_graphs(service.dataset, service.labels))
 
 
 def curie(term, prefixes: dict) -> str | None:

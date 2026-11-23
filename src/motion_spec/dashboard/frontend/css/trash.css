@@ -64,6 +64,15 @@
 .trash-entries .item strong {
   font: 12px var(--mono);
 }
+/* listed under the trashed folder it came from, by its path inside it */
+.trash-entries .item.is-nested strong {
+  padding-left: 18px;
+  color: var(--muted);
+}
+.trash-entries .item.is-nested strong::before {
+  content: "↳ ";
+  color: var(--dim);
+}
 .trash-entries .item small {
   margin: 0;
   font: 10px var(--mono);

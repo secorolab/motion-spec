@@ -81,7 +81,13 @@ function rememberFold(path, open) {
 function renderSourceNode(node, depth, path, collapsed) {
   const branches = [...node.folders]
     .sort(([left], [right]) => left.localeCompare(right))
-    .map(([folder, child]) => {
+    .map(([name, only]) => {
+      let [folder, child] = [name, only];
+      // a chain of folders that hold one folder each reads as one row: bdd-dsl/docs/assets
+      while (!child.files.length && child.folders.size === 1) {
+        const [[next, inner]] = child.folders;
+        [folder, child] = [`${folder}/${next}`, inner];
+      }
       const inside = path ? `${path}/${folder}` : folder;
       const branch = document.createElement("details");
       branch.className = "source-node";
@@ -91,7 +97,12 @@ function renderSourceNode(node, depth, path, collapsed) {
       };
       branch.style.setProperty("--depth", depth);
       const summary = document.createElement("summary");
-      summary.append(icon("chevron-right", "fold-marker"), folder);
+      const label = Object.assign(document.createElement("span"), {
+        className: "group-name",
+        textContent: folder,
+        title: folder,
+      });
+      summary.append(icon("chevron-right", "fold-marker"), label);
       branch.append(summary, ...renderSourceNode(child, depth + 1, inside, collapsed));
       return branch;
     });

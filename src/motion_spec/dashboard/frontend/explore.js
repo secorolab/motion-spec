@@ -129,7 +129,12 @@ function renderRail() {
       tab.classList.toggle("active", index === state.query);
       tab.classList.toggle("draft", !entry.data);
       tab.title = entry.query;
-      tab.textContent = queryLabel(entry.query);
+      tab.append(
+        Object.assign(document.createElement("span"), {
+          className: "query-label",
+          textContent: queryLabel(entry.query),
+        }),
+      );
       tab.onclick = () => selectQuery(index);
       const close = document.createElement("span");
       close.className = "query-close";

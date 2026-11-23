@@ -65,12 +65,28 @@ export async function browseTrash() {
       .filter((entry) => entry.path.toLowerCase().includes(needle))
       .sort((left, right) => (newestFirst ? 1 : -1) * (when.get(right) - when.get(left)));
     const page = visible.slice(0, shown);
-    const days = Map.groupBy(page, (entry) => dayLabel(entry.deleted_at));
+    // an item trashed from inside a folder that is itself in the trash is listed under it
+    const parents = new Map(
+      page.map((entry) => [
+        entry,
+        page
+          .filter((other) => entry.path.startsWith(`${other.path}/`))
+          .sort((left, right) => right.path.length - left.path.length)[0],
+      ]),
+    );
+    const topOf = (entry) => (parents.get(entry) ? topOf(parents.get(entry)) : entry);
+    const nested = page
+      .filter((entry) => !parents.get(entry))
+      .flatMap((top) => [top, ...page.filter((entry) => entry !== top && topOf(entry) === top)]);
+    const days = Map.groupBy(nested, (entry) => dayLabel(topOf(entry).deleted_at));
     const rows = [...days].flatMap(([day, dayEntries]) => {
       const heading = document.createElement("span");
       heading.className = "eyebrow";
       heading.textContent = day;
-      return [heading, ...dayEntries.map((entry) => trashRow(entry, trashed, status, draw))];
+      return [
+        heading,
+        ...dayEntries.map((entry) => trashRow(entry, parents.get(entry), trashed, status, draw)),
+      ];
     });
     if (page.length < visible.length)
       rows.push(
@@ -112,23 +128,25 @@ function dayLabel(value) {
   });
 }
 
-function trashRow(entry, trashed, status, redraw) {
+function trashRow(entry, parent, trashed, status, redraw) {
   const row = document.createElement("div");
-  row.className = "item";
+  row.className = parent ? "item is-nested" : "item";
   const details = document.createElement("div");
   const label = document.createElement("strong");
-  label.textContent = entry.path;
+  label.textContent = parent ? entry.path.slice(parent.path.length + 1) : entry.path;
+  label.title = entry.path;
   const time = document.createElement("small");
   time.textContent = stampText(entry.deleted_at);
   details.append(label);
   const actions = document.createElement("div");
   actions.className = "trash-actions";
   const copy = document.createElement("button");
-  copy.textContent = "Copy";
+  copy.textContent = "Copy path";
   copy.onclick = () => copyText(`${state.roots.logs}/${entry.path}`);
   const restore = document.createElement("button");
-  restore.textContent = entry.exists ? "Path exists" : "Restore";
+  restore.textContent = "Restore";
   restore.disabled = entry.exists;
+  if (entry.exists) restore.title = "Something is already at this path; it is never overwritten";
   restore.onclick = async () => {
     restore.disabled = true;
     try {

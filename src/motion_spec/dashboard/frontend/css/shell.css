@@ -360,25 +360,52 @@ body.sidebar-collapsed .transport {
   border-bottom: 1px solid var(--rule);
 }
 
+/* folders and files share one row height */
 .source-node summary,
 .generation-group summary {
   display: flex;
+  min-height: 30px;
   align-items: center;
   gap: 6px;
   padding: 7px 14px 7px calc(14px + var(--depth, 0) * 12px);
   color: var(--accent);
   cursor: pointer;
   font: 10px var(--mono);
+  white-space: nowrap;
   list-style: none;
 }
 
 .generation-group summary {
   gap: 8px;
-  white-space: nowrap;
 }
 
 .generation-group .item {
-  padding-left: 26px;
+  padding-left: 30px;
+}
+
+/* the checkbox sits in the entry's left padding: shown on hover, and on every entry once
+   anything is picked */
+.generation-entry {
+  position: relative;
+}
+
+.generation-entry > .pick {
+  position: absolute;
+  top: 13px;
+  left: 11px;
+  z-index: 1;
+  opacity: 0;
+}
+
+.generation-entry:hover > .pick,
+.generation-entry > .pick:focus-visible,
+#browser:has(.pick:checked) .generation-entry > .pick {
+  opacity: 1;
+}
+
+.generation-entry.picked > .item {
+  background: var(--accent-tint);
+  color: var(--text);
 }
 
 .group-name {
@@ -413,15 +440,19 @@ body.sidebar-collapsed .transport {
 }
 
 .source-leaf .item {
+  display: flex;
+  min-height: 30px;
+  align-items: center;
   overflow: hidden;
-  padding-right: 40px;
-  padding-left: calc(26px + var(--depth) * 12px);
+  padding: 0 40px 0 calc(26px + var(--depth) * 12px);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .source-leaf .item-name-viewport {
   display: block;
+  flex: 1;
+  min-width: 0;
   overflow: hidden;
 }
 

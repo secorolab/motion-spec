@@ -4,6 +4,25 @@
 
 /* Controls shared across pages, scrollbars and narrow-window rules: last, to win on source order. */
 
+/* one clipped line: `normal` line-height cuts off descenders such as `_` */
+.plot-card header small,
+.graph-matches button,
+.legend-name,
+.group-name,
+.source-leaf .item,
+.health-what,
+.health-value,
+.diff-head,
+.viewer-heading .path,
+.generation-path .path,
+.source-file span,
+.lint-name,
+.lint-why,
+.run strong,
+.query-label {
+  line-height: 1.4;
+}
+
 .pick {
   display: inline-grid;
   place-content: center;
@@ -508,7 +527,7 @@ dialog.ask {
     padding: 24px 24px 130px;
   }
   #selection-actions {
-    right: 12px;
+    left: 50%;
     bottom: 12px;
   }
   .transport,

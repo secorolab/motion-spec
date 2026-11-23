@@ -6,7 +6,7 @@
 
 .explore {
   display: grid;
-  grid-template-columns: 190px minmax(0, 1fr);
+  grid-template-columns: 160px minmax(0, 1fr);
   gap: 12px;
   align-items: stretch;
   height: 100%;
@@ -51,6 +51,14 @@
   text-align: left;
   cursor: pointer;
   overflow: hidden;
+}
+/* one line; the whole query is the tab's title */
+.query-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .query-tab:hover {
   color: var(--text);

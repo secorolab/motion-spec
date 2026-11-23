@@ -217,6 +217,7 @@ def generation_details(path: Path) -> dict:
     details["source_files"] = [
         {
             "name": source.name,
+            "folder": str(source.parent.relative_to(generated / "source")),
             "path": str(source),
             "model": source == robmot,
             "workspace": workspace_twin(generated, provenance, copy) if source == robmot else None,
@@ -259,20 +260,24 @@ def read_generated(path: Path) -> dict:
     }
 
 
-def graph_name(context) -> str:
-    """A quad's named graph, named as compactly as it can be."""
+def graph_name(context, labels: dict[str, str]) -> str:
+    """A quad's named graph: its label in LABELS, else its IRI as compactly as it can be."""
     identifier = str(context)
-    return identifier.rstrip("/").rsplit("/", 1)[-1].rsplit("#", 1)[-1] or identifier
+    return (
+        labels.get(identifier)
+        or identifier.rstrip("/").rsplit("/", 1)[-1].rsplit("#", 1)[-1]
+        or identifier
+    )
 
 
-def term_graphs(dataset) -> dict[str, list[str]]:
-    """Term -> the named graphs it appears in, anywhere in the dataset.
+def term_graphs(dataset, labels: dict[str, str]) -> dict[str, list[str]]:
+    """Term -> the named graphs it appears in, anywhere in the dataset, named by LABELS.
 
     Membership is a property of the term, not of the triple that names it.
     """
     where: dict[str, list[str]] = {}
     for subject, _p, obj, context in dataset.quads((None, None, None, None)):
-        name = graph_name(context)
+        name = graph_name(context, labels)
         for term in (subject, obj):
             seen = where.setdefault(str(term), [])
             if name not in seen:

@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 """SPARQL over a run's model dataset.
 
-The DSL's document, found through the generation's provenance, with the scene and FSM graphs
-beside it, each document its own named graph.
+The model document, found through the generation's provenance: the motion model, scene and FSM
+graphs and the DSL's bundle, each a named graph.
 """
 
 from __future__ import annotations
@@ -12,14 +12,19 @@ from pathlib import Path
 
 import rdflib
 from motion_spec_dsl.vocab import EXEC
-from rdf_utils.models.prov import get_file_path
-from rdflib.namespace import PROV, SDO
+from rdf_utils import MediaType
+from rdflib.namespace import DCTERMS, PROV, RDF, SDO
 
 from motion_spec.runs.provenance import (
     GENERATION_DOCUMENT,
     kept_dsl_document,
     read_generation_dataset,
 )
+
+
+# a graph is named for the source it was made from; the model graph also derives from the scene
+# and FSM files it imports, so the model's type is looked for first
+MODEL_GRAPHS = {MediaType.ROBMOT: "motion model", MediaType.SCENEX: "scene", MediaType.FSM: "FSM"}
 
 
 def load_document(path: Path, dataset: rdflib.Dataset) -> None:
@@ -46,7 +51,7 @@ def deployed_devices(generation_dir: Path | str) -> tuple[str, ...]:
 
 
 class GraphService:
-    """One run's queryable model dataset."""
+    """One run's queryable model dataset, and a readable name for each of its graphs."""
 
     def __init__(self, generation_dir: Path):
         generated = generation_dir / "generated"
@@ -54,15 +59,27 @@ class GraphService:
         document = kept_dsl_document(generated)
         if document is not None:
             load_document(document, self.dataset)
-        # the scene and FSM graphs live in the other attributed documents
+        # what each graph was derived from is in its tool's bundle: the DSL's in the model
+        # document, scene-dsl's and coord-dsl's in the generation's provenance
         provenance = read_generation_dataset(generated / GENERATION_DOCUMENT)
-        dsl = next(provenance.subjects(SDO.name, rdflib.Literal("motion_spec_dsl")), None)
-        for entity, agent in set(provenance.subject_objects(PROV.wasAttributedTo)):
-            if agent == dsl:
+        self.labels = {}
+        for graph in self.dataset.graphs():
+            graph_id = graph.identifier
+            if (graph_id, RDF.type, PROV.Bundle) in graph:
+                tool = graph.value(graph.value(graph_id, PROV.wasAttributedTo), SDO.name)
+                self.labels[str(graph_id)] = f"{tool or 'tool'} provenance"
                 continue
-            path = get_file_path(provenance, entity)
-            if path is not None:
-                load_document(path, self.dataset)
+            formats = {
+                media
+                for record in (self.dataset, provenance)
+                for source in record.objects(graph_id, PROV.wasDerivedFrom)
+                for media in record.objects(source, DCTERMS.format)
+            }
+            label = next(
+                (name for media, name in MODEL_GRAPHS.items() if media.iri in formats), None
+            )
+            if label is not None:
+                self.labels[str(graph_id)] = label
 
     def query(self, sparql: str) -> tuple[str, list[str], list[tuple]]:
         """(result type, column names, rows) for a SPARQL query over the current dataset.

@@ -121,7 +121,7 @@ function generationGroup(model, entries, logsRoot) {
       .map((generation) => generation.path);
     const adding = paths.some((path) => !state.selected.has(path));
     paths.forEach((path) => {
-      if (state.selected.has(path) !== adding) toggleSelection(path, "sidebar");
+      if (state.selected.has(path) !== adding) toggleSelection(path);
     });
   };
   summary.append(icon("chevron-right", "fold-marker"), label, all);
@@ -129,9 +129,24 @@ function generationGroup(model, entries, logsRoot) {
   return group;
 }
 
+// a checkbox beside the entry, as runs have; ctrl/shift-click on the entry still pick too
 function generationItem(generation) {
   const folder = generation.path.split("/").pop();
   const lastRun = lifecycleWord(generation.last_run);
+  const entry = document.createElement("div");
+  entry.className = "generation-entry";
+  entry.dataset.path = generation.path;
+  entry.classList.toggle("picked", state.selected.has(generation.path));
+  const pick = document.createElement("input");
+  pick.type = "checkbox";
+  pick.className = "pick";
+  pick.title = "Select, to stop or move to Trash";
+  pick.checked = state.selected.has(generation.path);
+  pick.onclick = (event) => {
+    if (event.shiftKey) pickRange(generation.path, $("#browser"));
+    else toggleSelection(generation.path);
+    pick.checked = state.selected.has(generation.path);
+  };
   const item = listItem(
     generation.label || folder,
     [
@@ -148,15 +163,17 @@ function generationItem(generation) {
       .filter(Boolean)
       .join(" · "),
     (event) => {
-      if (event.shiftKey) return pickRange(generation.path, $("#browser"), "sidebar");
+      if (event.shiftKey) return pickRange(generation.path, $("#browser"));
       return event.metaKey || event.ctrlKey
-        ? toggleSelection(generation.path, "sidebar")
+        ? toggleSelection(generation.path)
         : selectGeneration(generation.path);
     },
     generation.path,
     generation.last_run ? (generation.last_run.live ? "live" : (lastRun ?? "unknown")) : null,
   );
-  item.dataset.search = [
+  delete item.dataset.path;
+  entry.append(pick, item);
+  entry.dataset.search = [
     generation.name,
     generation.path,
     generation.label,
@@ -166,10 +183,10 @@ function generationItem(generation) {
   ]
     .join(" ")
     .toLowerCase();
-  item.dataset.pinned = String(generation.pinned);
-  item.dataset.runtime = generation.simulated ? "simulation" : "hardware";
-  item.dataset.runStatus = generation.last_run?.live ? "running" : (lastRun ?? "");
-  return item;
+  entry.dataset.pinned = String(generation.pinned);
+  entry.dataset.runtime = generation.simulated ? "simulation" : "hardware";
+  entry.dataset.runStatus = generation.last_run?.live ? "running" : (lastRun ?? "");
+  return entry;
 }
 
 // a complete run shows its verdict, any other its OSLC state
@@ -187,7 +204,7 @@ export function filterGenerations(value) {
     item.dataset.runtime === wanted ||
     (wanted === "pinned" && item.dataset.pinned === "true");
   document.querySelectorAll(".generation-group").forEach((group) => {
-    const items = [...group.querySelectorAll(".item")];
+    const items = [...group.querySelectorAll(".generation-entry")];
     items.forEach((item) => {
       item.hidden = !item.dataset.search.includes(query) || !shown(item);
     });
@@ -232,7 +249,10 @@ function bindBrowserTools() {
 
 export function highlightGeneration() {
   document.querySelectorAll("#browser .item").forEach((item) => {
-    item.classList.toggle("selected", item.dataset.path === state.generationPath);
+    item.classList.toggle(
+      "selected",
+      item.closest("[data-path]")?.dataset.path === state.generationPath,
+    );
   });
   const selected = document.querySelector("#browser .item.selected");
   if (!selected) return;
@@ -242,21 +262,21 @@ export function highlightGeneration() {
     selected.scrollIntoView({ block: "nearest" });
 }
 
-function pickRange(path, container, source) {
+function pickRange(path, container) {
   // shift extends from the last item picked, over what is actually on screen
   const paths = [...container.querySelectorAll("[data-path]")]
     .filter((item) => item.offsetParent !== null)
     .map((item) => item.dataset.path);
   const from = paths.indexOf(state.anchor ?? path);
   const to = paths.indexOf(path);
-  if (from < 0 || to < 0) return toggleSelection(path, source);
+  if (from < 0 || to < 0) return toggleSelection(path);
   const [start, end] = from < to ? [from, to] : [to, from];
   paths.slice(start, end + 1).forEach((item) => {
-    if (!state.selected.has(item)) toggleSelection(item, source, false);
+    if (!state.selected.has(item)) toggleSelection(item, false);
   });
 }
 
-function toggleSelection(path, source = "sidebar", anchor = true) {
+function toggleSelection(path, anchor = true) {
   if (anchor) state.anchor = path;
   const picked = !state.selected.has(path);
   picked ? state.selected.add(path) : state.selected.delete(path);
@@ -266,8 +286,9 @@ function toggleSelection(path, source = "sidebar", anchor = true) {
     if (box) box.checked = picked;
   });
   const actions = $("#selection-actions");
-  actions.dataset.side = source;
   actions.hidden = !state.selected.size;
+  // only a run can be stopped
+  $("#stop-selected").hidden = ![...state.selected].some((picked) => picked.includes("/runs/"));
   $("#selection-count").textContent = `${state.selected.size} selected`;
 }
 
@@ -304,7 +325,7 @@ export async function selectGeneration(path) {
   page.querySelector(".copy-generation-path").onclick = () => copyText(generation.folder);
   page.querySelector(".generation-description").textContent = generation.description ?? "";
   page.querySelector(".facts").innerHTML = factsMarkup(generation);
-  page.querySelector(".source-files").replaceChildren(...sourceFileRows(generation, path));
+  page.querySelector(".source-files").replaceChildren(...sourceFileFolders(generation, path));
   page.querySelector(".generated-files").replaceChildren(...generatedFileFolders(generation, path));
   bindGenerationConsole(page, path);
   const setRuns = bindRunList(page, generation, runs);
@@ -340,29 +361,41 @@ function bindGenerationConsole(page, path) {
 function factsMarkup(generation) {
   return [
     fact("Runtime", generation.simulated ? "Simulated" : "Real world", "fact-key"),
-    fact("Platform", generation.platform, "fact-key fact-wide", generation.toolchain?.mujoco),
+    fact("Platform", generation.platform, "fact-key", generation.toolchain?.mujoco),
     fact("Backend", generation.backend, "", generation.toolchain?.wrapper),
     fact("Motions", generation.motions),
-    fact("Authored constraints", generation.authored_constraints),
-    fact("Runs", generation.runs),
+    fact("Constraints", generation.authored_constraints),
     fact("Generated", stampText(generation.created)),
-    fact("Folder size", formatBytes(generation.size_bytes)),
+    fact("Size", formatBytes(generation.size_bytes)),
     fact("Schema", generation.schema_hash, "fact-mono"),
   ].join("");
 }
 
-function sourceFileRows(generation, path) {
-  return generation.source_files.map((source) => {
-    const row = fileRow(
-      source.name,
-      source.model
-        ? `${source.path} — the model this was generated from`
-        : `${source.path} — click to copy the path`,
-      source.model ? (event) => modelMenu(row, source, path, event) : () => copyText(source.path),
-    );
-    if (source.model) row.classList.add("is-model");
-    return row;
-  });
+// grouped by the folder the kept copy sits in, the model's folder first
+function sourceFileFolders(generation, path) {
+  const sources = generation.source_files.toSorted(
+    (a, b) => b.model - a.model || a.folder.localeCompare(b.folder) || a.name.localeCompare(b.name),
+  );
+  const folders = Map.groupBy(sources, (source) => source.folder);
+  return [...folders].map(([folder, files]) =>
+    fileFolder(
+      folder,
+      files.map((source) => {
+        const row = fileRow(
+          source.name,
+          source.model
+            ? `${source.path} — the model this was generated from`
+            : `${source.path} — click to copy the path`,
+          source.model
+            ? (event) => modelMenu(row, source, path, event)
+            : () => copyText(source.path),
+        );
+        if (source.model) row.classList.add("is-model");
+        return row;
+      }),
+      true,
+    ),
+  );
 }
 
 function generatedFileFolders(generation, path) {
@@ -385,15 +418,14 @@ function generatedFileFolders(generation, path) {
 }
 
 function mountAnnotations(mounted, metadata, path) {
-  mounted.querySelector(".annotation-editor")?.remove();
   mounted.querySelector(".generation-notes")?.remove();
-  mounted.querySelector(".generation-description").after(metadata);
   const notes = document.createElement("details");
   notes.className = "generation-notes fold";
   notes.innerHTML =
-    `<summary>${iconMarkup("chevron-right", "fold-marker")}Generation notes</summary>` +
+    `<summary>${iconMarkup("chevron-right", "fold-marker")}Label, tags and notes</summary>` +
     `<div class="generation-notes-body">${NOTES_MARKUP}</div>`;
-  metadata.after(notes);
+  notes.querySelector(".generation-notes-body").before(metadata);
+  mounted.querySelector(".generation-description").after(notes);
   notes.ontoggle = () => {
     if (notes.open) showNotes(path, notes.querySelector(".generation-notes-body")).catch(showError);
   };
@@ -437,6 +469,8 @@ function bindRunList(page, generation, runs) {
   const search = page.querySelector(".run-search");
   const clear = page.querySelector(".run-filter-clear");
   const count = page.querySelector(".run-count");
+  const header = page.querySelector(".run-header");
+  const tools = page.querySelector(".run-tools");
   const empty = document.createElement("div");
   empty.className = "runs-empty";
   empty.textContent = "No run started in that window.";
@@ -456,6 +490,8 @@ function bindRunList(page, generation, runs) {
   };
   const renderRuns = () => {
     countRuns();
+    // with no run at all, "none yet" says it; a header and filters over nothing are noise
+    header.hidden = tools.hidden = !all.length;
     const shown = rows.slice(runPage * RUNS_PER_PAGE, (runPage + 1) * RUNS_PER_PAGE);
     list.replaceChildren(
       ...shown.map((run, index) =>
@@ -510,7 +546,7 @@ function bindRunList(page, generation, runs) {
   };
   pickAll.onchange = () => {
     rows.forEach((run) => {
-      if (state.selected.has(run.path) !== pickAll.checked) toggleSelection(run.path, "main");
+      if (state.selected.has(run.path) !== pickAll.checked) toggleSelection(run.path);
     });
     syncPickAll();
   };
@@ -541,8 +577,8 @@ function runRow(run, generation, number, syncPickAll) {
   row.firstChild.onclick = (event) => {
     event.stopPropagation();
     event.shiftKey
-      ? pickRange(run.path, row.parentElement, "main")
-      : toggleSelection(run.path, "main");
+      ? pickRange(run.path, row.parentElement)
+      : toggleSelection(run.path);
     syncPickAll();
   };
   if (run.tags?.length) {
@@ -558,9 +594,9 @@ function runRow(run, generation, number, syncPickAll) {
   if (run.live) row.querySelector(".badge").append(" ", stopButton(run.path));
   row.title = `${run.id} — open replay; Ctrl/Cmd-click to select`;
   row.onclick = (event) => {
-    if (event.shiftKey) return pickRange(run.path, row.parentElement, "main");
+    if (event.shiftKey) return pickRange(run.path, row.parentElement);
     return event.metaKey || event.ctrlKey
-      ? toggleSelection(run.path, "main")
+      ? toggleSelection(run.path)
       : loadReplay(run.path);
   };
   return row;

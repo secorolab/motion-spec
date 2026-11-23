@@ -4,15 +4,16 @@
 
 /* A generation's page: facts, files, lint, devices, run bar and run list. */
 
-/* auto-fill, not auto-fit: a short last row keeps the first row's column width */
+/* one row, each card as wide as its value and the rest shared; narrower, they wrap */
 .facts {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(178px, 1fr));
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin: 22px 0 26px;
 }
 
 .fact {
+  flex: 1 1 auto;
   padding: 10px 12px;
   border: 1px solid var(--line);
   background: var(--surface);
@@ -28,12 +29,8 @@
 
 .fact span {
   display: block;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
   font-size: 13px;
-}
-
-.fact-wide {
-  grid-column: span 2;
 }
 
 .fact-mono span {
@@ -116,28 +113,25 @@
   margin-bottom: 0;
 }
 
-.source-files {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(230px, 1fr));
-  gap: 6px;
-  margin: 12px 0 28px;
-}
-
+.source-files,
 .generated-files {
   display: grid;
   margin: 14px 0 28px;
   border: 1px solid var(--line);
 }
 
+.source-files .source-file,
 .generated-files .source-file {
   border: 0;
 }
 
+.source-files .source-file + .source-file,
 .generated-files .source-file + .source-file,
 .generated-folder + .generated-folder {
   border-top: 1px solid var(--bg);
 }
 
+.source-files .source-file:hover,
 .generated-files .source-file:hover {
   background: var(--hover);
   color: var(--text);
@@ -489,9 +483,17 @@
 .run-heading {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: 12px;
   margin-top: 30px;
+}
+
+/* the run controls sit in the runs heading, unboxed, pushed right */
+.run-heading .run-bar {
+  margin: 0 0 0 auto;
+  padding: 0;
+  border: 0;
+  background: none;
 }
 
 .run-heading h2 {
@@ -504,7 +506,12 @@
 }
 
 .runs {
+  max-width: 750px;
   border: 1px solid var(--line);
+}
+
+.runs:empty {
+  display: none;
 }
 
 .run,
@@ -524,16 +531,11 @@
 }
 
 .run-header {
+  max-width: 750px;
   padding-bottom: 6px;
   color: var(--dim);
   font: 10px var(--mono);
   letter-spacing: 0.06em;
-}
-
-.runs,
-.run-header,
-.run-pagination {
-  max-width: 750px;
 }
 
 .run + .run {
@@ -688,6 +690,7 @@
 
 .run-pagination {
   display: flex;
+  max-width: 750px;
   align-items: center;
   justify-content: end;
   gap: 8px;
@@ -718,23 +721,6 @@
 
 .generation-console .console {
   margin-top: 14px;
-}
-
-.graph-heading {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  margin-top: 30px;
-}
-
-.graph-heading h2 {
-  margin: 0;
-}
-
-.graph-help {
-  margin: 4px 0 12px;
-  color: var(--muted);
-  font-size: 12px;
 }
 
 .explore-link {

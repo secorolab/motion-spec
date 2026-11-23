@@ -131,6 +131,9 @@
       <article class="generation">
         <div class="page-heading">
           <h1></h1>
+          <button class="explore-link" title="Query this model's RDF graph as a table or a picture">
+            explore graph →
+          </button>
           <span class="eyebrow">GENERATION</span>
         </div>
         <div class="generation-path">
@@ -144,19 +147,6 @@
           </button>
         </div>
         <p class="generation-description"></p>
-        <div class="run-bar">
-          <span class="run-choice run-record" hidden><em>record</em></span
-          ><span class="run-choice" data-option="log"
-            ><em>log</em><button data-value="true" aria-pressed="true">on</button
-            ><button data-value="false" aria-pressed="false">off</button></span
-          ><button class="run-start">
-            <svg class="icon solid" aria-hidden="true">
-              <use href="vendor/icons.svg#play"></use>
-            </svg>
-            run</button
-          ><span class="run-state"></span>
-        </div>
-        <div class="run-live"></div>
         <div class="facts"></div>
         <div class="devices" hidden>
           <div class="devices-head">
@@ -171,7 +161,20 @@
         <div class="run-heading">
           <h2>Recorded runs</h2>
           <span class="run-count"></span>
+          <div class="run-bar">
+            <span class="run-choice run-record" hidden><em>record</em></span
+            ><span class="run-choice" data-option="log"
+              ><em>log</em><button data-value="true" aria-pressed="true">on</button
+              ><button data-value="false" aria-pressed="false">off</button></span
+            ><button class="run-start">
+              <svg class="icon solid" aria-hidden="true">
+                <use href="vendor/icons.svg#play"></use>
+              </svg>
+              run</button
+            ><span class="run-state"></span>
+          </div>
         </div>
+        <div class="run-live"></div>
         <div class="run-header">
           <input type="checkbox" class="pick run-pick-all" title="Select every run listed" /><span
             >#</span
@@ -193,13 +196,6 @@
           <div class="run-pagination"></div>
         </div>
         <pre class="console run-console" hidden></pre>
-        <div class="graph-heading">
-          <h2>RDF graph</h2>
-          <button class="explore-link">explore →</button>
-        </div>
-        <p class="graph-help">
-          Ask this model's graph a question, and read the answer as a table or as a picture.
-        </p>
         <h2>Generated files</h2>
         <div class="generated-files"></div>
         <details class="generation-console fold">

@@ -184,10 +184,16 @@ html.restoring #content .empty {
   margin-left: 10px;
 }
 
+/* one place, wherever the picks came from: centred under the content, as .settling is */
 #selection-actions {
   position: fixed;
-  right: 28px;
+  left: calc(var(--aside, 290px) + (100vw - var(--aside, 290px)) / 2);
   bottom: 24px;
+  transform: translateX(-50%);
+}
+
+body.sidebar-collapsed #selection-actions {
+  left: calc(34px + (100vw - 34px) / 2);
   z-index: 4;
   display: grid;
   grid-template-columns: repeat(4, auto);
@@ -196,15 +202,6 @@ html.restoring #content .empty {
   border: 1px solid var(--line);
   background: #24201f;
   box-shadow: 0 8px 24px #0008;
-}
-
-#selection-actions[data-side="sidebar"] {
-  right: auto;
-  left: 16px;
-}
-
-body.sidebar-collapsed #selection-actions[data-side="sidebar"] {
-  left: 42px;
 }
 
 #selection-count {

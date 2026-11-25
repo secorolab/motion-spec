@@ -112,7 +112,7 @@ class Monitor:
     constraint_uris: list[str] = field(default_factory=list, metadata=INTERNAL)
     group_any: bool = field(default=False, metadata=INTERNAL)
     has_active: bool = False
-    active_terms: list | None = None
+    active_terms: list = field(default_factory=list)
     active_any: bool = False
     ros: RosPublication | None = None
     answer: RosGoalAnswer | None = None

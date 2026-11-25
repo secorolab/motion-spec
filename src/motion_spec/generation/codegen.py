@@ -265,7 +265,7 @@ def monitor_uses(ir: dict) -> set[str]:
     uses = set()
     for monitor in monitors:
         if (monitor.get("error") or {}).get("id") in composite or any(
-            term.get("error_id") in composite for term in monitor["active_terms"] or ()
+            term.get("error_id") in composite for term in monitor["active_terms"]
         ):
             uses.add("CompositeError")
         if monitor.get("is_edge_triggered"):

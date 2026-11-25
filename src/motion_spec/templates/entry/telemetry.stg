@@ -142,7 +142,7 @@ static_assert(sizeof(Trigger) == 5 * 8, "Trigger must be padding-free");
 static_assert(sizeof(PoseSlot) == 8 * 8, "PoseSlot must be padding-free");
 static_assert(sizeof(TwistSlot) == 7 * 8, "TwistSlot must be padding-free");
 static_assert(sizeof(WrenchSlot) == 7 * 8, "WrenchSlot must be padding-free");
-static_assert(sizeof(Frame) == kFrameSizeBytes, "Frame layout must match frame_layout.json");
+static_assert(sizeof(Frame) == kFrameSizeBytes, "Frame layout must match frame_layout.h");
 static_assert(std::is_trivially_copyable_v\<Frame\>, "Frame must stay trivially copyable");
 
 inline std::int64_t wall_time_ns() {

@@ -18,12 +18,28 @@ from typing import Any
 
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 
-from motion_spec.runs.verify import RecordError
-
 PROTO_PACKAGE = "motion_spec.telemetry.log"
 
 # written plain, packed after the run: readers accept either
 LOG_SUFFIX = ".zst"
+
+
+class RecordError(ValueError):
+    """A run's record is incomplete, or disagrees with its provenance or its generation.
+
+    Attributes:
+        location: the run directory, document or frame log the problems were found in; None
+            when the reader was handed bytes, not a file
+        problems: what is wrong there, one entry per failed check
+    """
+
+    location: Path | None
+    problems: tuple[str, ...]
+
+    def __init__(self, location: Path | str | None, *problems: str):
+        super().__init__(("" if location is None else f"{location}: ") + "; ".join(problems))
+        self.location = None if location is None else Path(location)
+        self.problems = problems
 
 
 def shm_name_for(schema_hash: str, run_id: str | None = None) -> str:

@@ -6,8 +6,9 @@ from __future__ import annotations
 from pathlib import Path
 
 from motion_spec.runs.provenance import run_outputs
-from motion_spec.runs.verify import FRAME_LOG, RecordError, verify_run
+from motion_spec.runs.verify import FRAME_LOG, verify_run
 from motion_spec.telemetry import frame_log_pb
+from motion_spec.telemetry.frame_log_pb import RecordError
 
 
 def resolve_run(path: Path | str) -> tuple[Path, Path, frame_log_pb.LogContract]:

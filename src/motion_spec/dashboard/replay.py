@@ -19,9 +19,8 @@ from motion_spec.runs.provenance import (
     run_generation,
 )
 from motion_spec.runs.replay import resolve_run, validate_header
-from motion_spec.runs.verify import RecordError
 from motion_spec.telemetry import frame_log_pb
-from motion_spec.telemetry.frame_log_pb import read_health
+from motion_spec.telemetry.frame_log_pb import RecordError, read_health
 
 GAIN_LABELS = {
     "proportional_gain": "Kp",

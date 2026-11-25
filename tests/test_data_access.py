@@ -29,8 +29,8 @@ from motion_spec.rdf_parser.data_access import (
     analyse_data_access,
     build_data_access,
 )
-from motion_spec.runs.verify import RecordError
 from motion_spec.telemetry import frame_log_pb
+from motion_spec.telemetry.frame_log_pb import RecordError
 
 
 @pytest.fixture

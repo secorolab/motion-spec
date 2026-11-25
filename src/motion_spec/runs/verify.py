@@ -19,29 +19,12 @@ from motion_spec.runs.provenance import (
     rec_run,
     run_generation,
 )
+from motion_spec.telemetry.frame_log_pb import HEADER_FILE, RecordError
 
 FRAME_LOG = "logs/frame_log.pb"
 PROV_TYPES = (PROV.Entity, PROV.Activity, PROV.Agent)
 PROV_SHAPES = {URL_MM_PROV_SHACL: "turtle", URL_MM_PROV_EXT_SHACL: "turtle"}
 REC_SHAPES = {**PROV_SHAPES, f"{URL_SECORO_MM}/rec/rec.shacl.ttl": "turtle"}
-
-
-class RecordError(ValueError):
-    """A run's record is incomplete, or disagrees with its provenance or its generation.
-
-    Attributes:
-        location: the run directory, document or frame log the problems were found in; None
-            when the reader was handed bytes, not a file
-        problems: what is wrong there, one entry per failed check
-    """
-
-    location: Path | None
-    problems: tuple[str, ...]
-
-    def __init__(self, location: Path | str | None, *problems: str):
-        super().__init__(("" if location is None else f"{location}: ") + "; ".join(problems))
-        self.location = None if location is None else Path(location)
-        self.problems = problems
 
 
 def verify_run(run_dir: Path | str) -> Path:
@@ -62,8 +45,6 @@ def verify_run(run_dir: Path | str) -> Path:
         RecordError: naming every failed check of the first stage that failed.
     """
     from rec.stores.file_store import FileStore
-
-    from motion_spec.telemetry.frame_log_pb import HEADER_FILE
 
     run_dir = Path(run_dir)
     generation = run_generation(run_dir)

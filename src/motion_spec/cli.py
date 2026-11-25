@@ -919,7 +919,7 @@ def config(initialize: bool, workspace_argument: Path | None) -> None:
 def replay(log: Path, jsonl: bool, verify: bool) -> None:
     """Inspect a recorded run LOG."""
     from motion_spec.runs.replay import decode_frames, summarize, verify_recording
-    from motion_spec.runs.verify import RecordError
+    from motion_spec.telemetry.frame_log_pb import RecordError
 
     try:
         if verify:
@@ -999,7 +999,7 @@ def run(
         from motion_spec.generation.codegen import MissingAssets
         from motion_spec.generation.pipeline import build_generation, generate_model, new_id
         from motion_spec.runs.runner import RunnerError, run_cataloged
-        from motion_spec.runs.verify import RecordError
+        from motion_spec.telemetry.frame_log_pb import RecordError
 
     if input.suffix == ".robmot":
         try:

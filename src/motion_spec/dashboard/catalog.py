@@ -39,7 +39,7 @@ from motion_spec.runs.provenance import (
     run_outputs,
 )
 from motion_spec.runs.replay import resolve_run
-from motion_spec.runs.verify import RecordError
+from motion_spec.telemetry.frame_log_pb import RecordError
 
 
 def generation_summary(path: Path) -> dict:

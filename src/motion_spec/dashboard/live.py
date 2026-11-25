@@ -25,9 +25,8 @@ from motion_spec.dashboard.tail import FrameLogTail
 from motion_spec.runs.control import SPEED_MAX, SPEED_MIN, acknowledged, control_run, run_channel
 from motion_spec.runs.provenance import rec_run, run_generation
 from motion_spec.runs.replay import resolve_run
-from motion_spec.runs.verify import RecordError
 from motion_spec.telemetry import frame_log_pb
-from motion_spec.telemetry.frame_log_pb import shm_name_for, shm_path
+from motion_spec.telemetry.frame_log_pb import RecordError, shm_name_for, shm_path
 
 LIVE_SESSIONS: dict[str, dict] = {}
 

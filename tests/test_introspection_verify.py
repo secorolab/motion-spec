@@ -24,7 +24,8 @@ from motion_spec.runs.provenance import (
 )
 from motion_spec.runs.replay import decode_frames, summarize, validate_header
 from motion_spec.runs.runner import record_outputs, start_rec_run
-from motion_spec.runs.verify import RecordError, verify_run
+from motion_spec.runs.verify import verify_run
+from motion_spec.telemetry.frame_log_pb import RecordError
 
 
 @pytest.fixture

@@ -7,8 +7,8 @@ from pathlib import Path
 
 from google.protobuf.message import DecodeError
 
-from motion_spec.runs.verify import RecordError
 from motion_spec.telemetry import frame_log_pb
+from motion_spec.telemetry.frame_log_pb import RecordError
 
 
 class FrameLogTail:

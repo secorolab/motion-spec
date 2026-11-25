@@ -26,7 +26,7 @@ from motion_spec.runs.provenance import (
     run_generation,
 )
 from motion_spec.runs.replay import resolve_run
-from motion_spec.runs.verify import RecordError
+from motion_spec.telemetry.frame_log_pb import RecordError
 
 # a larger picture locks the browser
 GRAPH_MAX_TRIPLES = 20_000

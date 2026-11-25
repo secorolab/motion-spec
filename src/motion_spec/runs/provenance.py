@@ -153,11 +153,11 @@ def _span(
 ) -> tuple[URIRef, URIRef | None]:
     """The activity's start and end, as OWL-Time instants named under it."""
     start = URIRef(f"{activity}/start")
-    add_wall_instant(graph, start, started)
+    add_wall_instant(graph, started, instant_id=start)
     if ended is None:
         return start, None
     end = URIRef(f"{activity}/end")
-    add_wall_instant(graph, end, ended)
+    add_wall_instant(graph, ended, instant_id=end)
     return start, end
 
 
@@ -289,13 +289,15 @@ def record_ir_generation(
     activity = generation_scope(generated.parent)["activity/motion_spec_ir_generation"]
     package = add_package(graph, "motion_spec")
     ir_entity = generated_file(graph, generated, ir_path)
+    start, end = _span(graph, activity, started, ended)
     load_transformation_prov(
         graph,
-        activity,
         [manifest, *inputs],
         [ir_entity, generated_file(graph, generated, derived_path)],
         package,
-        *_span(graph, activity, started, ended),
+        activity_id=activity,
+        started=start,
+        ended=end,
     )
     graph.add((ir_entity, PROV.wasDerivedFrom, manifest))
 
@@ -319,13 +321,15 @@ def record_code_generation(
     # motion-spec drives it; stst renders every template.
     graph.add((activity, PROV.wasAssociatedWith, add_package(graph, "stst")))
     targets = [generated_file(graph, generated, path) for path in written]
+    start, end = _span(graph, activity, started, ended)
     load_transformation_prov(
         graph,
-        activity,
         [generated_file(graph, generated, ir_path)],
         targets,
         package,
-        *_span(graph, activity, started, ended),
+        activity_id=activity,
+        started=start,
+        ended=end,
     )
 
 
@@ -343,13 +347,15 @@ def record_tool_generation(
     """A transformation a DSL package ran for motion-spec, from the DSL's nodes for its sources."""
     activity = generation_scope(generated.parent)[f"activity/{step}"]
     targets = [generated_file(graph, generated, path) for path in written]
+    start, end = _span(graph, activity, started, ended)
     load_transformation_prov(
         graph,
-        activity,
         sources,
         targets,
         add_package(graph, package),
-        *_span(graph, activity, started, ended),
+        activity_id=activity,
+        started=start,
+        ended=end,
     )
 
 
@@ -370,8 +376,15 @@ def record_build(
     activity = generation_scope(generated.parent)["activity/build"]
     package = add_package(graph, "cmake")
     target = generated_file(graph, generated, executable)
+    start, end = _span(graph, activity, started, ended)
     load_transformation_prov(
-        graph, activity, sources, [target], package, *_span(graph, activity, started, ended)
+        graph,
+        sources,
+        [target],
+        package,
+        activity_id=activity,
+        started=start,
+        ended=end,
     )
     write_generation_graph(document, GRAPH_MOTION_SPEC, graph)
 

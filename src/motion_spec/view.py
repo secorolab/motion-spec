@@ -64,16 +64,21 @@ def apply_home_poses(env: mjk.Env, poses) -> list:
 
     The prefix is tried and then dropped: where a scene names its bodies `left_arm/base_link`
     the joints are already `left_arm_joint_1`, and prefixing again looks for a joint called
-    `left_arm_left_arm_joint_1` that no model has.
+    `left_arm_left_arm_joint_1` that no model has. A prefix whose bodies the model lacks is
+    skipped, as the wrapper logs an error for each body it cannot find.
     """
+    bodies = {env.model.body(i).name for i in range(env.model.nbody)}
     robots = []
     for root, tip, prefix, home in poses:
+        robot = None
         for attempt in (prefix, ""):
+            if not {attempt + root, attempt + tip} <= bodies:
+                continue
             try:
                 robot = env.create_robot(root, tip, attempt)
                 break
             except RuntimeError:
-                robot = None
+                pass
         if robot is None:
             print(f"  (no chain {root} -> {tip}; home pose not applied)")
             continue

@@ -21,6 +21,7 @@ from rdf_utils.models.vocab import (
     URI_KC_PRED_BETWEEN_ATTACHMENTS,
     URI_KC_TYPE_JOINT,
 )
+from rdf_utils.uri import iri_is_descendant
 from rdflib import URIRef
 from rdflib.namespace import RDF
 from scene_dsl.rdf_parser.kinematics import body_of_frame, root_bodies
@@ -39,7 +40,7 @@ from motion_spec.rdf_parser.agents import (
     mapped_targets,
     model_mappings,
 )
-from motion_spec.rdf_parser.model import local_name, model_file, seconds
+from motion_spec.rdf_parser.model import asset_file, local_name, model_file, seconds
 from motion_spec.rdf_parser.sampling import unplaced_frames
 from motion_spec.rdf_parser.shapes import world_bodies
 
@@ -113,7 +114,8 @@ def read_scene(model, trees=()) -> MjcfSceneSpec:
     # The runtime resolves a parent site as it spawns, so a bolted-on object follows its host.
     scene.objects = _hosts_first(scene.objects, parent_of)
 
-    for assembly in agent_assemblies(model, attach_by_body):
+    assemblies = agent_assemblies(model, attach_by_body)
+    for assembly in assemblies:
         scene.robots.append(
             MjcfSceneRobot(
                 id=local_name(assembly.agent),
@@ -129,7 +131,7 @@ def read_scene(model, trees=()) -> MjcfSceneSpec:
         )
         scene.cameras.extend(assembly.cameras)
 
-    scene.frames = _scene_frames(model, scene.objects, trees)
+    scene.frames = _scene_frames(model, scene.objects, _body_prefixes(model, assemblies), trees)
     # A camera on a static scene frame is built into the composed scene at that frame's site
     # pose; a camera on a robot-asset frame rides the asset's own MJCF instead.
     frames_by_uri = {frame.uri: frame for frame in scene.frames}
@@ -177,7 +179,25 @@ def read_scene(model, trees=()) -> MjcfSceneSpec:
     return scene
 
 
-def _scene_frames(model, objects, trees=()) -> list:
+def _body_prefixes(model, assemblies) -> dict[str, str]:
+    """Per body a prefixed robot brings in, the prefix the composed scene names it under.
+
+    What is mounted on the robot is attached into it before the robot is attached, so it takes
+    the robot's prefix too. Its own prefix needs no adding: it is read off the scene's body names
+    (`_chain_attachments`), which therefore already carry it.
+    """
+    prefix_of_tree = {
+        tree: assembly.prefix for assembly in assemblies for tree in assembly.owned_trees
+    }
+    return {
+        str(body): prefix
+        for body in model.graph.subjects(RDF.type, GEOM_ENT.RigidBody)
+        for tree, prefix in prefix_of_tree.items()
+        if prefix and iri_is_descendant(tree, body)
+    }
+
+
+def _scene_frames(model, objects, body_prefixes, trees=()) -> list:
     """Every frame the kgraph declares, placed on the body that carries it.
 
     A body's own root frame is where the body is, so it needs no marker of its own; the rest
@@ -185,7 +205,8 @@ def _scene_frames(model, objects, trees=()) -> list:
     leads to is left out rather than placed at the body's origin, which would invent a spot.
 
     A frame on a body an object maps beyond its root goes on that body under the name the
-    composed scene gives it, not under its kgraph name, which names nothing in the scene.
+    composed scene gives it, not under its kgraph name, which names nothing in the scene. So
+    does one on a body of a prefixed robot (`body_prefixes`).
 
     A frame on a world body (static, drawn only by its shapes, see `shapes.world_bodies`) goes
     on MuJoCo's world body, posed from the scene anchor: no MuJoCo body is named after it.
@@ -212,7 +233,9 @@ def _scene_frames(model, objects, trees=()) -> list:
     frames = []
     for body, frame in marked:
         name = local_name(frame)
-        body_name = body_names.get(str(body), local_name(body))
+        body_name = body_names.get(
+            str(body), f"{body_prefixes.get(str(body), '')}{local_name(body)}"
+        )
         site = f"{body_name}_{name}" if counts[name] > 1 else name
         if str(frame) in drawn:
             tree, entry = drawn[str(frame)]
@@ -375,27 +398,6 @@ def _expand_scene_geometry(scene: MjcfSceneSpec) -> None:
                 _expand_vector(obj, name, components, default)
 
 
-def _asset_file(path: str, app_path: Path) -> Path | None:
-    """The file the runtime would open for an asset, or None when the search comes up empty.
-
-    Mirrors the generated controller's search so a check here reads the same file the run does:
-    the path as given, or one below a directory the working directory or the generation sits in.
-    """
-    candidate = Path(path)
-    if candidate.is_absolute():
-        return candidate if candidate.is_file() else None
-    starts = (Path.cwd(), app_path.parent)
-    return next(
-        (
-            root / candidate
-            for start in starts
-            for root in (start, *start.parents)
-            if (root / candidate).is_file()
-        ),
-        None,
-    )
-
-
 def _validate_object_attachments(scene: MjcfSceneSpec, app_path: Path) -> None:
     """Reject an attachment onto a scene object whose asset states no site to hold it.
 
@@ -408,7 +410,7 @@ def _validate_object_attachments(scene: MjcfSceneSpec, app_path: Path) -> None:
         obj = next(
             (item for item in scene.objects if robot.attach_name.startswith(f"{item.body}_")), None
         )
-        if obj is None or not obj.path or (asset := _asset_file(obj.path, app_path)) is None:
+        if obj is None or not obj.path or (asset := asset_file(obj.path, app_path)) is None:
             continue
         site = robot.attach_name[len(obj.body) + 1 :]
         declared = [

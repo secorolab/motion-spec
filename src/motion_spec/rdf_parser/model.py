@@ -93,6 +93,27 @@ def model_file(graph, model) -> str | None:
     return None if path is None else str(path)
 
 
+def asset_file(path: str, app_path: Path) -> Path | None:
+    """The file the runtime would open for an asset, or None when the search comes up empty.
+
+    Mirrors the generated controller's search so a check here reads the same file the run does:
+    the path as given, or one below a directory the working directory or the generation sits in.
+    """
+    candidate = Path(path)
+    if candidate.is_absolute():
+        return candidate if candidate.is_file() else None
+    starts = (Path.cwd(), app_path.parent)
+    return next(
+        (
+            root / candidate
+            for start in starts
+            for root in (start, *start.parents)
+            if (root / candidate).is_file()
+        ),
+        None,
+    )
+
+
 _LENGTH_UNITS = {URI_QUDT_UNIT_M, URI_QUDT_UNIT_CM, URI_QUDT_UNIT_MM}
 _TEMPORAL_UNITS = {NS_MM_QUDT_UNIT["SEC"], NS_MM_QUDT_UNIT["MilliSEC"]}
 # The DSL records the unit a model was written in and never rescales a value, so putting one on SI

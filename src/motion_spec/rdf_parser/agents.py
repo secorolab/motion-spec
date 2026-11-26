@@ -16,6 +16,7 @@ from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import unquote, urlsplit
+from xml.etree import ElementTree
 
 from motion_spec_dsl.rdf_parser.vocab import (
     AGN,
@@ -101,7 +102,7 @@ from motion_spec.classes.solvers import (
     VelocityCompositionSolver,
 )
 from motion_spec.rdf_parser import constraint_handler, quantities
-from motion_spec.rdf_parser.model import local_name, model_file, reader
+from motion_spec.rdf_parser.model import asset_file, local_name, model_file, reader
 from motion_spec.rdf_parser.operations import OPS_GENERIC, OPS_SOLVER
 
 SUPPORTED_ROBOT_MODELS = {"KinovaGen3"}
@@ -472,6 +473,101 @@ def _chain_attachments(model, path, root_binding, chain_bindings) -> list:
 
 
 def agent_assemblies(model, attach_by_body) -> list:
+    """Each agent's runtime assembly, prefixed where two robots' assets would otherwise clash.
+
+    A robot is attached to the scene under its prefix, which MuJoCo puts before every name its
+    asset declares. Unprefixed, those names join the scene's as they are, and two assets that
+    both declare one -- a `black` material, say -- fail to assemble. Every robot whose names
+    meet another unprefixed robot's takes its tree's name as a prefix, as one whose root body
+    shares another's name already does.
+    """
+    assemblies = _agent_assemblies(model, attach_by_body, frozenset())
+    clashing = _clashing_agents(assemblies, model.app_path)
+    return _agent_assemblies(model, attach_by_body, clashing) if clashing else assemblies
+
+
+# MuJoCo keeps one namespace per kind of element. Below these, every tag shares its parent's:
+# a `motor` and a `position` actuator may not have the same name.
+_SHARED_NAMESPACES = {"actuator", "sensor", "tendon", "equality", "contact", "keyframe", "custom"}
+# An asset that states no name is named after its file's stem when the model compiles.
+_NAMED_BY_FILE = {"mesh", "texture", "hfield", "skin"}
+
+
+def mjcf_names(path: Path) -> set[tuple[str, str]]:
+    """Every name an MJCF file declares, as `(namespace, name)`, `<include>`d files' too.
+
+    An unreadable file declares nothing here; the runtime reports it when it opens it.
+    """
+    names = set()
+
+    def walk(element, seen) -> None:
+        for child in element:
+            if child.tag == "include" and (included := child.get("file")):
+                file = (path.parent / included).resolve()
+                if file not in seen and (root := _parse_mjcf(file)) is not None:
+                    walk_children(root, element.tag, seen | {file})
+                continue
+            walk_child(child, element.tag, seen)
+
+    def walk_children(root, parent_tag, seen) -> None:
+        # An included file's children belong to the element the `<include>` sits in.
+        for child in root:
+            walk_child(child, parent_tag, seen)
+
+    def walk_child(child, parent_tag, seen) -> None:
+        kind = parent_tag if parent_tag in _SHARED_NAMESPACES else child.tag
+        kind = "joint" if kind == "freejoint" else kind
+        if child.tag == "default":
+            name = child.get("class")
+        elif (name := child.get("name")) is None and child.tag in _NAMED_BY_FILE:
+            name = Path(file).stem if (file := child.get("file")) else None
+        if name:
+            names.add((kind, name))
+        walk(child, seen)
+
+    if (root := _parse_mjcf(path)) is not None:
+        walk(root, {path.resolve()})
+    return names
+
+
+def _parse_mjcf(path: Path):
+    try:
+        return ElementTree.parse(path).getroot()
+    except (OSError, ElementTree.ParseError):
+        return None
+
+
+def _clashing_agents(assemblies, app_path: Path) -> frozenset:
+    """The agents whose unprefixed assets declare a name another unprefixed robot's also does.
+
+    What is mounted on a robot is attached into it first, under its own prefix, so its names
+    count as the robot's.
+    """
+
+    def declared(path) -> set:
+        file = asset_file(path, app_path) if path else None
+        return mjcf_names(file) if file is not None else set()
+
+    names = {}
+    for assembly in assemblies:
+        if assembly.prefix:
+            continue
+        names[assembly.agent] = declared(assembly.urdf).union(
+            *(
+                {(kind, f"{attachment.prefix}{name}") for kind, name in declared(attachment.path)}
+                for attachment in assembly.attachments
+            )
+        )
+    counts = collections.Counter(name for declared in names.values() for name in declared)
+    return frozenset(
+        assembly.agent
+        for assembly in assemblies
+        if any(counts[name] > 1 for name in names.get(assembly.agent, ()))
+    )
+
+
+def _agent_assemblies(model, attach_by_body, prefixed: frozenset) -> list:
+    """The assemblies, with a prefix on each agent in `prefixed` (see `agent_assemblies`)."""
     graph = model.graph
     adjacency = kinematic_adjacency(model)
     bound_model_trees = mapped_targets(model, AGN["AgentModel"], GEOM_ENT.KinematicTree)
@@ -530,6 +626,7 @@ def agent_assemblies(model, attach_by_body) -> list:
                 model, attachment, quantities.anchor_frame(model)
             )
             hosted = list(graph.objects(modelled, SOSA.hosts))
+            runtime_prefix = f"{local_name(root_binding['tree'])}_" if agent in prefixed else ""
             chainless.append(len(result))
             result.append(
                 AgentAssembly(
@@ -537,10 +634,10 @@ def agent_assemblies(model, attach_by_body) -> list:
                     device="",
                     config_key=_config_key(model, agent, agent, ""),
                     sensors=[],
-                    cameras=_cameras(model, hosted, ""),
+                    cameras=_cameras(model, hosted, runtime_prefix),
                     devices=[],
                     urdf=root_binding["path"],
-                    prefix="",
+                    prefix=runtime_prefix,
                     owned_trees=[binding["tree"] for binding in own],
                     serial_chain=None,
                     root_body=root_body,
@@ -568,7 +665,9 @@ def agent_assemblies(model, attach_by_body) -> list:
         duplicate_root = (
             sum(local_name(root_body) in names for names in body_names_by_tree.values()) > 1
         )
-        runtime_prefix = f"{local_name(root_binding['tree'])}_" if duplicate_root else ""
+        runtime_prefix = (
+            f"{local_name(root_binding['tree'])}_" if duplicate_root or agent in prefixed else ""
+        )
         path = body_path(adjacency, root_body, tip_body)
         # Scoped to this chain's path: two arms must not claim each other's models.
         chain_bodies = [root_body, tip_body, *(body for edge in path for body in edge[:2])]

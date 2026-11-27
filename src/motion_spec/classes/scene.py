@@ -82,7 +82,15 @@ class MjcfSceneObject:
     size: list[float] | None = None
     color: list[float] | None = None
     mass: float | None = None
+    # [slide, torsion, roll]: dimensionless, then two lengths in metres.
     friction: list[float] | None = None
+    # A procedural object's contact dimensionality and geom bitmasks and group, as mj_kdl names
+    # them. The defaults are what a procedural object always had; an object built from a scene
+    # body takes them from its collision shape's friction and roles.
+    condim: str = "Rolling"
+    contype: int = 1
+    conaffinity: int = 1
+    group: int = 0
     # Folded scalar expansions (pos/quat always; geometry only for non-path objects).
     pos_x: float | None = None
     pos_y: float | None = None
@@ -110,6 +118,9 @@ class MjcfSceneObject:
     body_iri: str = field(default="", metadata=INTERNAL)
     # The drawn position quantity, so sampling knows the scene places its object by it.
     draw_uri: str = field(default="", metadata=INTERNAL)
+    # For an object built from a scene body: the collision shape its geom is made from, so
+    # `read_shapes` does not add that shape a second time.
+    geom_shape: str = field(default="", metadata=INTERNAL)
     type: str = field(default="MjcfSceneObject")
 
 
@@ -158,11 +169,41 @@ class MjcfSceneCamera:
 
 
 @dataclass
+class MjcfSceneShape:
+    """One scene-authored shape, built as a fixed, massless mj_kdl SceneObject.
+
+    It is welded to its mapped scene object's body, or to the world for a shape on a static
+    body no object maps. Its role in the scene sets its contact bitmasks and geom group.
+    """
+
+    name: str
+    # The mj_kdl::Shape enumerator: BOX, SPHERE, CYLINDER, ELLIPSOID or MESH.
+    shape: str
+    attach_kind: str
+    attach_name: str
+    pos: list[float]
+    # [x, y, z, w]
+    quat: list[float]
+    # SceneObject::size: half extents, radii or a mesh's scale, padded to three.
+    size: list[float]
+    # SceneObject::contype, conaffinity and group, from the shape's role.
+    contype: int
+    conaffinity: int
+    group: int
+    # None leaves MuJoCo's default colour: the scene stated none.
+    rgba: list[float] | None = None
+    # MESH only: the STL file. None, not "", on every other shape: a template's `<if()>` holds
+    # an empty string true.
+    path: str | None = None
+
+
+@dataclass
 class MjcfSceneSpec:
     """The scene: robots, objects, cameras and the control timestep."""
 
     robots: list[MjcfSceneRobot] = field(default_factory=list)
     objects: list[MjcfSceneObject] = field(default_factory=list)
+    shapes: list[MjcfSceneShape] = field(default_factory=list)
     # Cameras are rendered against the composed scene, not read by a solver, so they belong here
     # and not on the agent that hosts them.
     cameras: list[CameraBinding] = field(default_factory=list)

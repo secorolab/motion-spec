@@ -1176,14 +1176,17 @@ def object_root_frame(model, node):
 
     An object is placed in the scene through the asset that models it, and the first body that
     asset maps is the one it is spawned as -- so that body's own frame is where the object is.
+    An object the scene builds from a body of its own, with no asset, maps that body itself.
 
     Raises:
-        ConstraintViolation: no asset maps the object onto a scene body.
+        ConstraintViolation: no asset maps the object onto a scene body, nor does the object.
     """
     graph = model.graph
     for modelled in graph.subjects(ENV["of-object"], node):
-        for asset in graph.objects(modelled, ENV["has-object-model"]):
-            for mapping in graph.objects(asset, EXEC["has-mapping"]):
+        assets = list(graph.objects(modelled, ENV["has-object-model"]))
+        holders = assets if assets else [modelled]
+        for holder in holders:
+            for mapping in graph.objects(holder, EXEC["has-mapping"]):
                 mapped = get_kinematic_mapping(mapping, graph)
                 if mapped.target_type == GEOM_ENT.RigidBody:
                     return placement_frame(model, mapped.target_id)

@@ -82,7 +82,15 @@ class MjcfSceneObject:
     size: list[float] | None = None
     color: list[float] | None = None
     mass: float | None = None
+    # [slide, torsion, roll]: dimensionless, then two lengths in metres.
     friction: list[float] | None = None
+    # A procedural object's contact dimensionality and geom bitmasks and group, as mj_kdl names
+    # them. The defaults are what a procedural object always had; an object built from a scene
+    # body takes them from its collision shape's friction and roles.
+    condim: str = "Rolling"
+    contype: int = 1
+    conaffinity: int = 1
+    group: int = 0
     # Folded scalar expansions (pos/quat always; geometry only for non-path objects).
     pos_x: float | None = None
     pos_y: float | None = None
@@ -110,6 +118,9 @@ class MjcfSceneObject:
     body_iri: str = field(default="", metadata=INTERNAL)
     # The drawn position quantity, so sampling knows the scene places its object by it.
     draw_uri: str = field(default="", metadata=INTERNAL)
+    # For an object built from a scene body: the collision shape its geom is made from, so
+    # `read_shapes` does not add that shape a second time.
+    geom_shape: str = field(default="", metadata=INTERNAL)
     type: str = field(default="MjcfSceneObject")
 
 

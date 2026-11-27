@@ -85,7 +85,9 @@ def read_shapes(model, scene: MjcfSceneSpec) -> list[MjcfSceneShape]:
         for joint in graph.subjects(RDF.type, URI_KC_TYPE_JOINT)
         for frame in graph.objects(joint, URI_KC_PRED_BETWEEN_ATTACHMENTS)
     }
-    found = _scene_shapes(graph)
+    # A shape an object built from its body is already made of is that object's geom.
+    taken = {obj.geom_shape for obj in scene.objects if obj.geom_shape}
+    found = [(body, shape) for body, shape in _scene_shapes(graph) if str(shape.id) not in taken]
     # A shape is named after its IRI's last segment, and carries its body only when a shape on
     # another body ends the same way -- as frame sites are named in `scene.py`: MuJoCo needs the
     # name unique, and a viewer needs it readable.
@@ -112,8 +114,7 @@ def read_shapes(model, scene: MjcfSceneSpec) -> list[MjcfSceneShape]:
         name = local_name(shape.id)
         if counts[name] > 1:
             name = f"{local_name(body)}_{name}"
-        drawn, touched = ShapeRole.VISUAL in shape.roles, ShapeRole.COLLISION in shape.roles
-        contype, conaffinity, group = _ROLE_GEOM[drawn, touched]
+        contype, conaffinity, group = contact_bits(shape)
         common = {
             "name": name,
             "attach_kind": attach_kind,
@@ -127,32 +128,47 @@ def read_shapes(model, scene: MjcfSceneSpec) -> list[MjcfSceneShape]:
             # MuJoCo's default.
             "rgba": None if shape.color is None else list(shape.color.rgba),
         }
-        # The scene states the scale in its own length unit; MuJoCo takes metres.
-        sizes = to_metres(shape.scale, shape.unit, shape.id)
-        if shape.primitive is PrimitiveShapeType.SPHERE:
-            uniform = sizes[0] == sizes[1] == sizes[2]
-            entry = MjcfSceneShape(
-                **common, shape="SPHERE" if uniform else "ELLIPSOID",
-                size=[sizes[0], 0.0, 0.0] if uniform else sizes,
-            )
-        elif shape.primitive is PrimitiveShapeType.CUBE:
-            # MuJoCo sizes a box by its half extents.
-            entry = MjcfSceneShape(**common, shape="BOX", size=[size / 2 for size in sizes])
-        elif shape.primitive is PrimitiveShapeType.CYLINDER:
-            if sizes[0] != sizes[1]:
-                raise ConstraintViolation(
-                    "scene",
-                    f"Shape '{shape.id}' is an elliptical cylinder (X scale != Y scale); MuJoCo's "
-                    "cylinder is circular.",
-                )
-            # MuJoCo sizes a cylinder by its radius and half height.
-            entry = MjcfSceneShape(**common, shape="CYLINDER", size=[sizes[0], sizes[2] / 2, 0.0])
-        else:
-            entry = MjcfSceneShape(**common, shape="MESH", size=sizes, path=_stl_path(shape))
-        used = {"SPHERE": 1, "CYLINDER": 2}.get(entry.shape, 3)
-        if any(not math.isfinite(size) or size <= 0 for size in entry.size[:used]):
-            raise ConstraintViolation(
-                "scene", f"Shape '{shape.id}' has invalid dimensions after unit conversion."
-            )
-        shapes.append(entry)
+        kind, size = mujoco_geom(shape)
+        path = _stl_path(shape) if kind == "MESH" else None
+        shapes.append(MjcfSceneShape(**common, shape=kind, size=size, path=path))
     return shapes
+
+
+def mujoco_geom(shape: ShapeModel) -> tuple[str, list[float]]:
+    """The shape as MuJoCo takes it: its geom type, and its size in metres the way that type
+    reads it (a box's half extents, a cylinder's radius and half height, a sphere's radius).
+
+    Raises:
+        ConstraintViolation: an elliptical cylinder, which MuJoCo has no geom for, or a size
+            that is not finite and positive once in metres.
+    """
+    # The scene states the scale in its own length unit; MuJoCo takes metres.
+    sizes = to_metres(shape.scale, shape.unit, shape.id)
+    if shape.primitive is PrimitiveShapeType.SPHERE:
+        uniform = sizes[0] == sizes[1] == sizes[2]
+        kind, size = ("SPHERE", [sizes[0], 0.0, 0.0]) if uniform else ("ELLIPSOID", sizes)
+    elif shape.primitive is PrimitiveShapeType.CUBE:
+        # MuJoCo sizes a box by its half extents.
+        kind, size = "BOX", [extent / 2 for extent in sizes]
+    elif shape.primitive is PrimitiveShapeType.CYLINDER:
+        if sizes[0] != sizes[1]:
+            raise ConstraintViolation(
+                "scene",
+                f"Shape '{shape.id}' is an elliptical cylinder (X scale != Y scale); MuJoCo's "
+                "cylinder is circular.",
+            )
+        # MuJoCo sizes a cylinder by its radius and half height.
+        kind, size = "CYLINDER", [sizes[0], sizes[2] / 2, 0.0]
+    else:
+        kind, size = "MESH", sizes
+    used = {"SPHERE": 1, "CYLINDER": 2}.get(kind, 3)
+    if any(not math.isfinite(extent) or extent <= 0 for extent in size[:used]):
+        raise ConstraintViolation(
+            "scene", f"Shape '{shape.id}' has invalid dimensions after unit conversion."
+        )
+    return kind, size
+
+
+def contact_bits(shape: ShapeModel) -> tuple[int, int, int]:
+    """The (contype, conaffinity, group) of the shape's geom, from whether it is drawn and touched."""
+    return _ROLE_GEOM[ShapeRole.VISUAL in shape.roles, ShapeRole.COLLISION in shape.roles]

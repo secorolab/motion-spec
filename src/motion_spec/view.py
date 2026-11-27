@@ -176,10 +176,15 @@ def build_spec(scene: MjcfSceneSpec, start: Path) -> mjk.SceneSpec:
         else:
             object_spec.shape = getattr(mjk.Shape, obj.shape)
             object_spec.size = obj.size
-            object_spec.rgba = obj.color
+            # A colour the scene leaves out keeps MuJoCo's default, as for a scene shape.
+            if obj.color is not None:
+                object_spec.rgba = obj.color
             object_spec.mass = obj.mass
-            object_spec.condim = mjk.Condim.Rolling
+            object_spec.condim = getattr(mjk.Condim, obj.condim)
             object_spec.friction = obj.friction
+            object_spec.contype = obj.contype
+            object_spec.conaffinity = obj.conaffinity
+            object_spec.group = obj.group
         objects.append(object_spec)
     spec.objects = objects
 

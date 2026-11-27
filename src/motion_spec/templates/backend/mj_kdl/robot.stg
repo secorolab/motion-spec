@@ -465,15 +465,18 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
         object_spec.size[0] = <object.size_x>;
         object_spec.size[1] = <object.size_y>;
         object_spec.size[2] = <object.size_z>;
-        object_spec.rgba[0] = <object.color_r>f;
+<if(object.color)>        object_spec.rgba[0] = <object.color_r>f;
         object_spec.rgba[1] = <object.color_g>f;
         object_spec.rgba[2] = <object.color_b>f;
         object_spec.rgba[3] = <object.color_a>f;
-        object_spec.mass = <object.mass>;
-        object_spec.condim = mj_kdl::Condim::Rolling;
+<endif>        object_spec.mass = <object.mass>;
+        object_spec.condim = mj_kdl::Condim::<object.condim>;
         object_spec.friction[0] = <object.friction_slide>;
         object_spec.friction[1] = <object.friction_torsion>;
         object_spec.friction[2] = <object.friction_roll>;
+        object_spec.contype = <object.contype>;
+        object_spec.conaffinity = <object.conaffinity>;
+        object_spec.group = <object.group>;
 <endif>        mj_scene.objects.push_back(object_spec);
     \}
 }; separator="\n">

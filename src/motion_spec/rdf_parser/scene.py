@@ -13,9 +13,11 @@ from collections import Counter
 from pathlib import Path
 from xml.etree import ElementTree
 
+import numpy as np
 from motion_spec_dsl.rdf_parser.vocab import AGN, ENV, EXEC, GEOM_ENT, QUDT_SCHEMA
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import get_node_types
+from rdf_utils.models.geom_coord import to_metres
 from rdf_utils.models.vocab import (
     URI_GEOM_TYPE_KGRAPH,
     URI_KC_PRED_BETWEEN_ATTACHMENTS,
@@ -24,7 +26,13 @@ from rdf_utils.models.vocab import (
 from rdf_utils.uri import iri_is_descendant
 from rdflib import URIRef
 from rdflib.namespace import RDF
-from scene_dsl.rdf_parser.kinematics import body_of_frame, root_bodies
+from scene_dsl.rdf_parser.kinematics import (
+    RigidBodyModel,
+    body_of_frame,
+    get_kinematic_mapping,
+    root_bodies,
+)
+from scene_dsl.rdf_parser.shapes import ShapeRole
 
 from motion_spec.classes.scene import (
     MjcfSceneCamera,
@@ -42,7 +50,7 @@ from motion_spec.rdf_parser.agents import (
 )
 from motion_spec.rdf_parser.model import asset_file, local_name, model_file, seconds
 from motion_spec.rdf_parser.sampling import unplaced_frames
-from motion_spec.rdf_parser.shapes import world_bodies
+from motion_spec.rdf_parser.shapes import contact_bits, mujoco_geom, world_bodies
 
 
 def read_scene(model, trees=()) -> MjcfSceneSpec:
@@ -75,18 +83,20 @@ def read_scene(model, trees=()) -> MjcfSceneSpec:
             for asset in graph.objects(modelled, ENV["has-object-model"])
             for body, entity in model_mappings(model, asset, GEOM_ENT.RigidBody)
         ]
-        if obj is None or not mapped:
+        if obj is None:
+            continue
+        if not mapped:
+            # An object with no model is one the scene builds from a body of its own.
+            if (built := _body_object(model, modelled, obj, attach_by_body, anchor)) is not None:
+                object_spec, parent = built
+                parent_of[object_spec.body] = local_name(parent) if parent is not None else None
+                scene.objects.append(object_spec)
             continue
         # The first mapping is the one the object is spawned as; the rest are further bodies of
         # the same asset, which the scene already carries -- they are named, not spawned again.
         asset, body, _entity = mapped[0]
         object_id = local_name(obj)
-        attachment = attach_by_body.get(body, ("World", "", body, None))
-        attach_kind, attach_name, _frame, parent = attachment
-        drawn = quantities.drawn_placement_of(model, attachment, anchor)
-        position, orientation = (
-            (None, None) if drawn else quantities.placement_of(model, attachment, anchor)
-        )
+        placement, parent = _object_placement(model, body, attach_by_body, anchor)
         parent_of[local_name(body)] = local_name(parent) if parent is not None else None
         scene.objects.append(
             MjcfSceneObject(
@@ -95,15 +105,7 @@ def read_scene(model, trees=()) -> MjcfSceneSpec:
                 body_iri=str(body),
                 path=_asset_path(graph, asset),
                 fixed=body in attach_by_body,
-                attach_kind=attach_kind,
-                attach_name=attach_name,
-                pos=position,
-                quat=orientation,
-                draw=model.id(drawn.position) if drawn else None,
-                draw_uri=str(drawn.position) if drawn else "",
-                draw_rotation=drawn.rotation if drawn else None,
-                draw_base_pos=drawn.base_pos if drawn else None,
-                draw_base_quat=drawn.base_quat if drawn else None,
+                **placement,
                 secondary_bodies={
                     str(other): f"{object_id}_{entity}"
                     for _asset, other, entity in mapped[1:]
@@ -323,6 +325,181 @@ def name_object_attachments(model, attach_by_body) -> None:
         )
 
 
+def _object_placement(model, body, attach_by_body, anchor) -> tuple[dict, URIRef | None]:
+    """Where an object's body goes, as `MjcfSceneObject` fields, and the body it is bolted to.
+
+    A body a joint holds is attached where the joint says; any other stands in the world, placed
+    from the scene anchor -- by the drawn position when the scene samples one.
+    """
+    attachment = attach_by_body.get(body, ("World", "", body, None))
+    attach_kind, attach_name, _frame, parent = attachment
+    drawn = quantities.drawn_placement_of(model, attachment, anchor)
+    position, orientation = (
+        (None, None) if drawn else quantities.placement_of(model, attachment, anchor)
+    )
+    fields = {
+        "attach_kind": attach_kind,
+        "attach_name": attach_name,
+        "pos": position,
+        "quat": orientation,
+        "draw": model.id(drawn.position) if drawn else None,
+        "draw_uri": str(drawn.position) if drawn else "",
+        "draw_rotation": drawn.rotation if drawn else None,
+        "draw_base_pos": drawn.base_pos if drawn else None,
+        "draw_base_quat": drawn.base_quat if drawn else None,
+    }
+    return fields, parent
+
+
+def _condim(friction) -> str:
+    """The contact dimensionality a surface friction asks for, as mj_kdl's `Condim` names it.
+
+    Each friction term stated adds a dimension: sliding alone is tangential (3), torsional adds
+    spin (4), and rolling adds roll (6).
+    """
+    if friction.rolling is not None:
+        return "Rolling"
+    return "Torsional" if friction.torsional is not None else "Tangential"
+
+
+def _body_object(model, modelled, obj, attach_by_body, anchor):
+    """The object the scene builds from a body of its own, and the body it is bolted to.
+
+    It has no model file: its one geom is the body's collision shape, sized as that shape, with
+    the shape's friction, and its mass is the body's. None when the object maps no body at all.
+
+    Raises:
+        ConstraintViolation: the body does not describe a geom the runtime can build -- not
+            exactly one collision shape, a file shape, a shape off the body's origin, no friction,
+            no mass, or an inertia the shape's uniform solid does not have.
+    """
+    graph = model.graph
+    object_id = local_name(obj)
+    bodies = [
+        mapping.target_id
+        for node in graph.objects(modelled, EXEC["has-mapping"])
+        if (mapping := get_kinematic_mapping(node, graph)).target_type == GEOM_ENT.RigidBody
+    ]
+    if not bodies:
+        return None
+    if len(bodies) > 1:
+        raise ConstraintViolation(
+            "scene", f"Object '{object_id}' is built from {len(bodies)} bodies; it takes one."
+        )
+    [body] = bodies
+
+    def refuse(reason: str) -> ConstraintViolation:
+        return ConstraintViolation(
+            "scene", f"Object '{object_id}' is built from body '{local_name(body)}', {reason}"
+        )
+
+    rigid = RigidBodyModel(body, graph)
+    touched = [shape for shape in rigid.shapes if ShapeRole.COLLISION in shape.roles]
+    if len(touched) != 1:
+        raise refuse(
+            f"which has {len(touched)} collision shapes; it needs exactly one, as its geom."
+        )
+    [shape] = touched
+    if shape.primitive is None:
+        raise refuse("whose collision shape is a file; its geom must be a primitive.")
+    # The runtime puts the geom at the body's origin, so the shape must sit there.
+    pos, quat = quantities.frame_placement(
+        model, shape.frame, quantities.placement_frame(model, body)
+    )
+    if pos is None or not _is_identity(pos, quat):
+        raise refuse("whose collision shape is not at the body's origin, where its geom goes.")
+    if shape.friction is None:
+        raise refuse("whose collision shape states no friction.")
+    if rigid.inertia is None or rigid.inertia.mass is None:
+        raise refuse("which states no mass.")
+    if not rigid.inertia.mass > 0:
+        raise refuse("whose mass is not positive; a free body needs one.")
+    kind, size = mujoco_geom(shape)
+    _check_uniform_solid(model, rigid.inertia, shape, kind, size, refuse)
+
+    friction = shape.friction
+
+    def metres(length: float | None) -> float:
+        # A term not stated adds no contact dimension (`_condim`), so its value goes unused.
+        return 0.0 if length is None else to_metres([length], friction.unit, friction.id)[0]
+
+    contype, conaffinity, group = contact_bits(shape)
+    placement, parent = _object_placement(model, body, attach_by_body, anchor)
+    object_spec = MjcfSceneObject(
+        id=object_id,
+        body=local_name(body),
+        body_iri=str(body),
+        fixed=body in attach_by_body,
+        **placement,
+        shape=kind,
+        size=size,
+        color=None if shape.color is None else list(shape.color.rgba),
+        mass=rigid.inertia.mass,
+        friction=[friction.sliding, metres(friction.torsional), metres(friction.rolling)],
+        condim=_condim(friction),
+        contype=contype,
+        conaffinity=conaffinity,
+        group=group,
+        geom_shape=str(shape.id),
+    )
+    return object_spec, parent
+
+
+def _is_identity(pos, quat, tol: float = 1e-9) -> bool:
+    """Whether a placement in metres and [x, y, z, w] is no offset and no turn."""
+    return all(abs(p) <= tol for p in pos) and abs(abs(quat[3]) - 1.0) <= tol
+
+
+# Relative tolerance on the inertia tensor a uniform solid of the stated mass would have: loose
+# enough for values a scene rounds or computes, tight enough to catch a guessed one.
+_INERTIA_RTOL = 1e-3
+
+
+def _uniform_solid_tensor(kind: str, size: list[float], mass: float) -> np.ndarray:
+    """The inertia of a uniform solid about its centroid, along its axes, as MuJoCo computes it
+    from a geom's mass and MuJoCo size."""
+    if kind == "BOX":
+        a, b, c = size
+        diagonal = (b * b + c * c, a * a + c * c, a * a + b * b)
+        return np.diag([mass / 3.0 * d for d in diagonal])
+    if kind == "SPHERE":
+        return np.eye(3) * 0.4 * mass * size[0] ** 2
+    if kind == "ELLIPSOID":
+        a, b, c = size
+        return np.diag([mass / 5.0 * d for d in (b * b + c * c, a * a + c * c, a * a + b * b)])
+    if kind == "CYLINDER":
+        radius, half = size[0], size[1]
+        across = mass * (3.0 * radius**2 + 4.0 * half**2) / 12.0
+        return np.diag([across, across, 0.5 * mass * radius**2])
+    raise ValueError(f"no uniform solid for geom '{kind}'")
+
+
+def _check_uniform_solid(model, inertia, shape, kind, size, refuse) -> None:
+    """Refuse an inertia the runtime would not build.
+
+    The runtime sets only the geom's mass, and MuJoCo takes the body's inertia from the geom as a
+    uniform solid. An inertia the scene states otherwise -- off the shape's centre, or a tensor
+    no uniform solid of that shape has -- would be dropped without a word, so it is refused.
+    """
+    frame = inertia.inertial_frame.id
+    if frame != shape.frame:
+        pos, quat = quantities.frame_placement(model, frame, shape.frame)
+        if pos is None or not _is_identity(pos, quat):
+            raise refuse(
+                "whose inertia is not taken at its collision shape's centre; the runtime takes "
+                "the body as a uniform solid of that shape."
+            )
+    expected = _uniform_solid_tensor(kind, size, inertia.mass)
+    scale = float(np.max(np.abs(expected)))
+    if not np.allclose(inertia.tensor, expected, rtol=0.0, atol=_INERTIA_RTOL * scale):
+        stated = np.round(np.diag(inertia.tensor), 9).tolist()
+        uniform = np.round(np.diag(expected), 9).tolist()
+        raise refuse(
+            f"whose inertia (diagonal {stated} kg m^2) is not that of a uniform {kind.lower()} "
+            f"of its mass (diagonal {uniform} kg m^2); the runtime builds only the latter."
+        )
+
+
 def _asset_path(graph, asset) -> str:
     """Where an object's asset file is, as the run looks for it (see `model_file`).
 
@@ -435,7 +612,10 @@ def _validate_scene(scene: MjcfSceneSpec, app_path: Path) -> None:
     for obj in scene.objects:
         if obj.path:
             continue
-        missing = [name for name in _PROCEDURAL_FIELDS if getattr(obj, name) is None]
+        # An object built from a scene body takes its colour from its shape, which may state
+        # none and keep MuJoCo's default, as any scene shape may.
+        required = [f for f in _PROCEDURAL_FIELDS if not (obj.geom_shape and f == "color")]
+        missing = [name for name in required if getattr(obj, name) is None]
         if missing:
             raise ConstraintViolation(
                 "scene",

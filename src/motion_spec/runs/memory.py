@@ -179,12 +179,12 @@ def build_memory(run_dir: Path) -> Path:
 
     roots = {generation.resolve(): add_directory_location(bundle, generation)}
     log_entity = capture_file_prov(bundle, log, roots=roots)
-    acceptance_sources = link_acceptance(bundle, run, run_dir, roots)
+    link_acceptance(bundle, run, run_dir)
     add_activity(
         bundle,
         of_run["memory-mapping"],
         (),
-        {log_entity, *acceptance_sources},
+        {log_entity},
         motion_spec,
         add_wall_instant(bundle, started),
         add_wall_instant(bundle, datetime.now(UTC)),

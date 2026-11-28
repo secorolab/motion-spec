@@ -720,7 +720,7 @@ def controller_row(controller, iri_of: Callable[[str], str | None]) -> dict:
         "constraint_uri": controller.constraint_uri,
         **{
             source: getattr(controller, source)
-            for _name, source, _required in constraint_handler.CONTROLLER_GAIN_FIELDS.get(
+            for _name, source in constraint_handler.CONTROLLER_GAIN_FIELDS.get(
                 controller.type, ()
             )
         },

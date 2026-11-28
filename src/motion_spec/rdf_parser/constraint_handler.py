@@ -1471,18 +1471,18 @@ CONTROLLER_STATE_FIELDS = {
     "ImpedanceController": PID_STATE_FIELDS,
 }
 
-# (step-call field, record field, required); order is the struct's field order
+# (step-call field, record field); order is the struct's field order
 CONTROLLER_GAIN_FIELDS = {
     "ProportionalIntegralDerivative": (
-        ("kp", "proportional_gain", True),
-        ("ki", "integral_gain", True),
-        ("kd", "derivative_gain", True),
-        ("decay_rate", "decay_rate", False),
+        ("kp", "proportional_gain"),
+        ("ki", "integral_gain"),
+        ("kd", "derivative_gain"),
+        ("decay_rate", "decay_rate"),
     ),
     "ImpedanceController": (
-        ("stiffness", "stiffness", True),
-        ("damping", "damping", True),
-        ("integral_gain", "integral_gain", False),
+        ("stiffness", "stiffness"),
+        ("damping", "damping"),
+        ("integral_gain", "integral_gain"),
     ),
 }
 
@@ -1559,7 +1559,7 @@ def add_control_parameters(model, functions: dict, algorithm_data: list, motions
             raise RuntimeError(f"control parameter: '{owner_id}' has no IRI to derive from")
         function["controller_type"] = controller.type
         function["gains"] = {}
-        for name, source, required in gains:
+        for name, source in gains:
             value = getattr(controller, source)
             member_id = f"{owner_id}_{name}"
             if member_id not in present:

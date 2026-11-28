@@ -1235,6 +1235,7 @@ def build_robots(model, schedule, setups, derivation, backend: str, detect_pose_
                 model.id(node),
                 model.id(graph.value(node, SLV["configuration"])),
                 quantities.velocity_twist(model, graph.value(node, SLV["velocity"])),
+                str(graph.value(node, AGN["of-agent"])),
             )
         )
         steps.extend(schedule.of([node], OPS_GENERIC + OPS_SOLVER))
@@ -1277,6 +1278,7 @@ def build_robots(model, schedule, setups, derivation, backend: str, detect_pose_
                 model.id(node),
                 model.id(graph.value(node, SLV["configuration"])),
                 quantities.wrench(model, graph.value(node, SLV["force"])),
+                str(graph.value(node, AGN["of-agent"])),
                 forces=forces,
                 handlers=tuple(
                     dict.fromkeys(

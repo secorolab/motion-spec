@@ -226,6 +226,7 @@ class VelocityCompositionSolver:
     id: str
     configuration: str
     velocity: VelocityTwist
+    agent_iri: str
     kind: str = field(default="mobile_base")
     type: str = field(default="VelocityCompositionSolver")
 
@@ -237,6 +238,7 @@ class ForceDistributionSolver:
     id: str
     configuration: str
     force: Wrench
+    agent_iri: str
     forces: tuple = field(default=())
     handlers: tuple = field(default=())
     world_index_names: dict = field(default_factory=dict)

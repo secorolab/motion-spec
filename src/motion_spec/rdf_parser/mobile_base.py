@@ -13,9 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
-from motion_spec_dsl.vocab import AGN, SLV
 from rdf_utils.constraints import ConstraintViolation
-from rdflib.namespace import RDF
 
 from motion_spec.classes.geometry import Axis, Subspace
 from motion_spec.rdf_parser.agents import agent_assemblies, scene_kinematics
@@ -105,7 +103,7 @@ def drive_unit(pivot: dict, wheels: list[dict]) -> DriveUnit:
     )
 
 
-def platform_drives(model, world_trees: list[dict]) -> list[DriveUnit]:
+def platform_drives(model, world_trees: list[dict], platform_solvers) -> list[DriveUnit]:
     """The drive units of the one platform the mobile-platform solvers drive.
 
     Only the bodies the platform agent's own trees hold are searched, so another robot's
@@ -116,18 +114,13 @@ def platform_drives(model, world_trees: list[dict]) -> list[DriveUnit]:
         ConstraintViolation: the solvers drive more than one agent, or the platform's trees have
             no castor drive units.
     """
-    graph = model.graph
-    agents = {
-        graph.value(node, AGN["of-agent"])
-        for type_ in (SLV["VelocityCompositionSolver"], SLV["ForceDistributionSolver"])
-        for node in graph.subjects(RDF.type, type_)
-    }
+    agents = {solver.agent_iri for solver in platform_solvers}
     if len(agents) != 1:
         raise ConstraintViolation(
             "kinematics", f"the mobile-platform solvers drive {len(agents)} agents, and one platform runs"
         )
     owned_trees = {
-        tree for assembly in agent_assemblies(model) if assembly.agent in agents for tree in assembly.owned_trees
+        tree for assembly in agent_assemblies(model) if str(assembly.agent) in agents for tree in assembly.owned_trees
     }
     _trees, holders = scene_kinematics(model)
     platform_bodies = {

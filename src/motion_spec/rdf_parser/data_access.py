@@ -82,7 +82,8 @@ def build_indexes(model, functions: dict, data_structures: list, views: dict) ->
         output_id = model.id(output_node)
         source[output_id] = model.id(source_node)
         # the block whose context declares the snapshot: a motion, a handler or a shared context
-        owner[output_id] = model.id(graph.value(predicate=PROV.hadMember, object=output_node))
+        (declaring_block,) = graph.subjects(PROV.hadMember, output_node)
+        owner[output_id] = model.id(declaring_block)
         trigger_node = graph.value(schedule, URI_TIME_PRED_AFTER_EVT)
         if trigger_node is not None:
             trigger[(owner[output_id], output_id)] = str(trigger_node)

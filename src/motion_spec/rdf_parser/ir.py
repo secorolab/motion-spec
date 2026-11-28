@@ -9,6 +9,8 @@ reachable except through it.
 
 from __future__ import annotations
 
+import itertools
+
 from rdflib.namespace import PROV
 
 from motion_spec.classes.geometry import Orientation, Position
@@ -278,7 +280,9 @@ def resources(
     if robots.serial_chains:
         robots_by_kind["serial_chain"] = robots.serial_chains
     if robots.platform_velocity or robots.platform_force:
-        drives = mobile_base.platform_drives(model, world_trees)
+        drives = mobile_base.platform_drives(
+            model, world_trees, itertools.chain(robots.platform_velocity, robots.platform_force)
+        )
         robots_by_kind["mobile_base"] = {
             "velocity_solvers": robots.platform_velocity,
             "force_solvers": robots.platform_force,

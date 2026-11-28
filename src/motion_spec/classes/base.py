@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MPL-2.0
 # SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de)
-"""The publishing convention every IR record follows: which fields are construction-only,
-how a dataclass tree serializes, and how a list of records dedupes by id.
+"""The publishing convention every IR record follows: how a dataclass tree serializes, and how
+a list of records dedupes by id.
 """
 
 from __future__ import annotations
@@ -9,18 +9,11 @@ from __future__ import annotations
 import json
 from dataclasses import fields, is_dataclass
 
-# construction input: read by ir_gen, left out of ir.json
-INTERNAL = {"ir_internal": True}
-
 
 def published(o):
-    """asdict() minus every field marked INTERNAL, at any nesting depth."""
+    """asdict() without its deep copy, at any nesting depth."""
     if is_dataclass(o) and not isinstance(o, type):
-        return {
-            f.name: published(getattr(o, f.name))
-            for f in fields(o)
-            if not f.metadata.get("ir_internal")
-        }
+        return {f.name: published(getattr(o, f.name)) for f in fields(o)}
     if isinstance(o, (list, tuple)):
         return [published(v) for v in o]
     if isinstance(o, dict):
@@ -49,9 +42,6 @@ def unique_by_id(items: list) -> list:
     first_by_id: dict = {}
     for item in items:
         key = item.get("id") if isinstance(item, dict) else item.id
-        if key is None:
-            result.append(item)
-            continue
         if key not in first_by_id:
             first_by_id[key] = item
             result.append(item)

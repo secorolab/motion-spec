@@ -11,7 +11,6 @@ from dataclasses import dataclass, field
 
 from rdf_utils.namespace import NS_MM_QUDT_QTY, NS_MM_QUDT_UNIT
 
-from motion_spec.classes.base import INTERNAL
 from motion_spec.classes.bindings import (
     ChainBinding,
     DeviceBinding,
@@ -29,6 +28,7 @@ from motion_spec.classes.geometry import (
     VelocityTwist,
     Wrench,
 )
+from motion_spec.classes.handlers import ImpedanceController
 from motion_spec.classes.qudt import Quantity, QuantityKind, Unit
 
 
@@ -80,7 +80,6 @@ class SolverFamily:
             QuantityKind(kind, str(NS_MM_QUDT_QTY[kind])),
             Unit(unit.replace("-", "_"), str(NS_MM_QUDT_UNIT[unit])),
             None,
-            False,
         )
 
 
@@ -97,29 +96,71 @@ class CartesianForceSpecification:
 
 @dataclass
 class JointForceSpecification:
-    """A joint-space force for a named joint."""
+    """A joint-space force for a named joint, and the joint impedance commanding it inside an
+    IPK solver."""
 
     id: str
     force_id: str
     joint_name: str
+    joint_iri: str = field(default="")
     joint_index: int | None = None
+    controller: ImpedanceController | None = None
     type: str = field(default="JointForceSpecification")
 
 
 @dataclass
 class PoseTarget:
     """What inverse position kinematics solves for: the chain tip's measured pose and the pose it
-    is held equal to, both in one frame, and the joint impedance acting toward the solution.
-
-    Without gains the solution is commanded as joint positions.
+    is held equal to, both in one frame.
     """
 
     id: str
     measured: str
     reference: str
-    stiffness: list[float] = field(default_factory=list)
-    damping: list[float] = field(default_factory=list)
     type: str = field(default="PoseTarget")
+
+
+@dataclass
+class VelocityIk:
+    """The KDL inverse velocity solver (ChainIkSolverVel_*) an IVK solver runs, and its settings.
+
+    A setting the model leaves out takes KDL's constructor default, which the defaults here are
+    (chainiksolvervel_pinv/_pinv_nso/_wdls.hpp). Per-joint settings are in the chain's joint
+    order, empty when unstated; task weights linear x, y, z then angular x, y, z.
+    """
+
+    method: str
+    tolerance: float = 1e-5
+    maximum_iterations: int = 150
+    damping: float = 0.0
+    task_weights: list[float] = field(default_factory=list)
+    joint_weights: list[float] = field(default_factory=list)
+    nullspace_target: list[float] = field(default_factory=list)
+    nullspace_weights: list[float] = field(default_factory=list)
+    nullspace_gain: float = 0.25
+    type: str = field(default="VelocityIk")
+
+
+@dataclass
+class NormSaturation:
+    """One controller's signals along several axes of one subspace, bounded together: scaled by
+    one factor so their norm is at most MAXIMUM, which keeps the direction they command."""
+
+    id: str
+    signals: list[str]
+    maximum: Quantity
+    type: str = field(default="NormSaturation")
+
+
+@dataclass
+class AxisSaturation:
+    """One controller's signals along several axes of one subspace, each with its own bound,
+    scaled by one factor so each stays within its bound and the direction is kept."""
+
+    id: str
+    signals: list[str]
+    maxima: list[Quantity]
+    type: str = field(default="AxisSaturation")
 
 
 @dataclass
@@ -136,6 +177,8 @@ class MotionDrivers:
     pose_target: PoseTarget | None = None
     joint_force: list[JointForceSpecification] = field(default_factory=list)
     has_cartesian_force: bool = False
+    norm_saturations: list[NormSaturation] = field(default_factory=list)
+    axis_saturations: list[AxisSaturation] = field(default_factory=list)
     type: str = field(default="MotionDrivers")
 
 
@@ -144,20 +187,26 @@ class SolverWithInputAndOutput:
     """A full arm solver: chain, algorithm, drivers and outputs."""
 
     id: str
-    motion_drivers: list[MotionDrivers] = field(metadata=INTERNAL)
+    motion_drivers: list[MotionDrivers]
     output: list
     chain: ChainBinding
     hardware: HardwareBinding
     runtime: RuntimeBinding
-    algorithm: SolverFamily = field(metadata=INTERNAL)
+    algorithm: SolverFamily
     algorithm_name: str | None = None
+    velocity_ik: VelocityIk | None = None
     sensors: list[SensorBinding] = field(default_factory=list)
     devices: list[DeviceBinding] = field(default_factory=list)
+    # the world's field in the root's axes; Vereshchagin takes its opposite, the root's acceleration
     gravity: list[float] | None = None
-    # opposite of the root acceleration ACHD takes
-    gravity_compensation: list[float] | None = None
     derived_root_acceleration: list[float] | None = None
-    gravity_source: str | None = field(default=None, metadata=INTERNAL)
+    gravity_source: str | None = field(default=None)
+    # the scene body the chain is rooted in: what a frame is compared with, by identity
+    root_body_iri: str = field(default="")
+    # the robot the chain belongs to: solvers of one agent share its runtime
+    agent_iri: str = field(default="")
+    # per frame IRI, the world-model read's name, from its segment: two arms carry one frame name
+    world_index_names: dict = field(default_factory=dict)
     torque_saturation: Saturation | None = None
     # widest motion's rows; narrower motions zero the rest
     constraint_rows: int = 0
@@ -189,6 +238,7 @@ class ForceDistributionSolver:
     configuration: str
     force: Wrench
     forces: tuple = field(default=())
-    world_keys: dict = field(default_factory=dict, metadata=INTERNAL)
+    handlers: tuple = field(default=())
+    world_index_names: dict = field(default_factory=dict)
     kind: str = field(default="mobile_base")
     type: str = field(default="ForceDistributionSolver")

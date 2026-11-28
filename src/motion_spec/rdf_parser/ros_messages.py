@@ -143,37 +143,13 @@ def detect_shape(type_name: str, pose_path: str) -> dict:
     }
 
 
-def observation_shape(type_name: str, pose_path: str) -> dict:
-    """How a subscription reads one message: where it holds its detections, and per detection
-    which object it is, which frame it arrived in, and the pose it reports.
-
-    The same questions `detect_shape` asks of an action result, asked of a message that stands
-    on its own -- there is no goal, so nothing names the targets in the payload.
-
-    Raises:
-        ConstraintViolation: the message does not offer exactly one of what an observation needs,
-            or the fields the model named are not a repeated field and a pose within it.
-    """
-    root = message_class(type_name)
-    package, cpp_type, include = cpp_names(root)
-    detections_path, detection = sole(repeated_leaves(root), "repeated message fields", type_name)
-
-    return {
-        "package": package,
-        "cpp_type": cpp_type,
-        "include": include,
-        "detections_path": detections_path,
-        **detection_paths(detection, pose_path),
-    }
-
-
 def detection_paths(detection, pose_path: str) -> dict:
     """Per detection, which object it is, which frame it arrived in, and the accessor to the pose
     it reports, off the two fields the model named.
 
     Raises:
         ConstraintViolation: the detection offers not exactly one string field or one header, or
-            the model states no pose, names a field the detection does not repeat, or names one
+            the model states no pose, names a field the detection lacks or repeats, or names one
             holding no single pose.
     """
     element_name = type_name_of(detection)
@@ -196,16 +172,24 @@ def detection_paths(detection, pose_path: str) -> dict:
             "reads: `<field> from <container>`",
         )
     entries = [
-        element
+        (element, many)
         for name, element, many, nested in detection_fields
-        if name == container and many and nested
+        if name == container and nested
     ]
     if not entries:
         raise ConstraintViolation(
             "communication",
-            f"'{element_name}' has no repeated message field '{container}' for a pose to come from",
+            f"'{element_name}' has no message field '{container}' for a pose to come from",
         )
-    entry = message_class(entries[0])
+    entry_type, repeated = entries[0]
+    # as bdd_exec_ros2 reads a detection: one object, one pose, never an index into alternatives
+    if repeated:
+        raise ConstraintViolation(
+            "communication",
+            f"'{element_name}.{container}' is repeated: its entries are alternatives (hypotheses) "
+            "-- name the detection's own pose, e.g. `center from bbox`",
+        )
+    entry = message_class(entry_type)
     carried = [
         element
         for name, element, many, nested in fields(entry)
@@ -222,8 +206,7 @@ def detection_paths(detection, pose_path: str) -> dict:
     return {
         "id_path": id_path,
         "frame_path": f"{header}.{FRAME_FIELD}",
-        "pose_path": f"{container}[0].{field}{'.' + descent if descent else ''}",
-        "pose_container": container,
+        "pose_path": f"{container}.{field}{'.' + descent if descent else ''}",
     }
 
 
@@ -383,12 +366,20 @@ def standing_shape(type_name: str, quantity_type: str) -> dict:
     root = message_class(type_name)
     arrays = repeated_leaves(root)
     holders = [root, *(entry for _path, entry in arrays)]
-    for carrier in carriers:
-        if any(type_name_of(holder) == carrier or paths_to(holder, carrier) for holder in holders):
-            wanted = carrier
-            break
-    else:
-        wanted = carriers[0]
+    wanted = next(
+        (
+            carrier
+            for carrier in carriers
+            if any(type_name_of(holder) == carrier or paths_to(holder, carrier) for holder in holders)
+        ),
+        None,
+    )
+    if wanted is None:
+        raise ConstraintViolation(
+            "communication",
+            f"'{type_name}' carries no {', '.join(carriers)} -- a standing publish of a "
+            f"'{quantity_type}' needs a message holding one",
+        )
     package, _cpp_type, include = cpp_names(root)
     shape = shape_of(root, type_name, package, include)
     if type_name_of(root) == wanted or paths_to(root, wanted) or not arrays:
@@ -502,10 +493,8 @@ def publish_rate(model, rate_node, publisher: str) -> float:
 
 def goal_answer(model, node, answer_node, watched: set) -> RosGoalAnswer:
     """How a monitor answers the goal the run serves: the outcome, whether it answers when the
-    WATCHED constraint is satisfied, and the result fields it sets.
-
-    Raises:
-        ConstraintViolation: the outcome is not one a run answers with.
+    WATCHED constraint is satisfied, and the result fields it sets. The DSL writes only the
+    outcomes a run answers with (`STATUS_succeeded`, `STATUS_aborted`).
     """
     graph = model.graph
     result_shape = action_shape(str(graph.value(answer_node, NS_MM_ROS["type-name"]) or ""))[
@@ -521,13 +510,6 @@ def goal_answer(model, node, answer_node, watched: set) -> RosGoalAnswer:
         result_fields.append(
             publish_field(result_shape, str(result_path), str(graph.value(member, RDF.value)))
         )
-    if outcome not in ANSWER_METHOD_BY_STATUS:
-        raise ConstraintViolation(
-            "communication",
-            f"monitor '{model.id(node)}' answers its goal '{outcome}'; a run answers "
-            f"{' or '.join(ANSWER_METHOD_BY_STATUS)}",
-        )
-
     return RosGoalAnswer(
         outcome,
         ANSWER_METHOD_BY_STATUS[outcome],

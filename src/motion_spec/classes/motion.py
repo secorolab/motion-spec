@@ -9,7 +9,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from motion_spec.classes.base import INTERNAL
 from motion_spec.classes.handlers import ConstraintEvaluator, Controller, Monitor
 from motion_spec.classes.qudt import Quantity, QuantityKind, Unit
 from motion_spec.classes.solvers import MotionDrivers
@@ -30,16 +29,16 @@ class DataValue:
     value: float | None = None
     unset: bool = False
     role: str | None = None
-    writer: dict | None = field(default=None, metadata=INTERNAL)
-    quantity_kind: QuantityKind | None = field(default=None, metadata=INTERNAL)
-    unit: Unit | None = field(default=None, metadata=INTERNAL)
-    owner: str | None = field(default=None, metadata=INTERNAL)
-    parameter: str | None = field(default=None, metadata=INTERNAL)
-    controller: str | None = field(default=None, metadata=INTERNAL)
-    state: str | None = field(default=None, metadata=INTERNAL)
-    runtime: str | None = field(default=None, metadata=INTERNAL)
-    channel: str | None = field(default=None, metadata=INTERNAL)
-    joint: str | None = field(default=None, metadata=INTERNAL)
+    writer: dict | None = field(default=None)
+    quantity_kind: QuantityKind | None = field(default=None)
+    unit: Unit | None = field(default=None)
+    owner: str | None = field(default=None)
+    parameter: str | None = field(default=None)
+    controller: str | None = field(default=None)
+    state: str | None = field(default=None)
+    runtime: str | None = field(default=None)
+    channel: str | None = field(default=None)
+    joint: str | None = field(default=None)
 
 
 @dataclass
@@ -90,21 +89,11 @@ class PoseErrorRegroup:
 
 @dataclass
 class SnapshotCapture:
-    """A sample-and-hold capture of a fluent, and when it is taken.
-
-    `scope` is the declaration site made operative: a snapshot a motion declares is captured
-    at the start of each of its activations, one the shared context declares with no trigger is
-    captured once for the run, and one naming a trigger -- wherever it is declared -- is
-    re-captured on every occurrence of that event.
-
-    `captured_id` names the run-scoped latch guarding the once-for-the-run capture -- a shared
-    value like any other, so whoever reads it is recorded rather than invented by a template.
-    """
+    """A sample-and-hold capture of a fluent, re-captured on every occurrence of the event it
+    names (the grammar requires one)."""
 
     target_id: str
     source_id: str
-    scope: str = "entry"
-    captured_id: str | None = None
     source_function_id: str | None = None
     trigger_event: str | None = None
     fsm_namespace: str | None = None
@@ -140,12 +129,12 @@ class MotionUnit:
 
     # handler id, one unit per handler; motion_id is not unique
     id: str
-    motion_id: str = field(metadata=INTERNAL)
+    motion_id: str
     name: str
     description: list[str]
-    when_evaluators: list[ConstraintEvaluator] = field(metadata=INTERNAL)
-    while_evaluators: list[ConstraintEvaluator] = field(metadata=INTERNAL)
-    until_evaluators: list[ConstraintEvaluator] = field(metadata=INTERNAL)
+    when_evaluators: list[ConstraintEvaluator]
+    while_evaluators: list[ConstraintEvaluator]
+    until_evaluators: list[ConstraintEvaluator]
     controllers: list[Controller]
     when_monitors: list[Monitor]
     while_monitors: list[Monitor]
@@ -156,12 +145,12 @@ class MotionUnit:
 
     # runs before while_schedule: feeds the inline pose-axis error groups
     while_pre_schedule: list[str] = field(default_factory=list)
-    has_elapsed: bool = field(default=False, metadata=INTERNAL)
+    has_elapsed: bool = field(default=False)
     active_elapsed_ids: list[str] = field(default_factory=list)
     when_elapsed_ids: list[str] = field(default_factory=list)
     when_observation_ages: list[dict] = field(default_factory=list)
     active_observation_ages: list[dict] = field(default_factory=list)
-    has_until_condition: bool = field(default=False, metadata=INTERNAL)
+    has_until_condition: bool = field(default=False)
     path_projections: list[dict] = field(default_factory=list)
     declared_pose_components: list = field(default_factory=list)
     when_needs_state: bool = False
@@ -180,7 +169,7 @@ class MotionUnit:
     step_needs_events: bool = False
     fsm_state: str | None = None
     runs_in_end_state: bool = False
-    runs_in_state: str = field(default="", metadata=INTERNAL)
+    runs_in_state: str = field(default="")
     fsm_when_gate_motions: list = field(default_factory=list)
     fsm_when_gate_calls: list = field(default_factory=list)
     has_when_gate: bool = False
@@ -189,9 +178,6 @@ class MotionUnit:
     serial_chain_solvers: list[MotionSolverSlice] = field(default_factory=list)
 
     snapshots: list[SnapshotCapture] = field(default_factory=list)
-    # split by scope: ST4 cannot filter
-    entry_snapshots: list[SnapshotCapture] = field(default_factory=list)
-    task_snapshots: list[SnapshotCapture] = field(default_factory=list)
 
     pose_axis_error_groups: list[PoseErrorRegroup] = field(default_factory=list)
 

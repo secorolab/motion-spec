@@ -14,7 +14,6 @@ schedules that run them: when each D-block is written and the storage that follo
 from __future__ import annotations
 
 from dataclasses import dataclass, fields, is_dataclass
-from enum import Enum
 
 from rdf_utils.models.vocab import (
     URI_TIME_PRED_AFTER_EVT,
@@ -26,13 +25,11 @@ from rdflib.namespace import PROV, RDF
 from motion_spec.classes.geometry import Direction, Pose, Position, Wrench
 from motion_spec.classes.handlers import EdgeMonitor
 from motion_spec.classes.motion import DataValue
-from motion_spec.classes.qudt import FreeVector, Quantity
+from motion_spec.classes.qudt import Quantity, Vector
 from motion_spec.rdf_parser.operations import (
-    data_reference_map,
-    declaring_block,
     function_maps,
     function_output_ids,
-    function_owner_map,
+    function_read_fields_of,
 )
 from motion_spec.rdf_parser.views import build_pose_components
 
@@ -44,11 +41,13 @@ class ComputationIndexes:
     snapshot_source: dict
     snapshot_owner: dict
     snapshot_trigger: dict
-    function_owner: dict
     function_output: dict
     function_input: dict
-    data_reference: dict
     pose_components: dict
+    axis_views_by_subobject: dict
+    subobjects_by_super: dict
+    supers_by_subobject: dict
+    data_by_id: dict
 
 
 @dataclass(frozen=True)
@@ -77,30 +76,37 @@ def build_indexes(model, functions: dict, data_structures: list, views: dict) ->
     trigger: dict[tuple[str, str], str] = {}
     for schedule in graph.subjects(RDF.type, URI_TIME_TYPE_AFTER_EVT):
         output_node = graph.value(schedule, URI_TIME_PRED_OF_CONSTRAINT)
-        if output_node is None:
-            continue
         source_node = graph.value(output_node, PROV.wasDerivedFrom)
         if source_node is None:
             continue
         output_id = model.id(output_node)
         source[output_id] = model.id(source_node)
-        block = declaring_block(model, output_node)
-        if block is None:
-            continue
-        owner[output_id] = model.id(block)
+        # the block whose context declares the snapshot: a motion, a handler or a shared context
+        owner[output_id] = model.id(graph.value(predicate=PROV.hadMember, object=output_node))
         trigger_node = graph.value(schedule, URI_TIME_PRED_AFTER_EVT)
         if trigger_node is not None:
             trigger[(owner[output_id], output_id)] = str(trigger_node)
     function_output, function_input = function_maps(functions)
+    subobjects_by_super: dict[str, list[str]] = {}
+    supers_by_subobject: dict[str, list[str]] = {}
+    axis_views_by_subobject: dict[str, list] = {}
+    for view in views.values():
+        if view.subobject.id and view.axis is not None:
+            axis_views_by_subobject.setdefault(view.subobject.id, []).append(view)
+        if view.superobject.id and view.subobject.id:
+            subobjects_by_super.setdefault(view.superobject.id, []).append(view.subobject.id)
+            supers_by_subobject.setdefault(view.subobject.id, []).append(view.superobject.id)
     indexes = ComputationIndexes(
         snapshot_source=source,
         snapshot_owner=owner,
         snapshot_trigger=trigger,
-        function_owner=function_owner_map(model, functions),
         function_output=function_output,
         function_input=function_input,
-        data_reference=data_reference_map(data_structures, functions),
         pose_components=build_pose_components(model, views, data_structures),
+        axis_views_by_subobject=axis_views_by_subobject,
+        subobjects_by_super=subobjects_by_super,
+        supers_by_subobject=supers_by_subobject,
+        data_by_id={item.id: item for item in data_structures if item.id},
     )
 
     return Computation(functions, data_structures, views, indexes)
@@ -156,6 +162,7 @@ CADENCE_BY_WRITER_KIND = {
     "config": "tick",
     "action": "tick",
     "subscription": "tick",
+    "world": "tick",
     "authored": "init",
     "sampled": "init",
     "none": "never",
@@ -167,19 +174,15 @@ AUTHORED_VALUE_FIELDS = {
     Direction: "direction",
     Quantity: "value",
     DataValue: "value",
-    FreeVector: "vector",
+    Vector: "vector",
 }
 STORAGE_BY_CADENCE = {"never": "absent", "init": "record", "tick": "log"}
 
 
 def bound_id(value):
-    """The id a binding names: the id itself, a record, a serialized record or an enum."""
+    """The id a binding names: the id itself or a record's."""
     if value is None or isinstance(value, str):
         return value
-    if isinstance(value, Enum):
-        return value.value
-    if isinstance(value, dict):
-        return value.get("id")
     return value.id
 
 
@@ -198,8 +201,6 @@ def owners_by_value(motions, functions: dict, serial_chain_solvers) -> tuple[dic
     owners: dict[str, set] = {}
     for motion in motions:
         for data_id, kind in motion_written_values(motion, functions, world_output_ids):
-            if not isinstance(data_id, str):
-                continue
             owners.setdefault(data_id, set()).add(motion.id)
             if kind is not None:
                 block_ids[kind].add(data_id)
@@ -269,13 +270,14 @@ def build_data_access(
     config_poses=(),
     platform_velocity_solvers=(),
     platform_force_solvers=(),
+    world_poses=(),
 ) -> dict:
     """The data access constraints: for every D-block, the block that writes it and the blocks
     that read it, each through a port.
 
     What the model states, built from its records; when a D-block is written, and the storage that
     follows, is `analyse_data_access`'s. `tare_companions` is `runtime_data`'s: the tare state ids
-    per wrench reading id.
+    per wrench reading id; `world_poses` is `world_model_poses`'.
     """
     function_by_output: dict[str, set] = {}
     for function_id, function in functions.items():
@@ -289,7 +291,7 @@ def build_data_access(
         if solver.force.id:
             solver_by_output.setdefault(solver.force.id, set()).add(solver.id)
     _owners, block_ids = owners_by_value(motions, functions, serial_chain_solvers)
-    upstream = upstream_writers(motions, subscriptions, config_poses)
+    upstream = upstream_writers(motions, subscriptions, config_poses, world_poses)
 
     data_access: dict[str, dict] = {
         item.id: {
@@ -343,10 +345,8 @@ def add_view_writers(data_access: dict, views) -> None:
     that nothing else writes.
     """
     for subobject_id, superobject_ids in superobjects_by_subobject(views).items():
-        entry = data_access.get(subobject_id)
-        kinds = [data_access[sid]["write"]["kind"] for sid in superobject_ids if sid in data_access]
-        if entry is None or not kinds:
-            continue
+        entry = data_access[subobject_id]
+        kinds = (data_access[superobject_id]["write"]["kind"] for superobject_id in superobject_ids)
         if entry["write"]["kind"] == "none" or any(
             kind not in STATIC_WRITER_KINDS for kind in kinds
         ):
@@ -356,30 +356,33 @@ def add_view_writers(data_access: dict, views) -> None:
             }
 
 
-def upstream_writers(motions, subscriptions, config_poses) -> dict:
-    """The writers outside the computation, by the value they write: the action client or the
-    subscription perceiving it, the clock port, or the config for a configured pose -- the later
-    of those winning.
+def upstream_writers(motions, subscriptions, config_poses, world_poses=()) -> dict:
+    """Who writes each value from outside the computation, keyed by the value's id.
+
+    - An action client writes its goal status and the poses its result reports.
+    - A subscription writes the flag of each message monitor that reads its topic.
+    - The clock port writes the clock time.
+    - The config writes each configured pose.
+    - The world model writes each pose no chain computes.
+
+    When two of them write the same value, the one later in this list wins.
     """
     perceived_by_output: dict[str, dict] = {}
     for motion in motions:
         for client in motion.action_clients:
             writer = {"kind": "action", "id": client["act_id"]}
             perceived_by_output[client["status_id"]] = writer
-            record_perceived_poses(perceived_by_output, writer, client["written_poses"])
-    for sub in subscriptions:
-        writer = {"kind": "subscription", "id": sub["sub_id"]}
-        record_perceived_poses(perceived_by_output, writer, sub["written_poses"])
+            for row in client["written_poses"]:
+                perceived_by_output[row["pose_id"]] = writer
+                if row.get("observed_at_id"):
+                    perceived_by_output[row["observed_at_id"]] = writer
+    for subscription in subscriptions:
+        writer = {"kind": "subscription", "id": subscription["sub_id"]}
+        for match in subscription["matches"]:
+            perceived_by_output[match["slot_id"]] = writer
     config_writers = {entry["id"]: {"kind": "config", "id": entry["id"]} for entry in config_poses}
-    return {**perceived_by_output, **PORT_WRITERS, **config_writers}
-
-
-def record_perceived_poses(perceived_by_output: dict, writer: dict, rows) -> None:
-    """Record WRITER as the writer of every pose in ROWS, and of the stamp it was observed at."""
-    for row in rows:
-        perceived_by_output[row["pose_id"]] = writer
-        if row.get("observed_at_id"):
-            perceived_by_output[row["observed_at_id"]] = writer
+    world_writers = {row["id"]: {"kind": "world", "id": row["id"]} for row in world_poses}
+    return {**perceived_by_output, **PORT_WRITERS, **config_writers, **world_writers}
 
 
 def value_writer(
@@ -443,7 +446,8 @@ def reader_bindings(motions, functions: dict, serial_chain_solvers) -> list:
         outputs = function_output_ids(function) | set(function.get("errors") or ())
         reads += [
             (value, "function", function_id, port)
-            for value, port in bound_ids(function, "")
+            for field in function_read_fields_of(function)
+            for value, port in bound_ids(function.get(field), field)
             if value not in outputs
         ]
     for solver in serial_chain_solvers:
@@ -471,7 +475,7 @@ def motion_reader_bindings(motion, errors_by_constraint: dict) -> list:
         for _member, uri, band in zip(
             monitor.group_constraint_ids,
             monitor.group_constraint_uris,
-            monitor.group_constraint_tolerances or [""] * len(monitor.group_constraint_ids),
+            monitor.group_constraint_tolerances,
             strict=False,
         ):
             reads.append((errors_by_constraint.get(uri), "monitor", monitor.id, "error"))
@@ -486,9 +490,6 @@ def motion_reader_bindings(motion, errors_by_constraint: dict) -> list:
             ("tolerance_signal", controller.tolerance_id or None),
         ):
             reads.append((bound_id(value), "controller", controller.id, port))
-    for snapshot in motion.task_snapshots:
-        reads.append((snapshot.target_id, "motion", motion.id, "snapshot.target"))
-        reads.append((snapshot.captured_id, "motion", motion.id, "snapshot.captured"))
     # no function binds a composed orientation's base pose
     for entry in motion.declared_pose_components:
         reads += [
@@ -589,7 +590,7 @@ def inherited_cadence(sources: list, motions):
         return "tick"
     live = [cadence for cadence in sources if isinstance(cadence, dict)]
     if not live:
-        return sources[0]
+        return "init" if "init" in sources else "never"
     return {
         "motions": [
             motion.id

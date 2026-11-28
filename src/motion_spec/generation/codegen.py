@@ -7,7 +7,6 @@ import json
 import os
 import subprocess
 import tempfile
-from collections.abc import Iterator
 from pathlib import Path
 
 from motion_spec.classes.base import DataclassJSONEncoder
@@ -118,18 +117,6 @@ class MissingAssets(RuntimeError):
         )
 
 
-def asset_nodes(node) -> Iterator[dict]:
-    """Every mapping in the IR that names an MJCF file, wherever it sits."""
-    if isinstance(node, dict):
-        if isinstance(node.get("path"), str) and node["path"].endswith(".xml"):
-            yield node
-        for value in node.values():
-            yield from asset_nodes(value)
-    elif isinstance(node, list):
-        for value in node:
-            yield from asset_nodes(value)
-
-
 def generate_code(
     ir_path: Path,
     output_dir: Path,
@@ -155,8 +142,15 @@ def generate_code(
             f"{ir_path}: the model declares no FSM; FSM-less execution is not supported. "
             "Coordinate the model with an FSM to generate C++."
         )
+    # the scene's MJCF assets: its objects, its robots and what each robot attaches
+    scene = ir["composition"]["scene"]
+    assets = [
+        *scene["objects"],
+        *scene["robots"],
+        *(attached for robot in scene["robots"] for attached in robot.get("attachments", [])),
+    ]
     missing = sorted(
-        {node["path"] for node in asset_nodes(ir) if not Path(node["path"]).is_file()}
+        {item["path"] for item in assets if item.get("path") and not Path(item["path"]).is_file()}
     )
     if missing:
         raise MissingAssets(Path(ir_path), missing)

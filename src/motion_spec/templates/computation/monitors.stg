@@ -34,6 +34,12 @@ cond-term-goal-status(t) ::= <<
 (data.<t.status_id> == action_msgs::msg::GoalStatus::<t.value>)
 >>
 
+// The flag a subscription sets when a message matched; it stays set.
+
+cond-term-message(t) ::= <<
+data.<t.slot_id>
+>>
+
 cond-term-flag(t) ::= <<
 <t.motion_id>_state_instance.<t.flag>
 >>

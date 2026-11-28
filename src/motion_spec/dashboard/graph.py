@@ -21,7 +21,6 @@ from motion_spec.runs.provenance import (
     read_generation_dataset,
 )
 
-
 # a graph is named for the source it was made from; the model graph also derives from the scene
 # and FSM files it imports, so the model's type is looked for first
 MODEL_GRAPHS = {MediaType.ROBMOT: "motion model", MediaType.SCENEX: "scene", MediaType.FSM: "FSM"}

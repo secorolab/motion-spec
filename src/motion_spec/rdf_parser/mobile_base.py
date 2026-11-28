@@ -13,9 +13,12 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 import numpy as np
+from motion_spec_dsl.vocab import AGN, SLV
 from rdf_utils.constraints import ConstraintViolation
+from rdflib.namespace import RDF
 
 from motion_spec.classes.geometry import Axis, Subspace
+from motion_spec.rdf_parser.agents import agent_assemblies, scene_kinematics
 from motion_spec.rdf_parser.model import local_name
 from motion_spec.rdf_parser.views import views_by_subobject
 
@@ -102,19 +105,42 @@ def drive_unit(pivot: dict, wheels: list[dict]) -> DriveUnit:
     )
 
 
-def platform_drives(world_trees: list[dict]) -> list[DriveUnit]:
-    """The drive units of the one platform in the scene.
+def platform_drives(model, world_trees: list[dict]) -> list[DriveUnit]:
+    """The drive units of the one platform the mobile-platform solvers drive.
 
-    The platform's own root is the first body under the scene tree's root that holds castors --
-    a base_footprint-style ground frame sits above it and holds none.
+    Only the bodies the platform agent's own trees hold are searched, so another robot's
+    gripper is never read as a castor. Its root is the first body that holds castors -- a
+    base_footprint-style ground frame sits above it and holds none.
 
     Raises:
-        ConstraintViolation: no tree in the scene has castor drive units.
+        ConstraintViolation: the solvers drive more than one agent, or the platform's trees have
+            no castor drive units.
     """
+    graph = model.graph
+    agents = {
+        graph.value(node, AGN["of-agent"])
+        for type_ in (SLV["VelocityCompositionSolver"], SLV["ForceDistributionSolver"])
+        for node in graph.subjects(RDF.type, type_)
+    }
+    if len(agents) != 1:
+        raise ConstraintViolation(
+            "kinematics", f"the mobile-platform solvers drive {len(agents)} agents, and one platform runs"
+        )
+    owned_trees = {
+        tree for assembly in agent_assemblies(model) if assembly.agent in agents for tree in assembly.owned_trees
+    }
+    _trees, holders = scene_kinematics(model)
+    platform_bodies = {
+        str(element) for element, holding in holders.items() if owned_trees.intersection(holding)
+    }
     for tree in world_trees:
         children: dict[str, list[dict]] = {}
         for segment in tree["segments"]:
-            if segment["joint"] and segment["joint"]["axis"] is not None:
+            if (
+                segment["joint"]
+                and segment["joint"]["axis"] is not None
+                and segment["iri"] in platform_bodies
+            ):
                 children.setdefault(segment["parent"], []).append(segment)
         for body in [tree["root"], *(segment["name"] for segment in tree["segments"])]:
             units = [
@@ -143,21 +169,19 @@ PLATFORM_WRENCH_COMPONENTS = (("force", "x"), ("force", "y"), ("torque", "z"))
 
 
 def commanded_wrenches(force_solvers) -> dict:
-    """The wrench each force-distribution controller commands, with the world keys of its frames.
+    """The wrench each force-distribution controller commands, with the world index names of its frames.
 
     `local` names the rotated copy a wrench needs when its frame is not the platform's.
     """
     wrench_by_controller = {}
     for solver in force_solvers:
         platform_frame = solver.force.as_seen_by
-        platform_key = solver.world_keys.get(
+        platform_key = solver.world_index_names.get(
             platform_frame.uri if platform_frame is not None else None
         )
         for spec in solver.forces:
-            if not spec.force.id:
-                continue
             frame = spec.force.as_seen_by
-            frame_key = solver.world_keys.get(frame.uri if frame is not None else None)
+            frame_key = solver.world_index_names.get(frame.uri if frame is not None else None)
             rotated = frame_key and platform_key and frame_key != platform_key
             wrench_by_controller[spec.controller] = {
                 "wrench": spec.force.id,
@@ -183,6 +207,27 @@ def platform_coordinate(controller, by_subobject: dict, platform_ids: set) -> in
     if not measured or measured[0].superobject.id not in platform_ids:
         return None
     return COORDINATE_INDEX_BY_COMPONENT.get((measured[0].subspace, measured[0].axis))
+
+
+def force_solvers_by_motion(motions, force_solvers) -> list[dict]:
+    """Per motion, the force-distribution solver it runs the platform with.
+
+    Raises:
+        ConstraintViolation: a motion runs several, and one platform distributes one wrench.
+    """
+    rows = []
+    for motion in motions:
+        running = [solver for solver in force_solvers if motion.id in solver.handlers]
+        if len(running) > 1:
+            raise ConstraintViolation(
+                "solver",
+                f"motion '{motion.id}' runs {len(running)} force-distribution solvers "
+                f"({', '.join(solver.id for solver in running)}); the platform distributes one "
+                "wrench per cycle",
+            )
+        if running:
+            rows.append({"index": motion.index, "solver": running[0]})
+    return rows
 
 
 def wrench_terms_by_motion(motions, views, velocity_solvers, force_solvers=()) -> list[dict]:

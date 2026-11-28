@@ -26,8 +26,6 @@ struct <motion.id>_state {
 <endif>
 <if(motion.has_when_gate)>    bool when_gate_open = false;
 <endif>
-<if(motion.entry_snapshots)>    bool snapshot_taken = false;
-<endif>
 <motion.controllers:{controller | <controller-member(controller)><\n>}; separator=""><\\>
 <motion.when_monitors:{monitor | <monitor-member(monitor)>}; separator=""><\\>
 <motion.while_monitors:{monitor | <monitor-member(monitor)>}; separator=""><\\>
@@ -49,16 +47,6 @@ inline void update_<motion.id>(
 }><endif>
 <motion.active_observation_ages:{a |     data.<a.coordinate> = data.clock_time_s - data.<a.observed_at>;
 }><if(motion.serial_chain_solvers)><chain-prepare-block(motion.serial_chain_solvers, solvers)><endif>
-<if(motion.entry_snapshots)>
-    if (!state.snapshot_taken) {
-<motion.entry_snapshots:{snap | <emit-snapshot(snap, functions, views)>}; separator="\n">
-        state.snapshot_taken = true;
-    }
-<endif>
-<motion.task_snapshots:{snap |     if (!data.<snap.captured_id>) {
-<emit-snapshot(snap, functions, views)>
-        data.<snap.captured_id> = true;
-    \}}; separator="\n">
 <motion.snapshots:{snap | <emit-triggered-snapshot(snap, functions, views)>}; separator=""><motion.declared_pose_components:{pose | <materialize-pose-component(pose, views)><\n>}; separator="">}
 
 inline void monitor_when_<motion.id>(<sig-params(motion.id, motion.when_needs_state, motion.when_needs_data, motion.when_needs_robot, motion.when_needs_events)>) {

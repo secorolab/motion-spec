@@ -70,8 +70,6 @@ from rdflib import URIRef
 from rdflib.namespace import PROV, RDF, SOSA
 from scene_dsl.rdf_parser.common import ensure_one_typed_subject_uri
 
-from motion_spec.classes.geometry import Direction, Orientation, Pose, Position, SpatialCoordinate
-from motion_spec.classes.qudt import FreeVector, Quantity, SetpointQuantity
 from motion_spec.rdf_parser.model import identifier, local_name, reader
 
 
@@ -95,24 +93,22 @@ def normalize(model) -> None:
     for node in graph.subjects(RDF.type, URI_GEOM_TYPE_POSE_COORD):
         if (node, RDF.type, SOSA.ObservableProperty) not in graph:
             continue
-        try:
-            frames[node] = pose_frames(model, node)
-        except ValueError:
-            continue
+        frames[node] = pose_frames(model, node)
 
+    poses_of: dict = {}
+    for pose, (pose_of, reference) in frames.items():
+        poses_of.setdefault(pose_of, []).append((pose, reference))
     for node, (of_frame, wrt_frame) in frames.items():
-        if next(graph.subjects(GEOM_OP.composite, node), None) is not None:
-            continue
         through_of = {
             reference: pose
-            for pose, (pose_of, reference) in frames.items()
-            if pose != node and pose_of == of_frame and reference not in (of_frame, wrt_frame)
+            for pose, reference in poses_of.get(of_frame, ())
+            if pose != node and reference not in (of_frame, wrt_frame)
         }
         link = next(
             (
                 (shared_frame, through_of[shared_frame], pose)
-                for pose, (pose_of, shared_frame) in frames.items()
-                if pose != node and pose_of == wrt_frame and shared_frame in through_of
+                for pose, shared_frame in poses_of.get(wrt_frame, ())
+                if pose != node and shared_frame in through_of
             ),
             None,
         )
@@ -126,23 +122,34 @@ def normalize(model) -> None:
         compose(model, node, "compose-link-pair", inverted, of_in_shared, node)
 
 
-def recorded_coord_policy(candidates, graph=None, coord_id=None, component=None, **kwargs):
-    """The coordinate the DSL recorded for this pose component.
+COMPONENT_COORDINATE_TYPES = {
+    "position": URI_GEOM_TYPE_POSITION_COORD,
+    "orientation": URI_GEOM_TYPE_ORIENT_COORD,
+}
 
-    The writer runs the authored choice and minutes it as PROV under the deterministic
-    activity name `{coordinate}-{component}-selection`; this is the read half of that pact.
-    """
-    if graph is None:
-        raise ValueError(f"pose coordinate '{coord_id}': its recorded selection needs the graph")
-    activity = URIRef(f"{coord_id}-{component}-selection")
-    for usage in graph.objects(activity, PROV.qualifiedUsage):
-        chosen = graph.value(usage, PROV.entity)
-        if chosen is not None:
-            return chosen
-    raise ConstraintViolation(
-        "geometry",
-        f"Pose coordinate '{coord_id}' records no {component} selection among: {candidates}",
-    )
+
+def recorded_component(graph, pose, component) -> list:
+    """The coordinates the selections that influenced POSE chose for COMPONENT ("position" or
+    "orientation"), told apart by the chosen coordinate's type."""
+    return [
+        entity
+        for activity in graph.objects(pose, PROV.wasInfluencedBy)
+        for usage in graph.objects(activity, PROV.qualifiedUsage)
+        if (entity := graph.value(usage, PROV.entity)) is not None
+        and COMPONENT_COORDINATE_TYPES[component] in get_node_types(graph, entity)
+    ]
+
+
+def recorded_coord_policy(candidates, graph=None, coord_id=None, component=None, **kwargs):
+    """The coordinate the DSL recorded for this pose component, among CANDIDATES."""
+    chosen = [entity for entity in recorded_component(graph, coord_id, component) if entity in candidates]
+    if len(chosen) != 1:
+        raise ConstraintViolation(
+            "geometry",
+            f"pose coordinate '{coord_id}' records {len(chosen)} {component} selections among: "
+            f"{candidates}",
+        )
+    return chosen[0]
 
 
 def pose_frames(model, pose) -> tuple[URIRef, URIRef]:
@@ -178,9 +185,6 @@ def emit_derived_pose(model, node: URIRef, of_frame: URIRef, wrt_frame: URIRef) 
     parts = {"of_frame": of_frame, "wrt_frame": wrt_frame}
     for role, frame in (("of_origin", of_frame), ("wrt_origin", wrt_frame)):
         origin = graph.value(frame, URI_GEOM_PRED_ORIGIN)
-        if not isinstance(origin, URIRef):
-            origin = URIRef(f"{frame}-origin")
-            model.derived.add((frame, URI_GEOM_PRED_ORIGIN, origin))
         model.derived.add((frame, RDF.type, URI_GEOM_TYPE_FRAME))
         model.derived.add((origin, RDF.type, URI_GEOM_TYPE_POINT))
         parts[role] = origin
@@ -213,10 +217,7 @@ def pose_edges(model) -> dict:
     """Frame adjacency over every authored pose, traversable in both directions."""
     edges = collections.defaultdict(list)
     for pose in model.graph.subjects(RDF.type, GEOM_REL.Pose):
-        try:
-            of_frame, wrt_frame = pose_frames(model, pose)
-        except ValueError:
-            continue
+        of_frame, wrt_frame = pose_frames(model, pose)
         edges[wrt_frame].append((of_frame, pose, False))
         edges[of_frame].append((wrt_frame, pose, True))
 
@@ -280,37 +281,33 @@ def compose_path(model, owner: URIRef, path):
     return current[0] if current is not None else None
 
 
-def recorded_distance_operand(graph, distance, role):
-    """The pose coordinate the DSL recorded for one distance endpoint, or None if unrecorded."""
-    usage = graph.value(URIRef(f"{distance}-{role}-selection"), PROV.qualifiedUsage)
-    return graph.value(usage, PROV.entity) if usage is not None else None
-
-
 def distance_endpoints(graph, distance) -> tuple:
-    """The `(start, end)` poses a distance coordinate measures between.
+    """The two poses a distance coordinate measures between, unordered: the ones the selections
+    that influenced it chose. A distance is a magnitude, so neither is its start.
 
-    The recorded selections when the DSL recorded both, else the relation's two endpoints.
+    The relation's own endpoints are origin points, which cannot tell a live pose from its
+    snapshot, so they do not name the poses.
 
     Raises:
-        ConstraintViolation: the coordinate states no distance, or its relation does not have
-            exactly two endpoints.
+        ConstraintViolation: the coordinate states no distance, or the DSL recorded other than
+            two chosen poses for it.
     """
-    relation = graph.value(distance, GEOM_COORD["of"])
-    if relation is None:
+    if graph.value(distance, GEOM_COORD["of"]) is None:
         raise ConstraintViolation(
             "geometry", f"Distance coordinate {distance} states no linear distance."
         )
-    start = recorded_distance_operand(graph, distance, "start")
-    end = recorded_distance_operand(graph, distance, "end")
-    if start is not None and end is not None:
-        return start, end
-    endpoints = set(graph.objects(relation, GEOM_REL["between-entities"]))
-    if len(endpoints) != 2:
+    poses = [
+        graph.value(usage, PROV.entity)
+        for selection in graph.objects(distance, PROV.wasInfluencedBy)
+        for usage in graph.objects(selection, PROV.qualifiedUsage)
+    ]
+    if len(poses) != 2:
         raise ConstraintViolation(
-            "geometry", f"Linear distance {relation} needs exactly two pose endpoints."
+            "geometry",
+            f"distance coordinate {distance} records {len(poses)} chosen poses -- the two poses "
+            "it measures between are recorded as selections",
         )
-    start, end = endpoints
-    return start, end
+    return tuple(poses)
 
 
 def materialize_linear_distance_operations(model) -> None:
@@ -326,8 +323,6 @@ def materialize_linear_distance_operations(model) -> None:
     graph = model.graph
     edges = pose_edges(model)
     for distance in list(graph.subjects(RDF.type, GEOM_COORD.DistanceReference)):
-        if next(graph.subjects(CSTR.quantity, distance), None) is None:
-            continue
         start, end = distance_endpoints(graph, distance)
         start_of, start_wrt = pose_frames(model, start)
         end_of, end_wrt = pose_frames(model, end)
@@ -370,15 +365,6 @@ def materialize_linear_distance_operations(model) -> None:
         model.derived.add((magnitude, GEOM_OP.pose, relative_pose))
         model.derived.add((magnitude, GEOM_OP.distance, distance))
 
-        # a direction off the distance runs along the relative pose
-        for direction_op in [
-            subject
-            for subject in graph.subjects(GEOM_OP.pose, distance)
-            if (subject, RDF.type, GEOM_OP.PoseToDirection) in graph
-        ]:
-            graph.remove((direction_op, GEOM_OP.pose, distance))
-            model.derived.add((direction_op, GEOM_OP.pose, relative_pose))
-
 
 def materialize_pose_reference_transforms(model) -> None:
     """Re-express a full-pose equality reference into the constrained pose's frame.
@@ -399,12 +385,8 @@ def materialize_pose_reference_transforms(model) -> None:
             or GEOM_REL.Pose not in get_node_types(graph, reference)
         ):
             continue
-        try:
-            target_of, target_wrt = pose_frames(model, quantity)
-            source_of, source_wrt = pose_frames(model, reference)
-        except ValueError:
-            # a coordinate-authored goal is already in the constrained pose's frame
-            continue
+        target_of, target_wrt = pose_frames(model, quantity)
+        source_of, source_wrt = pose_frames(model, reference)
         if source_wrt == target_wrt:
             continue
         if source_of != target_of:
@@ -569,10 +551,18 @@ def authored_error_normalization(model, constraint_id) -> dict | None:
     from motion_spec.rdf_parser.quantities import normalization
 
     graph = model.graph
-    for controller in graph.subjects(CSTR_HDL["constraint"], constraint_id):
-        if (controller, ALGO_EXT["normalization"], None) in graph:
-            return normalization(model, controller)
-    return None
+    stated = [
+        normalization(model, controller)
+        for controller in graph.subjects(CSTR_HDL["constraint"], constraint_id)
+        if (controller, ALGO_EXT["normalization"], None) in graph
+    ]
+    if any(interval != stated[0] for interval in stated[1:]):
+        raise ConstraintViolation(
+            "control",
+            f"the controllers of '{model.id(constraint_id)}' read its error into different "
+            f"intervals ({stated}) -- one error is normalized one way",
+        )
+    return stated[0] if stated else None
 
 
 @reader
@@ -695,51 +685,21 @@ class ErrorEvaluator:
         graph = model.graph
         data_structures = set()
         schedule = []
+        # every constraint operator writes the error
+        types_of = {
+            call: constraint_types(graph, call)
+            for call in graph.subjects(CSTR_HDL["error"], data_out)
+        }
         for op in self.cstr_op:
-            for out in op.output:
-                for call in graph.subjects(out, data_out):
-                    if op.type_ not in constraint_types(graph, call):
-                        continue
-                    inputs = constraint_inputs(graph, call, op.input)
-                    if inputs:
-                        data_structures |= inputs
-                        schedule.append(call)
+            for call, types in types_of.items():
+                if op.type_ not in types:
+                    continue
+                inputs = constraint_inputs(graph, call, op.input)
+                if inputs:
+                    data_structures |= inputs
+                    schedule.append(call)
 
         return {"data_structures": data_structures, "schedule": schedule}
-
-
-class AssignmentEvaluator:
-    """Constraint operator that assigns a reference value to a quantity (no error output)."""
-
-    schedulable = True
-
-    def __init__(self):
-        self.type_ = CSTR_HDL["AssignmentEvaluator"]
-        self.keyword = "AssignmentEvaluator"
-        self.cstr_op = Operator(
-            CSTR["EqualityConstraint"], [CSTR["quantity"], CSTR["reference-value"]], []
-        )
-
-    def function_step(self, model, node):
-        """The assignment-evaluator function (equality constraint only)."""
-        graph = model.graph
-        constraint_id = graph.value(node, CSTR_HDL["constraint"])
-        if self.cstr_op.type_ not in get_node_types(graph, constraint_id):
-            return None
-        function = {"id": model.id(node), "type": self.keyword, "constraint": self.cstr_op.keyword}
-        fill_function_args(graph, function, model.id, self.cstr_op, node, constraint_id)
-
-        return function
-
-    def operand_inputs(self, model, node):
-        """Data-structure nodes feeding the assignment's inputs."""
-        if self.cstr_op.type_ not in constraint_types(model.graph, node):
-            return set()
-        return constraint_inputs(model.graph, node, self.cstr_op.input)
-
-    def scheduler_step(self, model, data_out):
-        """Nothing: an assignment writes the quantity it is given and declares no output."""
-        return {"data_structures": (), "schedule": ()}
 
 
 def output_predicates(op) -> set:
@@ -748,8 +708,6 @@ def output_predicates(op) -> set:
     """
     if isinstance(op, ErrorEvaluator):
         return {predicate for sub in op.cstr_op for predicate in sub.output}
-    if isinstance(op, AssignmentEvaluator):
-        return set()
     return set(op.output)
 
 
@@ -937,7 +895,7 @@ OPS_GENERIC = [
     ),
 ]
 
-OPS_HANDLER = [AssignmentEvaluator(), ErrorEvaluator()]
+OPS_HANDLER = [ErrorEvaluator()]
 
 OPS_SOLVER = [
     Specification(SLV["CartesianForceSpecification"], [SLV["force"]], []),
@@ -945,9 +903,7 @@ OPS_SOLVER = [
     Specification(SLV["ForceDistributionSolver"], [SLV["force"]], []),
 ]
 
-# outputs no operator declares
 UNDECLARED_FUNCTION_OUTPUTS = {
-    "AssignmentEvaluator": ("quantity",),
     "PathEvaluator": ("setpoint",),
     "Controller": ("control_signal",),
     "PoseDiffEvaluator": ("out",),
@@ -973,6 +929,57 @@ def function_output_fields() -> dict[str, set[str]]:
 
 
 FUNCTION_OUTPUT_FIELDS = function_output_fields()
+
+UNDECLARED_FUNCTION_READS = {
+    "VelocityProfile": ("measured", "profile_target"),
+    "PathProjection": ("goal_components",),
+    "Controller": (
+        "error_signal",
+        "reference_signal",
+        "measured_derivative",
+        "gradient_norm",
+        "gains",
+        "integral_saturation",
+        "output_saturation",
+    ),
+}
+
+
+def function_read_fields() -> dict[str, set[str]]:
+    """Per function type, the field names it reads, as `function_output_fields` finds what it
+    writes: the operator registries' declared inputs and parameters, plus the kinds above that a
+    fold or a record built outside the registries adds."""
+    fields_by_type: dict[str, set[str]] = {}
+    for op in [*OPS_GENERIC, *OPS_SOLVER, *OPS_HANDLER]:
+        if isinstance(op, Specification):
+            continue
+        declared = op.cstr_op if isinstance(op, ErrorEvaluator) else [op]
+        fields_by_type.setdefault(op.keyword, set()).update(
+            identifier(local_name(argument))
+            for operator in declared
+            for argument in [*operator.input, *operator.parameters]
+        )
+    for function_type, undeclared in UNDECLARED_FUNCTION_READS.items():
+        fields_by_type.setdefault(function_type, set()).update(undeclared)
+
+    return fields_by_type
+
+
+FUNCTION_READ_FIELDS = function_read_fields()
+# a function folding a path reads the path's own arguments, by the shape keyword it records
+PATH_READ_FIELDS = {
+    spec.keyword: {identifier(local_name(argument)) for argument in [*spec.input, *spec.parameters]}
+    for spec in OPS_PATH
+}
+
+
+def function_read_fields_of(function: dict) -> set[str]:
+    """The fields FUNCTION reads, its path's included.
+
+    Raises:
+        KeyError: the function's type is in no registry, so what it reads is unknown.
+    """
+    return FUNCTION_READ_FIELDS[function["type"]] | PATH_READ_FIELDS.get(function.get("shape"), set())
 
 
 def function_output_ids(function: dict) -> set[str]:
@@ -1230,73 +1237,14 @@ def function_maps(functions: dict) -> FunctionMaps:
         outputs = function_output_ids(function)
         inputs = {
             value
-            for key, value in function.items()
-            if key not in {"id", "type"} and isinstance(value, str) and value not in outputs
+            for field in function_read_fields_of(function)
+            if isinstance((value := function.get(field)), str) and value not in outputs
         }
         for output in outputs:
             output_map.setdefault(output, set()).add(function_id)
             input_map.setdefault(output, set()).update(inputs)
 
     return FunctionMaps(output_map, input_map)
-
-
-def declaring_block(model, node):
-    """The block whose context declares `node` -- a motion, a handler or a shared context -- or
-    None. A component read through a view belongs to the block declaring the whole it cuts."""
-    graph = model.graph
-    block = graph.value(predicate=PROV.hadMember, object=node)
-    if block is None:
-        view = graph.value(predicate=MAP.subobject, object=node)
-        whole = graph.value(view, MAP.superobject) if view is not None else None
-        block = graph.value(predicate=PROV.hadMember, object=whole) if whole is not None else None
-    return block
-
-
-def function_owner_map(model, functions: dict) -> dict[str, str]:
-    """The motion whose context declares the quantities each function reads.
-
-    The backward schedule walk can reach another motion's function, which would then run whenever
-    that unrelated motion is active. A function reading only shared context has no owner and stays
-    available to all.
-    """
-    motions = set(model.graph.objects(None, CSTR_HDL["motion"]))
-    owner_map: dict[str, str] = {}
-    for node in set(model.graph.subjects()):
-        if not isinstance(node, URIRef):
-            continue
-        function_id = model.id(node)
-        if function_id not in functions:
-            continue
-        owners = {
-            block
-            for obj in model.graph.objects(node, None)
-            if isinstance(obj, URIRef) and (block := declaring_block(model, obj)) in motions
-        }
-        if len(owners) == 1:
-            owner_map[function_id] = model.id(owners.pop())
-
-    return owner_map
-
-
-def data_reference_map(data_structures, functions: dict) -> dict[str, str]:
-    """The id each data id takes its reference value from.
-
-    Two sources say it: a record carrying `reference_value`, and an assignment evaluator binding
-    a quantity to one. A snapshot walk follows these edges to find what it has to capture.
-    """
-    references: dict[str, str] = {}
-    for item in data_structures:
-        if isinstance(item, Quantity) and item.reference_value:
-            references[item.id] = item.reference_value
-    for function in functions.values():
-        if function.get("type") != "AssignmentEvaluator":
-            continue
-        quantity_id = function.get("quantity")
-        reference_id = function.get("reference_value")
-        if isinstance(quantity_id, str) and isinstance(reference_id, str):
-            references[quantity_id] = reference_id
-
-    return references
 
 
 def path_projections_for_motion(schedule: list, functions: dict) -> list[dict]:
@@ -1306,41 +1254,36 @@ def path_projections_for_motion(schedule: list, functions: dict) -> list[dict]:
         one entry per projection call, in schedule order, carrying its path parameter and the
         along-path speed measured beside it
     """
-    types = {call: functions[call].get("type") for call in schedule if call in functions}
-    projections = [call for call, type_ in types.items() if type_ == "PathProjection"]
-    speeds = [call for call, type_ in types.items() if type_ == "TwistToLinearVelocityAlong"]
+    scheduled = [functions[call] for call in schedule if call in functions]
+    # a speed is measured along a tangent, and the tangent's frame names the path parameter
+    parameter_by_tangent = {
+        frame["tangent"]: frame["path_parameter"]
+        for frame in scheduled
+        if frame.get("type") == "PathTangentFrame"
+    }
+    speed_by_parameter = {
+        parameter_by_tangent[speed["direction"]]: speed["along_speed"]
+        for speed in scheduled
+        if speed.get("type") == "TwistToLinearVelocityAlong"
+        and speed["direction"] in parameter_by_tangent
+    }
     return [
         {
-            "id": call,
-            "parameter": functions[call]["path_parameter"],
-            "along_speed": functions[speed]["along_speed"],
+            "id": projection["id"],
+            "parameter": projection["path_parameter"],
+            "along_speed": speed_by_parameter[projection["path_parameter"]],
         }
-        for call, speed in zip(projections, speeds)
+        for projection in scheduled
+        if projection.get("type") == "PathProjection"
     ]
 
 
-def is_pose(item) -> bool:
-    """True when a data structure is a Pose quantity, however its kind was stated."""
-    if isinstance(item, Pose):
-        return True
-    if isinstance(item, (Quantity, FreeVector, SetpointQuantity, Position, Orientation)):
-        return item.quantity_kind.iri == str(GEOM_REL.Pose)
-    if isinstance(item, (Direction, SpatialCoordinate)):
-        return any(kind.iri == str(GEOM_REL.Pose) for kind in item.quantity_kind)
-    return False
-
-
-def resolve_function_operands(functions: dict, indexes, data_structures: list) -> None:
+def resolve_function_operands(functions: dict, indexes) -> None:
     """Fold in the operands a path function can only resolve once poses exist.
 
     In place. A linear goal becomes per-axis components when the pose is declared, and stays a
-    data-signal reference otherwise; an arc's end is checked to be a pose, because the template
-    renders its position and its orientation.
-
-    Raises:
-        ConstraintViolation: an arc path ends at something that is not a pose.
+    data-signal reference otherwise.
     """
-    data_by_id = {item.id: item for item in data_structures if item.id}
     for function in functions.values():
         shape = function.get("shape")
         goal = function.get("goal")
@@ -1352,7 +1295,3 @@ def resolve_function_operands(functions: dict, indexes, data_structures: list) -
             if assign_goal:
                 function["goal_components"] = indexes.pose_components[goal]
             function["assign_goal"] = assign_goal
-        elif shape == "Arc":
-            end = function.get("end")
-            if not isinstance(end, str) or not is_pose(data_by_id.get(end)):
-                raise ConstraintViolation("geometry", "Arc path end must be a Pose quantity.")

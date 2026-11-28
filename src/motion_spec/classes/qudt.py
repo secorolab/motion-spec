@@ -1,12 +1,10 @@
 # SPDX-License-Identifier: MPL-2.0
 # SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de)
-"""QUDT-typed scalar and free-vector quantities, and the provenance every one of them carries."""
+"""QUDT-typed scalar and vector quantities, and the provenance every one of them carries."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-
-from motion_spec.classes.base import INTERNAL
 
 
 @dataclass
@@ -14,7 +12,7 @@ class QuantityKind:
     """A QUDT quantity kind."""
 
     id: str
-    iri: str | None = field(default=None, metadata=INTERNAL)
+    iri: str | None = field(default=None)
     type: str = field(default="QuantityKind")
 
 
@@ -23,7 +21,7 @@ class Unit:
     """A QUDT unit."""
 
     id: str
-    iri: str | None = field(default=None, metadata=INTERNAL)
+    iri: str | None = field(default=None)
     type: str = field(default="Unit")
 
 
@@ -39,13 +37,12 @@ class Provenance:
 
 @dataclass
 class Quantity:
-    """A scalar quantity with its kind, unit and optional value or view."""
+    """A scalar quantity with its kind, unit and optional value."""
 
     id: str
-    quantity_kind: QuantityKind = field(metadata=INTERNAL)
-    unit: Unit = field(metadata=INTERNAL)
+    quantity_kind: QuantityKind
+    unit: Unit
     value: float | None
-    has_view: bool = field(metadata=INTERNAL)
     provenance: Provenance = field(default_factory=Provenance)
     reference_value: str | None = None
     # drawn at startup: no value, no header constant
@@ -54,25 +51,14 @@ class Quantity:
 
 
 @dataclass
-class FreeVector:
-    """A free (un-anchored) vector quantity."""
+class Vector:
+    """A vector quantity: a direction and magnitude, anchored at no point."""
 
     id: str
-    quantity_kind: QuantityKind = field(metadata=INTERNAL)
-    unit: Unit = field(metadata=INTERNAL)
+    quantity_kind: QuantityKind
+    unit: Unit
     vector: list[float] | None
-    has_view: bool = field(default=False, metadata=INTERNAL)
     provenance: Provenance = field(default_factory=Provenance)
-    type: str = field(default="FreeVector")
+    type: str = field(default="Vector")
 
 
-@dataclass
-class SetpointQuantity:
-    """A setpoint-valued quantity produced by a path evaluator."""
-
-    id: str
-    quantity_kind: QuantityKind = field(metadata=INTERNAL)
-    unit: Unit = field(metadata=INTERNAL)
-    has_view: bool = field(metadata=INTERNAL)
-    provenance: Provenance = field(default_factory=Provenance)
-    type: str = field(default="SetpointQuantity")

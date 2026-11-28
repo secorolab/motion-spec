@@ -72,7 +72,7 @@ base-wrench-rotation(term) ::= <<
 // The platform wrench is the sum of the running motion's controller outputs, by coordinate. Only
 // that motion's contribute: a control signal keeps whatever it last wrote, so a handler the FSM
 // has left would otherwise keep driving the platform.
-base-cycle-force(resources, solver) ::= <<
+base-cycle-force(resources) ::= <<
     state.f_platform[0] = 0.0;
     state.f_platform[1] = 0.0;
     state.f_platform[2] = 0.0;
@@ -89,13 +89,23 @@ base-cycle-force(resources, solver) ::= <<
 <resources.by_kind.mobile_base.force_solvers:{s |    data.<s.force.id>.force.x(state.f_platform[0]);
     data.<s.force.id>.force.y(state.f_platform[1]);
     data.<s.force.id>.torque.z(state.f_platform[2]);}; separator="\n">
-    <base-force-solver(solver)>
+    switch (active_motion) {
+<resources.by_kind.mobile_base.force_by_motion:{row |    case <row.index>: {
+        <base-force-solver(row.solver)>
+        break;
+    \}}; separator="\n">
+    default:
+        std::fill(std::begin(state.f_drive), std::end(state.f_drive), 0.0);
+        break;
+    \}
     hddc2b_drv_frc_pvt_to_gnd(NUM_DRIVES, state.wheel_distance, state.castor_offset, state.f_drive, state.f_wheel);
     hddc2b_whl_frc_gnd_to_hub(NUM_DRIVES, state.cfg.wheel_diameter.data(), state.f_wheel, state.trq);
 >>
 
 mobile_base_cycle_header(resources, configuration) ::= <<
 #pragma once
+
+#include \<algorithm\>
 
 #include "robot_config.hpp"
 #include "runtime.hpp"
@@ -178,7 +188,7 @@ inline void control_mobile_base(
     algorithm_data &data,
     robot_io &robot,
     int active_motion) {
-<base-cycle-force(resources, first(resources.by_kind.mobile_base.force_solvers))>
+<base-cycle-force(resources)>
 }
 
 inline void apply_mobile_base(

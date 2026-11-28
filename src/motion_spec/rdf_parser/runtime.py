@@ -11,22 +11,29 @@ import collections
 
 from motion_spec_dsl.vocab import KC_OP
 from rdf_utils.constraints import ConstraintViolation
-from rdf_utils.models.vocab import URI_GEOM_TYPE_KTREE
+from rdf_utils.models.vocab import URI_EXEC_PRED_MAPS, URI_EXEC_PRED_MODEL_ENTITY
 from rdf_utils.namespace import NS_MM_QUDT_QTY, NS_MM_QUDT_UNIT
 from rdf_utils.naming import get_valid_var_name
 from rdflib import URIRef
 from rdflib.namespace import PROV
-from scene_dsl.rdf_parser.kinematics import get_kinematic_mappings
+from scene_dsl.rdf_parser.kinematics import body_of_frame
 
 from motion_spec.classes.bindings import JointSpaceChannel, WorldPort
 from motion_spec.classes.dynamics import JointQuantity
-from motion_spec.classes.geometry import VelocityTwist, Wrench
+from motion_spec.classes.geometry import Pose, VelocityTwist, Wrench
 from motion_spec.classes.motion import DataValue
 from motion_spec.classes.qudt import QuantityKind, Unit
 from motion_spec.rdf_parser import quantities
-from motion_spec.rdf_parser.agents import GRIPPER_DEVICES, place_solver_on_chain, scene_kinematics
+from motion_spec.rdf_parser.agents import (
+    GRIPPER_DEVICES,
+    place_solver_on_chain,
+    scene_kinematics,
+)
 from motion_spec.rdf_parser.constraint_handler import SOLVER_FAMILIES
 from motion_spec.rdf_parser.model import identifier, local_name
+
+# the owner of the world-model reads no solver makes
+WORLD_MODEL_OWNER = "world"
 
 
 def runtime_data(model, serial_chains, control_period_ns: int, platform_uri) -> tuple[list, dict]:
@@ -118,7 +125,12 @@ def world_observations(serial_chains) -> list[dict]:
     for solver in serial_chains:
         owner = solver.runtime.owner_id
         for out in solver.world_output:
-            claim = {"solver_id": owner, "owner_id": owner, "out": out}
+            claim = {
+                "solver_id": owner,
+                "owner_id": owner,
+                "out": out,
+                "world_index_names": solver.world_index_names,
+            }
             if claimed.setdefault(out.id, claim) != claim:
                 raise ConstraintViolation(
                     "solver",
@@ -135,7 +147,6 @@ def world_ports(
     serial_chains,
     motions,
     perturbation_bodies,
-    subscriptions,
     backend: str,
 ) -> dict:
     """The world model's port table, split by kind: one row per physical variable a provider
@@ -150,54 +161,42 @@ def world_ports(
         ConstraintViolation: a free root nothing places, or a body wrench on a backend that has
             no way to apply one.
     """
-    placed_by_perception = {
-        row["observed_body_segment"]
-        for subscription in subscriptions
-        for row in subscription["written_poses"]
-        if row.get("reframed")
-    }
     object_by_body = {obj.body_iri: obj for obj in scene.objects if obj.body_iri}
 
-    body_by_tree = {
-        mapping.target_id: mapping.entity
-        for models in quantities.scene_instance(model).agent_models.values()
-        for asset in models.values()
-        for mapping in get_kinematic_mappings(asset, URI_GEOM_TYPE_KTREE)
-        if mapping.entity
-    }
+    graph = model.graph
     _scene_trees, holders = scene_kinematics(model)
+    # the entity the innermost mapped tree holding the root names
     mapped_by_root = {
         tree["root_iri"]: next(
             (
-                entity
-                for target, entity in body_by_tree.items()
-                if target in holders.get(URIRef(tree["root_iri"]), ())
+                str(entity)
+                for holder in holders.get(URIRef(tree["root_iri"]), ())
+                if (mapping := graph.value(None, URI_EXEC_PRED_MAPS, holder)) is not None
+                and (entity := graph.value(mapping, URI_EXEC_PRED_MODEL_ENTITY))
             ),
             None,
         )
         for tree in world_trees
     }
+    # the scene's own tree at the anchor is the simulator's world; a mapped model there is added free
+    anchor_body = str(body_of_frame(quantities.anchor_frame(model), graph))
     anchored_root = next(
         (
             tree["root"]
             for tree in world_trees
-            if any(segment["joint"] for segment in tree["segments"])
-            and tree["root_iri"] not in object_by_body
-            and mapped_by_root[tree["root_iri"]] is None
+            if tree["root_iri"] == anchor_body and mapped_by_root[tree["root_iri"]] is None
         ),
         None,
     )
     # nothing measures a free body unless something places it
     free_roots = free_root_ports(
-        world_trees, placed_by_perception | {anchored_root}, object_by_body, mapped_by_root, backend
+        world_trees, {anchored_root}, object_by_body, mapped_by_root, backend
     )
     joints = joint_ports(serial_chains, world_trees)
     aux_cmds = []
     aux_slots: dict[str, int] = {}
     for motion in motions:
         for cmd in motion.forwarded_commands:
-            if not cmd.target:
-                continue
             if cmd.target not in aux_slots:
                 aux_slots[cmd.target] = len(aux_slots)
                 aux_cmds.append(
@@ -257,8 +256,8 @@ def free_root_ports(
         if obj is not None and backend != "mj_kdl":
             raise ConstraintViolation(
                 "kinematics",
-                f"'{tree['name']}' is a free body nothing places on {backend}: only a "
-                "subscription can place a free body on hardware",
+                f"'{tree['name']}' is a free body nothing places on {backend}: only the "
+                "simulator places a free body",
             )
         free_roots.append(
             WorldPort(
@@ -274,8 +273,13 @@ def free_root_ports(
 
 def joint_ports(serial_chains, world_trees) -> list[WorldPort]:
     """One measured port per joint a solver reports off its chain, numbering each output's slot."""
-    from motion_spec.generation.scene_kdl import segment_of_joint
-
+    # by joint identity, never by name: two grippers on two arms declare the same local name
+    segment_of_joint = {
+        segment["joint"]["iri"]: segment["name"]
+        for tree in world_trees
+        for segment in tree["segments"]
+        if segment["joint"] is not None
+    }
     joints = []
     joint_slots: dict[str, int] = {}
     for solver in serial_chains:
@@ -286,14 +290,14 @@ def joint_ports(serial_chains, world_trees) -> list[WorldPort]:
         for out in outputs:
             if out.type not in JOINT_OUTPUT_KINDS or out.on_chain:
                 continue
-            slot = joint_slots.get(out.joint_name)
+            slot = joint_slots.get(out.joint_uri)
             if slot is None:
                 slot = len(joint_slots)
-                joint_slots[out.joint_name] = slot
+                joint_slots[out.joint_uri] = slot
                 joints.append(
                     WorldPort(
                         kind="joint",
-                        segment=segment_of_joint(world_trees, out.joint_uri),
+                        segment=segment_of_joint.get(out.joint_uri, ""),
                         mapping=out.joint_name,
                         slot=slot,
                         owner_id=solver.runtime.id,
@@ -323,18 +327,12 @@ def annotate_runtime(
             read-only solver on a runtime commanded elsewhere, or two solvers in one motion
             command one runtime in different modes.
     """
-    runtime_by_signature: dict[tuple, str] = {}
+    runtime_by_agent: dict[str, str] = {}
+    keys_by_runtime: dict[str, dict] = {}
     for solver in serial_chains:
-        signature = (
-            backend,
-            solver.hardware.model,
-            solver.hardware.urdf,
-            solver.chain.root,
-            solver.chain.tip or solver.chain.end,
-            solver.hardware.tool_body,
-            solver.hardware.tcp_frame,
-        )
-        runtime_id = runtime_by_signature.setdefault(signature, solver.id)
+        runtime_id = runtime_by_agent.setdefault(solver.agent_iri, solver.id)
+        # a runtime's solvers read one world model, so they name its reads alike
+        solver.world_index_names = keys_by_runtime.setdefault(runtime_id, solver.world_index_names)
         solver.runtime.id = runtime_id
         solver.runtime.owner = solver.id == runtime_id
         solver.runtime.owner_id = runtime_id
@@ -350,7 +348,7 @@ def annotate_runtime(
         if solver.algorithm.read_only:
             continue
         for driver in solver.motion_drivers:
-            joint_impedance = driver.pose_target is not None and driver.pose_target.stiffness
+            joint_impedance = any(force.controller is not None for force in driver.joint_force)
             mode = "torque" if joint_impedance else solver.algorithm.command_mode
             mode_by_driver[driver.id] = mode
             modes[solver.runtime.id].add(mode)
@@ -405,11 +403,72 @@ def solver_world_frames(serial_chains, world_index, world_trees, force_solvers) 
     return list(claimed.values())
 
 
+def world_model_poses(
+    serial_chains, standing_publishes, algorithm_data, perceived_pose_ids, world_index, world_trees
+) -> tuple[list, list]:
+    """The poses a standing publish reports that no chain answers and nothing perceives, each
+    read off the world model every tick, and the world-model reads they make.
+
+    Raises:
+        ConstraintViolation: such a pose is seen by a frame other than the one it is taken
+            against, or one of its frames is in no tree the world model holds.
+    """
+    chain_written = {out.id for solver in serial_chains for out in solver.output}
+    by_id = {item.id: item for item in algorithm_data}
+    root_by_segment = {}
+    for tree in world_trees:
+        root_by_segment[tree["root"]] = tree["root"]
+        for segment in tree["segments"]:
+            root_by_segment[segment["name"]] = tree["root"]
+    poses: dict[str, dict] = {}
+    reads: dict[str, dict] = {}
+    for publish in standing_publishes:
+        for entry in publish["entries"]:
+            pose = by_id.get(entry["value_id"])
+            if (
+                not isinstance(pose, Pose)
+                or pose.id in chain_written
+                or pose.id in perceived_pose_ids
+                or pose.id in poses
+            ):
+                continue
+            if pose.as_seen_by is not None and pose.as_seen_by.uri != pose.with_respect_to.uri:
+                raise ConstraintViolation(
+                    "geometry",
+                    f"pose '{pose.id}' is read off the world model, which states it in the frame "
+                    f"it is taken against; it is seen by '{pose.as_seen_by.id}' instead",
+                )
+            names = []
+            for frame in (pose.of, pose.with_respect_to):
+                segment = world_index.get(frame.uri)
+                if segment is None:
+                    raise ConstraintViolation(
+                        "geometry",
+                        f"'{frame.id}' is in no tree the world model holds, so pose "
+                        f"'{pose.id}' cannot be read off it",
+                    )
+                name = get_valid_var_name(segment)
+                reads[name] = {
+                    "solver_id": WORLD_MODEL_OWNER,
+                    "frame_id": name,
+                    "segment_name": segment,
+                    "tree_root": root_by_segment.get(segment),
+                }
+                names.append(name)
+            poses[pose.id] = {
+                "id": pose.id,
+                "owner": WORLD_MODEL_OWNER,
+                "of": names[0],
+                "wrt": names[1],
+            }
+    return list(poses.values()), list(reads.values())
+
+
 def force_solver_world_frames(
     force_solvers, world_index: dict, root_by_segment: dict
 ) -> list[dict]:
     """The world-model read of each frame a force solver states a force in, keying the solver's
-    `world_keys` by it.
+    `world_index_names` by it.
 
     Raises:
         ConstraintViolation: the frame is in no tree the world model holds.
@@ -418,8 +477,6 @@ def force_solver_world_frames(
     # keyed by segment: two arms carry the same frame name
     for solver in force_solvers:
         for frame in [solver.force.as_seen_by, *(spec.force.as_seen_by for spec in solver.forces)]:
-            if frame is None or not frame.uri:
-                continue
             segment = world_index.get(frame.uri)
             if segment is None:
                 raise ConstraintViolation(
@@ -427,7 +484,7 @@ def force_solver_world_frames(
                     f"'{frame.id}' is absent from every tree the world model "
                     f"holds, so force solver '{solver.id}' cannot read it.",
                 )
-            solver.world_keys[frame.uri] = f"{solver.id}_{get_valid_var_name(segment)}"
+            solver.world_index_names[frame.uri] = f"{solver.id}_{get_valid_var_name(segment)}"
             reads.append(
                 {
                     "solver_id": solver.id,
@@ -474,19 +531,20 @@ def split_gripper_outputs(solver) -> None:
         ConstraintViolation: a gripper-only output reads a chain joint, or an output off the chain
             has no gripper device to report it.
     """
-    chain_joints = {f"{solver.runtime.prefix}{joint}" for joint in solver.chain.joints}
+    chain_joints = {joint.iri for joint in solver.chain.joints}
     grippers = [device for device in solver.devices if device.kind in GRIPPER_DEVICES]
     outputs, gripper_outputs = [], []
     for out in solver.output:
         joint = str(out.joint_name) if isinstance(out, JointQuantity) else ""
+        on_chain = isinstance(out, JointQuantity) and out.joint_uri in chain_joints
         out_type = out.type
-        if out_type in GRIPPER_ONLY_OUTPUTS and joint in chain_joints:
+        if out_type in GRIPPER_ONLY_OUTPUTS and on_chain:
             raise ConstraintViolation(
                 "solver",
                 f"{KEYWORD_BY_JOINT_OUTPUT[out_type]} '{out.id}' reads chain joint '{joint}'; "
                 "only a bound gripper reports it",
             )
-        if out_type not in KEYWORD_BY_JOINT_OUTPUT or joint in chain_joints:
+        if out_type not in KEYWORD_BY_JOINT_OUTPUT or on_chain:
             outputs.append(out)
             continue
         gripper_outputs.append(out)
@@ -543,26 +601,22 @@ def bind_motion_runtimes(motion, by_id: dict, mode_by_driver: dict, commanding: 
 
 
 def fold_gravity(serial_chains) -> None:
-    """Fold onto each solver the gravity its root acceleration derives.
+    """Check every wrench a chain reads has the gravity it is compensated with.
 
     Raises:
-        ConstraintViolation: a wrench is estimated on a solver that declares no gravity.
+        ConstraintViolation: a wrench is estimated or sensed on a chain while the model states no
+            gravity.
     """
     for solver in serial_chains:
-        if solver.derived_root_acceleration:
-            solver.gravity = list(solver.derived_root_acceleration)
-            solver.gravity_compensation = [
-                -component or 0.0 for component in solver.derived_root_acceleration
-            ]
-        # without gravity the observer reports the arm's weight as a push
+        # without gravity the observer, and the F/T tare, report the load's weight as a push
         if solver.gravity:
             continue
         for out in solver.world_output:
-            if isinstance(out, Wrench) and out.estimator is not None:
+            if isinstance(out, Wrench) and (out.estimator is not None or out.sensor_name):
                 raise ConstraintViolation(
                     "solver",
-                    f"wrench '{out.id}' is estimated on '{solver.id}', which declares no "
-                    "gravity; the momentum observer needs the chain's gravity vector",
+                    f"wrench '{out.id}' is read on '{solver.id}' while the model states no "
+                    "gravity; its compensation needs the field in the chain's axes",
                 )
 
 
@@ -597,19 +651,12 @@ JOINT_OUTPUT_KINDS = set(KEYWORD_BY_JOINT_OUTPUT)
 GRIPPER_ONLY_OUTPUTS = {"JointVelocity"}
 
 
-def chain_joint_index(solver, joint_name: str) -> int | None:
-    """Where a joint sits in the chain's joint array, or None when it is not on the chain.
-
-    Outputs carry the joint runtime-scoped and an authored joint force carries it bare, so both
-    spellings are tried; the exact name wins, so a prefix that is also part of a joint's own name
-    cannot resolve to the wrong one.
-    """
-    joints = solver.chain.joints
-    for candidate in (joint_name, joint_name.removeprefix(solver.runtime.prefix)):
-        if candidate in joints:
-            return joints.index(candidate)
-
-    return None
+def chain_joint_index(solver, joint_iri: str) -> int | None:
+    """Where a joint sits in the chain's joint array, by identity, or None when it is not on the
+    chain."""
+    return next(
+        (index for index, joint in enumerate(solver.chain.joints) if joint.iri == joint_iri), None
+    )
 
 
 def index_chain_joints(solver) -> None:
@@ -630,7 +677,7 @@ def index_chain_joints(solver) -> None:
     ]
     for out in joint_outputs:
         if out.type in JOINT_OUTPUT_KINDS:
-            out.joint_index = chain_joint_index(solver, out.joint_name)
+            out.joint_index = chain_joint_index(solver, out.joint_uri)
             out.on_chain = out.joint_index is not None
         if out.type == "JointForce" and not out.on_chain:
             raise ConstraintViolation(
@@ -640,7 +687,7 @@ def index_chain_joints(solver) -> None:
             )
     for driver in solver.motion_drivers:
         for force in driver.joint_force:
-            force.joint_index = chain_joint_index(solver, force.joint_name)
+            force.joint_index = chain_joint_index(solver, force.joint_iri)
             if force.joint_index is None:
                 raise ConstraintViolation(
                     "solver",
@@ -712,7 +759,7 @@ def mirror_runtime(
         RuntimeError: the chain has no joints, the runtime has no IRI, or a minted id collides
             with an existing D-block.
     """
-    joints = [f"{solvers[0].runtime.prefix}{joint}" for joint in solvers[0].chain.joints]
+    joints = [f"{solvers[0].runtime.prefix}{joint.name}" for joint in solvers[0].chain.joints]
     if not joints:
         raise RuntimeError(
             f"joint-space mirror: solver '{solvers[0].id}' has no chain joints; the shared "

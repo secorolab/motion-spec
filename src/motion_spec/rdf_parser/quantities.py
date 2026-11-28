@@ -17,8 +17,6 @@ from motion_spec_dsl.vocab import (
     CSTR,
     CSTR_EXT,
     CSTR_HDL,
-    CSTR_HDL_EXT,
-    ENV,
     EST,
     GEOM_COORD,
     GEOM_ENT,
@@ -36,6 +34,7 @@ from motion_spec_dsl.vocab import (
     SOSA,
     TIME,
 )
+from rdf_utils.collection import load_list_re
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import ModelBase, get_node_types
 from rdf_utils.models.geom_coord import (
@@ -53,7 +52,7 @@ from rdf_utils.models.geom_coord import (
 from rdf_utils.models.geom_rel import OrientationModel, PositionModel
 from rdf_utils.models.vocab import (
     URI_DISTRIB_TYPE_SAMPLED_QUANTITY,
-    URI_ENV_TYPE_OBJ_MODEL,
+    URI_EXEC_PRED_MAPS,
     URI_EXEC_TYPE_SCENE_INST,
     URI_GEOM_PRED_ALPHA,
     URI_GEOM_PRED_AXES_SEQ,
@@ -63,6 +62,7 @@ from rdf_utils.models.vocab import (
     URI_GEOM_PRED_DIRECTION_COSINE_Z,
     URI_GEOM_PRED_GAMMA,
     URI_GEOM_PRED_OF_POSE,
+    URI_GEOM_PRED_ORIGIN,
     URI_GEOM_PRED_W,
     URI_GEOM_PRED_X,
     URI_GEOM_PRED_Y,
@@ -82,13 +82,12 @@ from rdf_utils.models.vocab import (
     URI_QUDT_UNIT_RAD,
     URI_TIME_PRED_AFTER_EVT,
     URI_TIME_PRED_OF_CONSTRAINT,
+    URI_TIME_TYPE_AFTER_EVT,
 )
 from rdf_utils.namespace import NS_MM_KC_EXT, NS_MM_QUDT_QTY, NS_MM_QUDT_UNIT
 from rdflib import Graph, URIRef
 from rdflib.namespace import PROV, RDF
-from rdflib.paths import InvPath
 from rdflib.term import Node
-from scene_dsl.rdf.sensors import URI_SENS_TYPE_CAMERA
 from scene_dsl.rdf_parser.common import ensure_one_obj_uri, ensure_one_typed_subject_uri
 from scene_dsl.rdf_parser.kinematics import body_of_frame, pose_between, root_frame_of
 from scene_dsl.rdf_parser.scenex import SceneInstanceModel
@@ -120,12 +119,11 @@ from motion_spec.classes.geometry import (
     WrenchEstimator,
 )
 from motion_spec.classes.qudt import (
-    FreeVector,
     Provenance,
     Quantity,
     QuantityKind,
-    SetpointQuantity,
     Unit,
+    Vector,
 )
 from motion_spec.rdf_parser.model import (
     length_unit,
@@ -135,7 +133,7 @@ from motion_spec.rdf_parser.model import (
     si,
     si_unit,
 )
-from motion_spec.rdf_parser.operations import recorded_coord_policy
+from motion_spec.rdf_parser.operations import recorded_component, recorded_coord_policy
 
 
 def duration_seconds(model, node) -> float:
@@ -273,9 +271,10 @@ def spatial_axes(
     Returns:
         the directions, empty when nothing Cartesian is commanded
     """
-    # only an unstated impedance command defaults to Force
-    if controller_type == CSTR_HDL.ImpedanceController and command_type != "Torque":
-        command_type = "Force"
+    if controller_type == CSTR_HDL.ImpedanceController and command_type not in ("Force", "Torque"):
+        raise ConstraintViolation(
+            "control", f"an impedance controller states command type {command_type!r}, not a force or a torque"
+        )
     if command_type == "Force" or subspace == "force":
         return ()
     if command_type == "Torque" and target_type == KC_STAT.JointPositionCoordinate:
@@ -291,7 +290,7 @@ def spatial_axes(
     if subspace in {"orientation", "angular-velocity"}:
         return (SpatialAxis(Subspace.Angular, axis),) if axis else ANGULAR_AXES
     if subspace == "distance":
-        return (SpatialAxis(Subspace.Linear, axis if axis is not None else "distance"),)
+        return (SpatialAxis(Subspace.Linear, axis),)
     if subspace == "rotation" and axis is not None:
         return (SpatialAxis(Subspace.Angular, axis),)
 
@@ -343,7 +342,7 @@ def parse_xyz(model, node) -> list[float] | None:
     """The x/y/z scalars authored on a node, on SI, or None when it carries no vector.
 
     Not `get_coord_vectorxyz`, which requires a VectorXYZ-typed coordinate model: this reads the
-    same predicates off a plain node -- a direction, a free vector, a gravity triple.
+    same predicates off a plain node -- a direction, a vector, a gravity triple.
     """
     graph = model.graph
     values = [graph.value(node, predicate) for predicate in XYZ_PREDICATES]
@@ -384,8 +383,6 @@ def position_reference(model, node) -> Point | None:
         return None
     if GEOM_ENT.Point in get_node_types(model.graph, node):
         return point(model, node)
-    if GEOM_ENT.Frame in get_node_types(model.graph, node):
-        return Point(model.id(node))
     raise ConstraintViolation("geometry", f"Position reference must be a Point, got: {node}")
 
 
@@ -425,27 +422,14 @@ def orientation(model, node) -> Orientation:
 
     return Orientation(
         model.id(node),
-        optional_pose_reference(model, relation.of_id),
-        optional_pose_reference(model, relation.wrt_id),
+        frame(model, relation.of_id) if relation.of_id is not None else None,
+        frame(model, relation.wrt_id) if relation.wrt_id is not None else None,
         QuantityKind(model.id(kind_node), str(kind_node)),
         frame(model, coordinate.as_seen_by.id),
         Unit(unit),
-        str(axes) if axes is not None else "xyz",
-        (node, InvPath(MAP["subobject"]), None) in graph,
+        str(axes) if axes is not None else None,
         provenance=value_provenance(model, node),
     )
-
-
-def optional_pose_reference(model, node):
-    """A pose endpoint that may be absent, an object or a frame."""
-    if node is None:
-        return None
-    types = get_node_types(model.graph, node)
-    if ENV.RigidObject in types:
-        return frame(model, object_root_frame(model, node))
-    if GEOM_ENT.Frame in types:
-        return frame(model, node)
-    return None
 
 
 RESOLVED_ROTATION_TYPES = {URI_GEOM_TYPE_QUATERNION, URI_GEOM_TYPE_DIRECTION_COSINE_XYZ}
@@ -542,16 +526,6 @@ def relative_orientation(model, node) -> list[dict]:
     return operands
 
 
-@reader
-def pose_endpoint(model, node):
-    """A pose endpoint as the frame it names, an object standing for its root body's frame."""
-    if node is None:
-        return None
-    if ENV.RigidObject in get_node_types(model.graph, node):
-        return frame(model, object_root_frame(model, node))
-    return frame(model, node)
-
-
 def view_of(graph, operand):
     """The MAP view an operand resolves through. A constraint names the view itself (relations
     are pooled per frame pair); an operand that is a subobject still finds the view sampling it.
@@ -592,6 +566,7 @@ def derived_reference_frames(model, node) -> ReferenceFrames:
     )
 
 
+@reader
 def pose(model, node) -> Pose:
     """A Pose quantity: its endpoints, its position and how its orientation arrives."""
     graph = model.graph
@@ -636,8 +611,8 @@ def pose(model, node) -> Pose:
 
     return Pose(
         model.id(node),
-        pose_endpoint(model, relation.of_id),
-        pose_endpoint(model, relation.wrt_id),
+        frame(model, relation.of_id) if relation.of_id is not None else None,
+        frame(model, relation.wrt_id) if relation.wrt_id is not None else None,
         [
             QuantityKind(model.id(kind), str(kind))
             for kind in graph[relation.id : QUDT_SCHEMA["hasQuantityKind"]]
@@ -677,17 +652,44 @@ def spatial_fields(model, node) -> dict:
     one node the same way regardless of which one subclasses it.
     """
     graph = model.graph
+    units = list(graph[node : QUDT_SCHEMA["unit"]])
+    # a twist part carries its own unit; a wrench's lists take the node's unit of their SI base
+    members = {}
+    for member, predicate in TWIST_PART_PREDICATES:
+        part = graph.value(node, predicate)
+        if part is not None and (values := parse_xyz(model, part)) is not None:
+            members[member] = values
+    for member, predicate, si_base in WRENCH_PART_PREDICATES:
+        head = graph.value(node, predicate)
+        if head is None:
+            continue
+        [unit] = [unit for unit in units if si_unit(unit) == si_base]
+        members[member] = [si(float(value), unit) for value in load_list_re(graph, head, parse_uri=False)]
     return {
         "id": model.id(node),
         "quantity_kind": [
             QuantityKind(model.id(kind), str(kind))
             for kind in graph[node : QUDT_SCHEMA["hasQuantityKind"]]
         ],
-        "reference_point": point(model, graph.value(node, GEOM_REL["reference-point"])),
+        "reference_point": reference_point(model, graph.value(node, GEOM_REL["reference-point"])),
         "as_seen_by": frame(model, graph.value(node, GEOM_COORD["as-seen-by"])),
-        "unit": [model.id(unit) for unit in graph[node : QUDT_SCHEMA["unit"]]],
+        "unit": [model.id(unit) for unit in units],
+        "members": members,
         "provenance": value_provenance(model, node),
     }
+
+
+# the members a literal's parts are sampled by (`communication.TWIST_AXIS_DESCRIPTORS`)
+TWIST_PART_PREDICATES = (
+    ("vel", GEOM_COORD["linear-velocity"]),
+    ("rot", GEOM_COORD["angular-velocity"]),
+    ("vel", GEOM_COORD["linear-acceleration"]),
+    ("rot", GEOM_COORD["angular-acceleration"]),
+)
+WRENCH_PART_PREDICATES = (
+    ("force", RBDYN_COORD.force, NS_MM_QUDT_UNIT.N),
+    ("torque", RBDYN_COORD.torque, NS_MM_QUDT_UNIT["N-M"]),
+)
 
 
 @reader
@@ -758,7 +760,7 @@ def wrench(model, node) -> Wrench:
             QuantityKind(model.id(kind), str(kind))
             for kind in graph[relation : QUDT_SCHEMA["hasQuantityKind"]]
         ],
-        reference_point=point(model, reference),
+        reference_point=reference_point(model, reference),
         as_seen_by=frame(model, seen_by),
         unit=[model.id(unit) for unit in graph[node : QUDT_SCHEMA["unit"]]],
         provenance=value_provenance(model, node),
@@ -788,70 +790,35 @@ def observed_at_id(model, pose_node) -> str | None:
     return model.id(instant) if instant is not None else None
 
 
+@reader
 def perceived_written_poses(model) -> dict[str, list[dict]]:
-    """Per perception source, the world poses it writes and the frame each must arrive in.
+    """For each detect act, the world poses it writes and the frame each pose must arrive in.
 
-    A source is any node stating the objects it observes -- a detect act that asks once, or a
-    topic the model stands subscribed to. A subscription names the world pose it writes, so its
-    reference frame is the fixed frame the pose arrives in. A detect target remains an object and
-    resolves to its one world pose.
-
-    A node that observes nothing -- a published topic -- contributes no rows, so every consumer
-    passes over it without filtering. So does one observing only a camera: that channel carries
-    images for a viewer to read, and states no pose for the run to act on.
+    A detect act names the objects it observes, and each object has one world pose. Other ROS
+    actions (a served action, a monitor's answer) observe nothing, so they get an empty list and
+    callers need not filter them out.
 
     Raises:
         ConstraintViolation: a source observes an object no world pose is stated of, so a
             detection has nowhere to land.
     """
     graph = model.graph
-    world_poses = [
-        pose(model, node)
-        for node in graph.subjects(RDF["type"], GEOM_COORD["PoseCoordinate"])
-        if (node, RDF["type"], SOSA.ObservableProperty) in graph
-    ]
-    sources = set(graph.subjects(RDF["type"], NS_MM_ROS["Action"])) | set(
-        graph.subjects(RDF["type"], NS_MM_ROS["Topic"])
-    )
+    world_poses_of: dict[URIRef, list] = {}
+    for node in graph.subjects(RDF["type"], GEOM_COORD["PoseCoordinate"]):
+        if (node, RDF["type"], SOSA.ObservableProperty) in graph:
+            item = pose(model, node)
+            if item.of is not None:
+                world_poses_of.setdefault(body_or_self(model, URIRef(item.of.uri)), []).append((node, item))
     written: dict[str, list[dict]] = {}
-    for act in sources:
-        is_topic = NS_MM_ROS["Topic"] in get_node_types(graph, act)
+    for act in graph.subjects(RDF["type"], NS_MM_ROS["Action"]):
         rows = []
         for target in graph.objects(act, SOSA.hasFeatureOfInterest):
-            # cameras feed a viewer, not the loop
-            if URI_SENS_TYPE_CAMERA in get_node_types(graph, target):
-                continue
-            if is_topic:
-                item = pose(model, target)
-                target_iri = item.of.uri
-                observed = graph.value(act, SOSA.observedProperty)
-                of_frame = graph.value(observed, GEOM_REL.of)
-                rows.append(
-                    {
-                        "target_iri": target_iri,
-                        "pose_id": item.id,
-                        "frame_id": item.with_respect_to.id,
-                        "frame_iri": item.with_respect_to.uri,
-                        "observed_of_iri": str(of_frame or ""),
-                        "observed_body_iri": str(
-                            body_of_frame(of_frame, graph) if of_frame is not None else ""
-                        ),
-                        "observed_wrt_iri": str(
-                            graph.value(observed, GEOM_REL["with-respect-to"]) or ""
-                        ),
-                        "target_of_iri": target_iri,
-                        "observed_at_id": observed_at_id(model, target),
-                    }
-                )
-                continue
             located = body_or_self(model, target)
-            matched = [
-                item for item in world_poses if item.of is not None and item.of.id == located
-            ]
+            matched = world_poses_of.get(located, [])
             if not matched:
                 raise ConstraintViolation(
                     "communication",
-                    f"source '{model.id(act)}' observes '{located}', but no world pose is stated "
+                    f"source '{model.id(act)}' observes '{model.id(located)}', but no world pose is stated "
                     "of it, so a detection has nowhere to land",
                 )
             rows.extend(
@@ -860,9 +827,9 @@ def perceived_written_poses(model) -> dict[str, list[dict]]:
                     "pose_id": item.id,
                     "frame_id": item.with_respect_to.id,
                     "frame_iri": item.with_respect_to.uri,
-                    "observed_at_id": observed_at_id(model, model.node_by_id[item.id]),
+                    "observed_at_id": observed_at_id(model, node),
                 }
-                for item in matched
+                for node, item in matched
             )
         written[str(act)] = rows
 
@@ -910,12 +877,15 @@ def viewed_node(model, node):
         return superobject
     if subspace not in (MAP_EXT.position, MAP_EXT.orientation):
         return viewed
-    component = local_name(subspace)
-    usage = graph.value(rdflib.URIRef(f"{superobject}-{component}-selection"), PROV.qualifiedUsage)
-    chosen = graph.value(usage, PROV.entity) if usage is not None else None
-    return chosen if chosen is not None else viewed
+    chosen = recorded_component(graph, superobject, local_name(subspace))
+    if len(chosen) > 1:
+        raise ConstraintViolation(
+            "geometry", f"pose '{superobject}' records {len(chosen)} {local_name(subspace)} selections"
+        )
+    return chosen[0] if chosen else viewed
 
 
+@reader
 def reference_pose(model, node) -> Pose:
     """A snapshot or reference pose: its frames, stated or derived, and no authored values."""
     graph = model.graph
@@ -930,8 +900,8 @@ def reference_pose(model, node) -> Pose:
 
     return Pose(
         model.id(node),
-        pose_endpoint(model, of_node),
-        pose_endpoint(model, wrt_node),
+        frame(model, of_node) if of_node is not None else None,
+        frame(model, wrt_node) if wrt_node is not None else None,
         [
             QuantityKind(model.id(kind), str(kind))
             for kind in graph[node : QUDT_SCHEMA["hasQuantityKind"]]
@@ -969,19 +939,14 @@ def quantity(model, node):
 
     kind_node = graph.value(node, QUDT_SCHEMA.hasQuantityKind)
     kind = QuantityKind(model.id(kind_node), str(kind_node))
-    # values are converted to SI
     unit_node = graph.value(node, QUDT_SCHEMA["unit"])
     si_node = si_unit(unit_node)
     unit = Unit(model.id(si_node), str(si_node))
-    has_view = (node, InvPath(MAP["subobject"]), None) in graph
     provenance = value_provenance(model, node)
 
-    if CSTR_HDL_EXT["SetpointGenerator"] in types:
-        return SetpointQuantity(model.id(node), kind, unit, has_view, provenance=provenance)
-    if kind_node == NS_MM_QUDT_QTY["FreeVector"] and GEOM_COORD["VectorXYZ"] in types:
-        return FreeVector(
-            model.id(node), kind, unit, parse_xyz(model, node), has_view, provenance=provenance
-        )
+    vector_types = {GEOM_ENT.Vector, RBDYN_COORD.UniformGravitationalFieldCoordinate}
+    if vector_types & types and GEOM_COORD["VectorXYZ"] in types:
+        return Vector(model.id(node), kind, unit, parse_xyz(model, node), provenance=provenance)
 
     authored = graph.value(node, QUDT_SCHEMA["value"])
     value = si(float(authored), unit_node) if authored is not None else None
@@ -992,7 +957,6 @@ def quantity(model, node):
         kind,
         unit,
         value,
-        has_view,
         provenance=provenance,
         reference_value=model.id(reference) if reference is not None else None,
         sampled=URI_DISTRIB_TYPE_SAMPLED_QUANTITY in types,
@@ -1002,8 +966,6 @@ def quantity(model, node):
 @reader
 def duration_quantity(model, node) -> Quantity:
     """An authored duration or a runtime elapsed-duration coordinate, in seconds."""
-    if not is_duration(model, node):
-        raise ValueError(f"Expected a duration at '{node}'")
     # an elapsed coordinate is filled by the clock at runtime
     authored = model.graph.value(node, QUDT_SCHEMA["value"])
     value = (
@@ -1017,7 +979,6 @@ def duration_quantity(model, node) -> Quantity:
         QuantityKind("Duration", str(NS_MM_QUDT_QTY["Time"])),
         Unit("Second", str(NS_MM_QUDT_UNIT["SEC"])),
         value,
-        False,
         provenance=value_provenance(model, node),
         sampled=URI_DISTRIB_TYPE_SAMPLED_QUANTITY in get_node_types(model.graph, node),
     )
@@ -1039,7 +1000,7 @@ def joint_quantity(model, node) -> JointQuantity:
     types = get_node_types(model.graph, node)
     return JointQuantity(
         model.id(node),
-        model.label(joint),
+        model.graph.compute_qname(joint)[2],
         next(kind for rdf_type, kind in JOINT_QUANTITY_TYPES.items() if rdf_type in types),
         joint_uri=str(joint),
         normalization=normalization(model, node),
@@ -1095,9 +1056,10 @@ def value_provenance(model, node) -> Provenance:
     schedule but no derivation, and a derived slot the derivation but no schedule.
     """
     graph = model.graph
-    snapshot = (node, PROV.wasDerivedFrom, None) in graph and (
-        None, URI_TIME_PRED_OF_CONSTRAINT, node
-    ) in graph
+    snapshot = (node, PROV.wasDerivedFrom, None) in graph and any(
+        (schedule, RDF.type, URI_TIME_TYPE_AFTER_EVT) in graph
+        for schedule in graph.subjects(URI_TIME_PRED_OF_CONSTRAINT, node)
+    )
     return Provenance(authored=not snapshot and is_authored(model, node))
 
 
@@ -1109,8 +1071,9 @@ def snapshot_target_ids(model) -> set:
     graph = model.graph
     return {
         model.id(node)
-        for node in graph.objects(None, URI_TIME_PRED_OF_CONSTRAINT)
-        if (node, PROV.wasDerivedFrom, None) in graph
+        for schedule in graph.subjects(RDF.type, URI_TIME_TYPE_AFTER_EVT)
+        if (node := graph.value(schedule, URI_TIME_PRED_OF_CONSTRAINT)) is not None
+        and (node, PROV.wasDerivedFrom, None) in graph
     }
 
 
@@ -1120,13 +1083,13 @@ def simplicial_complex(model, node) -> SimplicialComplex:
     types = get_node_types(model.graph, node)
     if not {GEOM_ENT.SimplicialComplex, GEOM_ENT.Frame} & types:
         raise ConstraintViolation("geometry", f"Expected a rigid body or frame, got: {node}")
-    return SimplicialComplex(body_or_self(model, node), uri=str(node))
+    return SimplicialComplex(model.id(body_or_self(model, node)), uri=str(node))
 
 
 @reader
 def frame(model, node) -> Frame:
     """A reference frame, mapping a scene-dsl body-origin frame to its runtime body."""
-    return Frame(body_or_self(model, node), uri=str(node))
+    return Frame(model.id(body_or_self(model, node)), uri=str(node))
 
 
 def placement_frame(model, node):
@@ -1136,17 +1099,29 @@ def placement_frame(model, node):
     return root_frame_of(node, model.graph).id
 
 
-def body_or_self(model, node) -> str:
-    """The id of the body a frame is the root of, or the node's own id.
+def body_or_self(model, node) -> URIRef:
+    """The body a frame is the root of, or the node itself.
 
     The body states its root in the graph, so that relation answers this rather than the
     frame's name: a root named anything but `<body>_origin` stands for its body just as much.
     """
     body = ensure_one_typed_subject_uri(model.graph, node, GEOM_ENT.simplices, GEOM_ENT.RigidBody)
     if body is not None and placement_frame(model, body) == node:
-        return model.id(body)
+        return body
 
-    return model.id(node)
+    return node
+
+
+def reference_point(model, node) -> Point:
+    """The point a twist or wrench is stated about, as the runtime's world model names it: a
+    frame's origin point is that frame, which `geom:origin` states. A line through the point
+    states it too, so only the frame is taken."""
+    frame = (
+        ensure_one_typed_subject_uri(model.graph, node, URI_GEOM_PRED_ORIGIN, GEOM_ENT.Frame)
+        if node is not None
+        else None
+    )
+    return point(model, frame if frame is not None else node)
 
 
 @reader
@@ -1157,27 +1132,6 @@ def point(model, node) -> Point:
     return Point(model.id(node), uri=str(node))
 
 
-def object_root_frame(model, node):
-    """The frame the root body of a modelled scene object stands at.
-
-    An object is placed in the scene through the asset that models it, so the root frame of
-    what that asset maps is where the object is.
-
-    Raises:
-        ConstraintViolation: no asset maps the object onto a scene body.
-        ValueError: the object has several assets, or its asset several mappings.
-    """
-    resolved = scene_instance(model).resolve_element_root_frame(
-        node, {URI_ENV_TYPE_OBJ_MODEL}, model.graph
-    )
-    if resolved is None:
-        raise ConstraintViolation(
-            "geometry",
-            f"'{model.id(node)}' is referenced as a spatial endpoint, but no asset maps it onto a "
-            "body of the scene, so nothing says where it is.",
-        )
-    _resource, _mapping, root_frame = resolved
-    return root_frame.id
 
 
 @reader
@@ -1195,6 +1149,7 @@ def scene_instance(model) -> SceneInstanceModel:
     return SceneInstanceModel(instances.pop(), model.graph)
 
 
+@reader
 def anchor_frame(model):
     """The frame the scene stands on: its ground, and the origin every placement resolves into.
 
@@ -1219,12 +1174,18 @@ def placement_of(model, attachment, anchor):
     """Where an attached body sits, in the frame of whatever it is bolted to.
 
     A body the scene places itself resolves against the anchor the runtime is built on. One
-    bolted to another model resolves against that model's own root frame, which is where its
-    site is: composing to the anchor instead would count its host's placement twice.
+    bolted to another model resolves against the frame its site stands at: a mapped object's
+    site is at the object's root frame, a body inside a mapped tree carries its site at the
+    frame it hosts the mount by. Resolving further would count the site's own offset twice.
     """
-    kind, _name, frame, parent, _host_frame = attachment
+    kind, _name, frame, parent, host_frame = attachment
     if kind != "World":
-        return frame_placement(model, frame, placement_frame(model, parent)) or (None, None)
+        site_frame = (
+            placement_frame(model, parent)
+            if (None, URI_EXEC_PRED_MAPS, parent) in model.graph
+            else host_frame
+        )
+        return frame_placement(model, frame, site_frame) or (None, None)
     # the runtime places the body, not the frame a joint hangs it by
     is_frame = GEOM_ENT.Frame in get_node_types(model.graph, frame)
     body = body_of_frame(frame, model.graph) if is_frame else frame
@@ -1307,12 +1268,12 @@ def placement_graph(model):
 def frame_placement(model, node, wrt) -> tuple[list[float], list[float]] | None:
     """Where a body or frame sits in `wrt`, in metres and [x, y, z, w].
 
-    Composed along the poses that place it, so a scene may author a placement against any
-    frame it likes and still be read against the one it is assembled on. A body no pose
-    leads to is placed by the joint that holds it: None.
+    Composed by scene-dsl along the poses and fixed joints linking the two, so a scene may
+    author a placement against any frame it likes and still be read against the one it is
+    assembled on. A body only a moving joint links is placed by that joint: None.
     """
-    frame = placement_frame(model, node)
     graph = placement_graph(model)
+    frame = placement_frame(model, node)
     for pose, coords in get_pose_coords(graph=graph, poses=find_pose_path(frame, wrt, graph) or []):
         for coord in coords:
             for coord_node in (coord.id, coord.position_coord.id, coord.orientation_coord.id):
@@ -1343,7 +1304,7 @@ def constraint(model, node) -> Constraint:
     types = get_node_types(graph, node)
     if CSTR["EqualityConstraint"] in types:
         parameter = EqualityConstraint(quantity(model, graph.value(node, CSTR["reference-value"])))
-    elif CSTR["UnilateralConstraint"] in types:
+    elif CSTR["GreaterThanConstraint"] in types or CSTR["LessThanConstraint"] in types:
         type_ = (
             UnilateralConstraintType.GreaterThan
             if CSTR["GreaterThanConstraint"] in types
@@ -1352,12 +1313,18 @@ def constraint(model, node) -> Constraint:
         parameter = UnilateralConstraint(
             type_, quantity(model, graph.value(node, CSTR["threshold"]))
         )
-    else:
+    elif CSTR["BilateralConstraint"] in types or CSTR_EXT["OutsideConstraint"] in types:
         outside = CSTR_EXT["OutsideConstraint"] in types
         parameter = BandConstraint(
             quantity(model, graph.value(node, CSTR["lower-threshold"])),
             quantity(model, graph.value(node, CSTR["upper-threshold"])),
             "OutsideConstraint" if outside else "BilateralConstraint",
+        )
+    else:
+        raise ConstraintViolation(
+            "constraint",
+            f"constraint '{model.id(node)}' states no relation: not an equality, greater-than, "
+            "less-than, bilateral or outside constraint",
         )
 
     return Constraint(model.id(node), quantity(model, quantity_node), parameter)

@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 import subprocess
 import sys
 import threading
@@ -18,11 +17,12 @@ from pathlib import Path
 from rdf_utils.models.prov import (
     add_directory_location,
     capture_file_prov,
+    copy_file_prov,
     create_bundle,
     get_py_pkg_info,
     load_transformation_prov,
 )
-from rdflib import Literal, URIRef
+from rdflib import Graph, Literal, URIRef
 from rdflib.namespace import PROV
 from rec import State, Verdict
 
@@ -30,6 +30,7 @@ from motion_spec.generation.codegen import CONFIG_CHECK
 from motion_spec.rdf_parser.agents import agent_cameras
 from motion_spec.rdf_parser.deployment import platform_facts
 from motion_spec.runs.lifecycle_events import publish_lifecycle
+from motion_spec.runs.memory import build_memory
 from motion_spec.runs.provenance import (
     GENERATION_DOCUMENT,
     add_package,
@@ -40,6 +41,7 @@ from motion_spec.runs.provenance import (
     record_files,
     record_run_file,
     run_bundle,
+    run_process,
 )
 from motion_spec.runs.ros_video import RosImageRecorder, real_camera_recordings
 from motion_spec.runs.verify import FRAME_LOG, verify_run
@@ -65,7 +67,6 @@ def run_cataloged(
     *,
     source_dir: Path | str,
     executable: Path | str,
-    run_id: str | None = None,
     cwd: Path | str | None = None,
     record: list[str] | None = None,
     record_log: bool = True,
@@ -81,7 +82,7 @@ def run_cataloged(
     source_dir = Path(source_dir)
     executable = Path(executable).resolve()
     cwd = Path(cwd).resolve() if cwd else None
-    run_id = run_id or run_dir.name
+    run_id = run_dir.name
     frame_log = run_dir / FRAME_LOG
     check_launchable(run_dir, run_id, source_dir, executable, cwd)
     schema_hash = read_contract(source_dir / "contract" / HEADER_FILE).header.schema_hash
@@ -91,7 +92,6 @@ def run_cataloged(
     run_dir.mkdir(parents=True, exist_ok=True)
     run, bundle_id = start_rec_run(
         run_dir,
-        run_id,
         source_dir,
         executable,
         platform,
@@ -122,7 +122,7 @@ def run_cataloged(
         finish_rec_run(run_dir, run, Verdict.FAILED)
         raise
     if record_log and frame_log.exists():
-        record_draws(run_dir, run_id, bundle_id, read_sampling(frame_log))
+        record_draws(run_dir, bundle_id, model.graph, read_sampling(frame_log))
     # 130: stopped by SIGINT/SIGTERM with complete artifacts, not a failure
     verdict = {0: Verdict.PASSED, 130: Verdict.ERROR}.get(returncode, Verdict.FAILED)
 
@@ -132,9 +132,12 @@ def run_cataloged(
         return returncode
 
     try:
-        record_outputs(run_dir, run, bundle_id, recorded=record_log)
+        record_outputs(run_dir, run, bundle_id, source_dir.parent, recorded=record_log)
         if returncode == 0:
             verify_run(run_dir)
+        # a failed run's occurrences are what a traceback starts from, so it gets one too
+        if record_log:
+            build_memory(run_dir)
     except Exception:
         finish_rec_run(run_dir, run, Verdict.FAILED if returncode == 0 else verdict)
         raise
@@ -159,7 +162,7 @@ def check_launchable(
     if not executable.exists():
         raise RunnerError(f"{executable}: executable does not exist")
     validate_robot_config(source_dir, cwd)
-    if rec_run(run_dir, run_id).store.load(run_id) is not None:
+    if rec_run(run_dir).store.load(run_id) is not None:
         raise RunnerError(f"{run_dir}: already records a run; choose a fresh run directory")
     frame_log = run_dir / FRAME_LOG
     if frame_log.exists():
@@ -187,15 +190,15 @@ def bag_topics(config: Path | None) -> tuple[list[str], bool]:
     return topics, "clock" in (deployment.get("ros") or {})
 
 
-def record_draws(run_dir: Path, run_id: str, bundle_id: URIRef, sampling: dict | None) -> None:
+def record_draws(run_dir: Path, bundle_id: URIRef, model: Graph, sampling: dict | None) -> None:
     """Record in motion-spec's bundle of the run the values its frame log's SAMPLING drew."""
     if not sampling:
         return
     drawn_at = datetime.fromtimestamp(sampling["drawn_at_ns"] / 1e9, tz=UTC)
-    with run_bundle(run_dir, run_id, bundle_id) as bundle:
-        process = next(bundle.subjects(PROV.qualifiedDelegation), None)
+    with run_bundle(run_dir, bundle_id) as bundle:
+        process = run_process(bundle, rec_run(run_dir).node)
         for quantity, values in sampling["draws"].items():
-            record_draw(bundle, process, quantity, values, drawn_at)
+            record_draw(bundle, model, process, quantity, values, drawn_at)
 
 
 def validate_robot_config(source_dir: Path, cwd: Path | None = None) -> None:
@@ -217,7 +220,6 @@ def validate_robot_config(source_dir: Path, cwd: Path | None = None) -> None:
 
 def start_rec_run(
     run_dir: Path,
-    run_id: str,
     source_dir: Path,
     executable: Path,
     platform: dict,
@@ -225,28 +227,31 @@ def start_rec_run(
     environment_script: Path | None = None,
 ):
     """Start the run in rec and record in motion-spec's bundle what it runs and under what:
-    the deployment CONFIG, the model's, and the ENVIRONMENT_SCRIPT it was given.
+    the deployment CONFIG, the model's, and the ENVIRONMENT_SCRIPT it was given, each kept in the
+    run as an alternate of it.
 
     Returns:
         rec's handle on the run and the identifier of motion-spec's bundle, which the run's
         later steps record into
     """
-    run = rec_run(run_dir, run_id)
+    run = rec_run(run_dir)
     run.start()
     with run.store.edit(run.id) as dataset:
         bundle_id = create_bundle(dataset, get_py_pkg_info("motion_spec").purl)
         bundle = dataset.graph(bundle_id)
-        inputs = [config] if config is not None else []
+        generation = source_dir.parent
+        roots = {generation.resolve(): add_directory_location(bundle, generation)}
+        kept = {}
+        if config is not None and config.is_file():
+            kept[config] = run_dir / "files" / config.name
         if environment_script is not None and environment_script.is_file():
-            kept = run_dir / "files" / f"environment{environment_script.suffix}"
-            kept.parent.mkdir(exist_ok=True)
-            shutil.copy2(environment_script, kept)
-            inputs.append(kept)
-        for path in inputs:
-            if path.exists():
-                record_run_file(bundle, run.node, run_dir.parents[1], path, generated=False)
+            kept[environment_script] = run_dir / "files" / f"environment{environment_script.suffix}"
+        for path, target in kept.items():
+            original = capture_file_prov(bundle, path, roots=roots)
+            copy_file_prov(dataset, bundle_id, original, target, roots=roots, activity=run.node)
+            record_run_file(bundle, run.node, generation, target, generated=False)
         record_execution(bundle, run.node, source_dir, executable, platform)
-    publish_lifecycle(run_dir, run_id, *run.lifecycle())
+    publish_lifecycle(run_dir, run.id, *run.lifecycle())
     return run, bundle_id
 
 
@@ -430,7 +435,9 @@ def tee(stream, sink) -> None:
         return  # log closed after the join timed out
 
 
-def record_outputs(run_dir: Path, run, bundle_id: URIRef, *, recorded: bool = True) -> None:
+def record_outputs(
+    run_dir: Path, run, bundle_id: URIRef, generation: Path, *, recorded: bool = True
+) -> None:
     """Record in motion-spec's bundle of the run what it left in RUN_DIR once the program exited.
 
     The frame log of a RECORDED run is packed with zstd, as nothing appends to it any more and
@@ -441,8 +448,7 @@ def record_outputs(run_dir: Path, run, bundle_id: URIRef, *, recorded: bool = Tr
     import zstandard
 
     frame_log = run_dir / FRAME_LOG
-    generation = run_dir.parents[1]
-    with run_bundle(run_dir, run.id, bundle_id) as bundle:
+    with run_bundle(run_dir, bundle_id) as bundle:
         if recorded and frame_log.is_file():
             raw = record_run_file(bundle, run.node, generation, frame_log, generated=True)
             packed = frame_log.with_name(frame_log.name + LOG_SUFFIX)
@@ -462,7 +468,7 @@ def record_outputs(run_dir: Path, run, bundle_id: URIRef, *, recorded: bool = Tr
             )
             bundle.add((raw, PROV.wasInvalidatedBy, packing))
             bundle.add((raw, PROV.invalidatedAtTime, Literal(ended)))
-        record_files(bundle, run.node, run_dir)
+        record_files(bundle, run.node, run_dir, generation)
 
 
 def finish_rec_run(run_dir: Path, run, verdict: Verdict) -> None:

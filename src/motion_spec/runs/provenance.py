@@ -33,7 +33,7 @@ from rdf_utils.models.prov import (
 from rdf_utils.models.vocab import URI_AGN_TYPE_MOD_AGN, URI_PROV_EXT_TYPE_EXECUTION
 from rdf_utils.namespace import NS_MM_QUDT
 from rdflib import Dataset, Graph, Literal, URIRef
-from rdflib.namespace import PROV, RDF, SDO
+from rdflib.namespace import PROV, RDF, SDO, TIME
 from rdflib.term import Node
 
 PROVENANCE_DIR = "provenance"
@@ -42,22 +42,37 @@ DERIVED_DOCUMENT = f"{PROVENANCE_DIR}/derived.ld.json"
 FRAME_LOG_PACKED = "frame_log.pb.zst"
 
 
-def rec_run(run_dir: Path, run_id: str | None = None):
-    """rec's handle on the run in RUN_DIR, its record kept in the run's `provenance/`."""
+def rec_run(run_dir: Path):
+    """rec's handle on the run in RUN_DIR, its record kept in the run's `provenance/`: a run is
+    named by its directory, the one rule every reader of it follows."""
     from rec.run import Run
     from rec.stores.file_store import FileStore
 
-    return Run(FileStore(Path(run_dir) / PROVENANCE_DIR), run_id or Path(run_dir).name)
+    return Run(FileStore(Path(run_dir) / PROVENANCE_DIR), Path(run_dir).name)
+
+
+def generation_file(graph: Graph, node: Node, generation: Path) -> Path | None:
+    """The file NODE is at, found in GENERATION wherever it is now.
+
+    A record states where a generation was when it was written. A generation is named by its
+    directory, as a run is, so a recorded path through a directory of GENERATION's name is inside
+    it and is followed from GENERATION; any other path, a workspace source, is where it says.
+    """
+    path = get_file_path(graph, node)
+    generation = generation.resolve()
+    if path is None or generation.name not in path.parts:
+        return path
+    return generation.joinpath(*path.parts[path.parts.index(generation.name) + 1 :])
 
 
 @contextmanager
-def run_bundle(run_dir: Path, run_id: str, bundle_id: URIRef) -> Iterator[Graph]:
+def run_bundle(run_dir: Path, bundle_id: URIRef) -> Iterator[Graph]:
     """motion-spec's bundle in the run's document, beside rec's: what rec does not record of the
     run, edited under rec's store lock so neither tool overwrites the other.
 
     BUNDLE_ID is the bundle the run's start created (`runner.start_rec_run`).
     """
-    run = rec_run(run_dir, run_id)
+    run = rec_run(run_dir)
     with run.store.edit(run.id) as dataset:
         yield dataset.graph(bundle_id)
 
@@ -67,17 +82,30 @@ def kept_dsl_document(generated: Path) -> Path | None:
     graph = read_generation_dataset(generated / GENERATION_DOCUMENT)
     dsl = next(graph.subjects(SDO.name, Literal("motion_spec_dsl")), None)
     document = graph.value(predicate=PROV.wasAttributedTo, object=dsl) if dsl else None
-    return get_file_path(graph, document) if document is not None else None
+    return generation_file(graph, document, generated.parent) if document is not None else None
+
+
+def built_entity(graph: Graph) -> URIRef | None:
+    """The controller executable's entity in a generation's GRAPH: what the latest build, a
+    transformation cmake is associated with, generated. None when no build is recorded."""
+    cmake = next(graph.subjects(SDO.name, Literal("cmake")), None)
+    builds = list(graph.subjects(PROV.wasAssociatedWith, cmake)) if cmake else []
+    if not builds:
+        return None
+    build = max(
+        builds,
+        key=lambda activity: graph.value(
+            graph.value(activity, TIME.hasEnd), TIME.inXSDDateTimeStamp
+        ).toPython(),
+    )
+    return graph.value(predicate=PROV.wasGeneratedBy, object=build)
 
 
 def built_executable(generated: Path) -> Path | None:
-    """The controller executable of the generation: what the build, the transformation cmake
-    is associated with, generated. None when no build is recorded."""
+    """The controller executable of the generation, where `built_entity` locates it."""
     graph = read_generation_dataset(generated / GENERATION_DOCUMENT)
-    cmake = next(graph.subjects(SDO.name, Literal("cmake")), None)
-    build = graph.value(predicate=PROV.wasAssociatedWith, object=cmake) if cmake else None
-    executable = graph.value(predicate=PROV.wasGeneratedBy, object=build) if build else None
-    return get_file_path(graph, executable) if executable is not None else None
+    executable = built_entity(graph)
+    return generation_file(graph, executable, generated.parent) if executable is not None else None
 
 
 @lru_cache(maxsize=64)
@@ -93,7 +121,7 @@ def generation_model(generated: Path):
 
     graph = read_generation_dataset(generated / GENERATION_DOCUMENT)
     paths = (
-        get_file_path(graph, entity)
+        generation_file(graph, entity, generated.parent)
         for entity in set(graph.subjects(PROV.wasAttributedTo))
         if (entity, PROV.atLocation, None) in graph
     )
@@ -106,8 +134,8 @@ def generation_model(generated: Path):
     return Model(graph=dataset)
 
 
-def kept_sources(provenance: Graph) -> dict[Path, Node]:
-    """The sources a generation archived, each copy's file with the copy entity.
+def kept_sources(provenance: Graph, generation: Path) -> dict[Path, Node]:
+    """The sources GENERATION archived, each copy's file with the copy entity.
 
     Raises:
         ValueError: a kept copy has no location in PROVENANCE.
@@ -117,7 +145,7 @@ def kept_sources(provenance: Graph) -> dict[Path, Node]:
         # a cached download is an alternate too, but no step wrote it
         if (copy, PROV.wasGeneratedBy, None) not in provenance:
             continue
-        path = get_file_path(provenance, copy)
+        path = generation_file(provenance, copy, generation)
         if path is None:
             raise ValueError(f"kept source '{copy}' has no location -- provenance is incomplete")
         kept[path] = copy
@@ -167,12 +195,37 @@ def add_delegation(graph: Graph, delegate: URIRef, responsible: URIRef, activity
     graph.add((delegation, PROV.hadActivity, activity))
 
 
-def read_generation_dataset(document: Path) -> Dataset:
-    """The generation document as a dataset; empty when it has not been written yet."""
+def run_process(graph: Graph, run: URIRef) -> URIRef | None:
+    """The process RUN was delegated to: the delegate of a delegation in that very activity."""
+    return next(
+        (
+            delegate
+            for delegate, delegation in graph.subject_objects(PROV.qualifiedDelegation)
+            if (delegation, PROV.hadActivity, run) in graph
+        ),
+        None,
+    )
+
+
+def parse_generation_dataset(document: Path) -> Dataset:
+    """The generation document as a fresh dataset to edit; empty when it has not been written yet."""
     dataset = Dataset(default_union=True)
     if Path(document).is_file():
         dataset.parse(document, format="json-ld")
     return dataset
+
+
+@lru_cache(maxsize=64)
+def cached_generation_dataset(document: str, mtime_ns: int | None) -> Dataset:
+    """`parse_generation_dataset`, once per version of the file: MTIME_NS keys the version."""
+    return parse_generation_dataset(Path(document))
+
+
+def read_generation_dataset(document: Path) -> Dataset:
+    """The generation document as a dataset to read, never to edit: parsed once per version of
+    the file and shared by every reader; empty when it has not been written yet."""
+    path = Path(document).resolve()
+    return cached_generation_dataset(str(path), path.stat().st_mtime_ns if path.is_file() else None)
 
 
 def record_ir_generation(
@@ -237,12 +290,12 @@ def record_build(
     """The transformation that compiled the generated sources into the controller executable,
     in a bundle of its own in the generation's document."""
     document = generated / GENERATION_DOCUMENT
-    dataset = read_generation_dataset(document)
+    dataset = parse_generation_dataset(document)
     # sources from any tool, as long as they are in the controller tree
     sources = {
         entity
         for entity in dataset.subjects(PROV.wasGeneratedBy)
-        if (path := get_file_path(dataset, entity)) is not None
+        if (path := generation_file(dataset, entity, generated.parent)) is not None
         and path.is_relative_to(controller.resolve())
     }
     bundle = dataset.graph(create_bundle(dataset, get_py_pkg_info("motion_spec").purl))
@@ -328,8 +381,9 @@ def record_run_file(
     bundle: Graph, run: URIRef, generation: Path, path: Path, *, generated: bool
 ) -> URIRef:
     """Add to BUNDLE the file at PATH, with its hash, as an entity RUN used, or GENERATED, located
-    under the GENERATION directory when it is in it, with a qualified usage or generation at the
-    file's modification time, and return the entity."""
+    under the GENERATION directory when it is in it, and return the entity. A qualified usage is
+    at the time it is recorded, when the run uses the file; a qualified generation at the file's
+    modification time, when its writing completed."""
     roots = {generation.resolve(): add_directory_location(bundle, generation)}
     entity = capture_file_prov(bundle, path, roots=roots)
     # not blank, see add_delegation
@@ -339,14 +393,14 @@ def record_run_file(
         bundle.add((entity, PROV.qualifiedGeneration, qualified))
         bundle.add((qualified, RDF.type, PROV.Generation))
         bundle.add((qualified, PROV.activity, run))
+        at = datetime.fromtimestamp(Path(path).stat().st_mtime, UTC)
     else:
         bundle.add((run, PROV.used, entity))
         bundle.add((run, PROV.qualifiedUsage, qualified))
         bundle.add((qualified, RDF.type, PROV.Usage))
         bundle.add((qualified, PROV.entity, entity))
-    bundle.add(
-        (qualified, PROV.atTime, Literal(datetime.fromtimestamp(Path(path).stat().st_mtime, UTC)))
-    )
+        at = datetime.now(UTC)
+    bundle.add((qualified, PROV.atTime, Literal(at)))
     return entity
 
 
@@ -387,15 +441,12 @@ def record_execution(
         add_agent(bundle, agent, (URI_AGN_TYPE_MOD_AGN,), str(generation.value(agent, SDO.name)))
         bundle.add((run, PROV.wasAssociatedWith, agent))
     # rdf-utils names one file entity per location
-    executable_path = executable.resolve()
-    built = next(
-        (
-            entity
-            for entity in generation.subjects(PROV.wasGeneratedBy)
-            if get_file_path(generation, entity) == executable_path
-        ),
-        None,
-    )
+    built = built_entity(generation)
+    if (
+        built is not None
+        and generation_file(generation, built, generated.parent) != executable.resolve()
+    ):
+        built = None
     # located, not hashed: later generation steps add to the record
     generation_dir = generated.resolve().parent
     record = add_file_entity(
@@ -412,21 +463,33 @@ def record_execution(
         bundle.add((run, PROV.used, platform))
 
 
-def record_draw(bundle: Graph, agent: URIRef, quantity: str, values, drawn_at) -> None:
+def record_draw(
+    bundle: Graph, model: Graph, agent: URIRef, quantity: str, values, drawn_at
+) -> None:
     """One draw of the quantity the generation declared, recorded as rdf-utils records a sample:
     the drawn values on the quantity, in this run's bundle, and a sampling by AGENT that
     generated an entity specializing it.
 
     The run's bundle is its own sample graph, so every run of a generation keeps its own values.
-    The program drew them at run time, a position as a VectorXYZ and anything else as one number.
+    The program drew them at run time: a quantity the MODEL types a VectorXYZ as its three
+    components, any other as one number.
+
+    Raises:
+        ValueError: the draw holds a number of values its quantity's type does not take.
     """
     from motion_spec_dsl.vocab import QUDT_SCHEMA
-    from rdf_utils.models.common import ModelBase
+    from rdf_utils.models.common import ModelBase, get_node_types
     from rdf_utils.models.geom_coord import set_coord_vectorxyz
     from rdf_utils.models.vocab import URI_GEOM_TYPE_VECTOR_XYZ
 
     quantity_id = URIRef(quantity)
-    if len(values) == 3:
+    is_vector = URI_GEOM_TYPE_VECTOR_XYZ in get_node_types(model, quantity_id)
+    if len(values) != (3 if is_vector else 1):
+        raise ValueError(
+            f"'{quantity}' was drawn as {len(values)} values, but the model types it "
+            f"{'a VectorXYZ' if is_vector else 'a scalar'}"
+        )
+    if is_vector:
         coordinate = ModelBase(quantity_id, types={URI_GEOM_TYPE_VECTOR_XYZ})
         x, y, z = values
         set_coord_vectorxyz(coordinate, (float(x), float(y), float(z)), bundle)
@@ -437,7 +500,7 @@ def record_draw(bundle: Graph, agent: URIRef, quantity: str, values, drawn_at) -
     )
 
 
-def record_files(bundle: Graph, run: URIRef, run_dir: Path) -> None:
+def record_files(bundle: Graph, run: URIRef, run_dir: Path, generation: Path) -> None:
     """Add to BUNDLE, as entities RUN generated, each output found in RUN_DIR: the console log,
     camera videos, and every file of the ROS bag once rosbag2 closed it. The packed frame log is
     the runner's, recorded where it packs it.
@@ -449,7 +512,7 @@ def record_files(bundle: Graph, run: URIRef, run_dir: Path) -> None:
         generated.extend(path for path in (run_dir / "bag").rglob("*") if path.is_file())
     for path in generated:
         if path.exists():
-            record_run_file(bundle, run, run_dir.parents[1], path, generated=True)
+            record_run_file(bundle, run, generation, path, generated=True)
 
 
 def run_outputs(run_dir: Path) -> list[Path]:
@@ -465,14 +528,16 @@ def run_outputs(run_dir: Path) -> list[Path]:
     entities = generated | {
         entity for source in generated for entity in graph.subjects(PROV.wasDerivedFrom, source)
     }
-    paths = [get_file_path(graph, entity) for entity in entities]
+    paths = [
+        generation_file(graph, entity, Path(run_dir).resolve().parents[1]) for entity in entities
+    ]
     return [path for path in paths if path is not None]
 
 
 def run_generation(run_dir: Path) -> Path | None:
     """The generation directory of the run in RUN_DIR: the one whose provenance the run's
-    document names for the executable the run used, at the location it states; None before
-    motion-spec has recorded the run.
+    document names for the executable the run used, found as `generation_file` finds it from
+    the generation the run is in; None before motion-spec has recorded the run.
 
     Raises:
         ValueError: the run's document names the generation's record but not where it is.
@@ -487,7 +552,7 @@ def run_generation(run_dir: Path) -> Path | None:
             location = graph.value(record, PROV.atLocation)
             if location is None:
                 raise ValueError(f"{run_dir}: the generation record '{record}' has no location")
-            return get_file_path(graph, location)
+            return generation_file(graph, location, Path(run_dir).resolve().parents[1])
     return None
 
 

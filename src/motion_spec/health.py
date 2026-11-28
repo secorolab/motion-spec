@@ -75,7 +75,6 @@ APT_PACKAGES = {
     "urdfdom_headers": ("liburdfdom-headers-dev",),
     "tomlplusplus": ("libtomlplusplus-dev",),
     "Protobuf": ("libprotobuf-dev", "protobuf-compiler"),
-    "glfw3": ("libglfw3-dev",),
     "OpenGL": ("libgl-dev",),
     "EGL": ("libegl-dev",),
     "ffmpeg": ("ffmpeg",),
@@ -186,15 +185,13 @@ def cmake_build(package: str, *options: str) -> str:
 
 
 def installed_options(package: str) -> tuple[str, ...]:
-    """PACKAGE's cmake arguments from the workspace colcon.meta, else the shipped one."""
+    """PACKAGE's cmake arguments from the workspace colcon.meta; none outside a workspace."""
     from motion_spec.setup import COLCON_META, cmake_arguments, workspace
 
-    shipped = Path(__file__).parent / COLCON_META
     try:
-        meta = workspace() / COLCON_META
+        return cmake_arguments(workspace() / COLCON_META, package)
     except RuntimeError:
-        meta = shipped
-    return cmake_arguments(meta if meta.is_file() else shipped, package)
+        return ()
 
 
 @dataclass(frozen=True)
@@ -287,10 +284,6 @@ DETAILS: dict[str, dict[str, str]] = {
     },
     "orocos_kdl": {
         "why": "chains, solvers and frames: the kinematics the generated control math runs on"
-    },
-    "glfw3": {
-        "why": "the window and input layer of mj_kdl_wrapper's MuJoCo viewer",
-        "source": "https://www.glfw.org",
     },
     "OpenGL": {
         "why": "mj_kdl_wrapper renders the scene through it, on screen and off",
@@ -742,13 +735,6 @@ def mujoco_build_checks(checks: list[HealthCheck], env, on_progress) -> None:
     """What mj_kdl_wrapper's configure needs, and mj_kdl_wrapper at the pinned version."""
     from motion_spec.setup import shipped_pin
 
-    on_progress(len(checks), "glfw3")
-    path = cmake_package_path("glfw3", env=env)
-    checks.append(
-        HealthCheck(
-            "build[mujoco]", "glfw3", "CMake package", path, path is not None, remedy("glfw3")
-        )
-    )
     for name, library in (("OpenGL", "GL"), ("EGL", "EGL")):
         on_progress(len(checks), name)
         path = cmake_library_path(library, env=env)

@@ -66,7 +66,7 @@ from motion_spec.dashboard.queries import (
     save_queries,
     saved_queries,
 )
-from motion_spec.dashboard.replay import plot_series, replay_metadata, run_verdict
+from motion_spec.dashboard.replay import plot_series, replay_metadata
 from motion_spec.dashboard.roots import (
     FRONTEND,
     HEADER_REL,
@@ -90,6 +90,7 @@ from motion_spec.dashboard.sources import (
     save_source,
     source_path,
 )
+from motion_spec.dashboard.traceback import run_traceback
 from motion_spec.devices import probe_devices
 from motion_spec.runs.lifecycle_events import socket_path
 from motion_spec.utils import trash
@@ -168,7 +169,9 @@ GET_JSON = {
     "/api/generated": lambda value, query: read_generated(relative_path(roots.GENERATIONS, value)),
     "/api/model/lint": lambda value, query: model_lint(relative_path(roots.GENERATIONS, value)),
     "/api/run/files": lambda value, query: run_files(relative_path(roots.GENERATIONS, value)),
-    "/api/run/verdict": lambda value, query: run_verdict(relative_path(roots.GENERATIONS, value)),
+    "/api/run/traceback": lambda value, query: run_traceback(
+        relative_path(roots.GENERATIONS, value)
+    ),
     "/api/devices": lambda value, query: probe_devices(relative_path(roots.GENERATIONS, value)),
     "/api/queries": lambda value, query: saved_queries(expected_path(roots.GENERATIONS, value)),
     "/api/notes": lambda value, query: run_notes(expected_path(roots.GENERATIONS, value)),

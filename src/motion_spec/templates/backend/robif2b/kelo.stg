@@ -44,32 +44,23 @@ app-main-base-setup() ::= <<
     int num_drives = NUM_DRIVES;
     ecat_comm ecat_comm{};
     ecat_state ethercat_state{};
-    ethercat_state.ethernet_if = "net0";
+    // the fieldbus keeps a pointer into the interface name for the whole run
+    static const motion_spec::config::Ethercat ethercat_config = motion_spec::config::ethercat(
+        motion_spec::config::load("<configuration.platform.config>"), "ethercat", NUM_SLAVES);
+    ethercat_state.ethernet_if = ethercat_config.interface.c_str();
     ethercat_state.num_exposed_slaves = NUM_SLAVES;
-    ethercat_state.slave_idx[0] = 3;
-    ethercat_state.slave_idx[1] = 4;
-    ethercat_state.slave_idx[2] = 6;
-    ethercat_state.slave_idx[3] = 7;
 
+    void *input_array[NUM_SLAVES];
+    const void *output_array[NUM_SLAVES];
     for (int i = 0; i \< NUM_DRIVES; ++i) {
+        ethercat_state.slave_idx[i] = ethercat_config.slave_index[i];
         ethercat_state.name[i] = "KELOD105";
         ethercat_state.prod_code[i] = 0x02001001;
         ethercat_state.input_size[i] = sizeof(ecat_comm.drv_msr_pdo[i]);
         ethercat_state.output_size[i] = sizeof(ecat_comm.drv_cmd_pdo[i]);
+        input_array[i] = &ecat_comm.drv_msr_pdo[i];
+        output_array[i] = &ecat_comm.drv_cmd_pdo[i];
     }
-
-    void *input_array[NUM_SLAVES] = {
-        &ecat_comm.drv_msr_pdo[0],
-        &ecat_comm.drv_msr_pdo[1],
-        &ecat_comm.drv_msr_pdo[2],
-        &ecat_comm.drv_msr_pdo[3],
-    };
-    const void *output_array[NUM_SLAVES] = {
-        &ecat_comm.drv_cmd_pdo[0],
-        &ecat_comm.drv_cmd_pdo[1],
-        &ecat_comm.drv_cmd_pdo[2],
-        &ecat_comm.drv_cmd_pdo[3],
-    };
 
     robif2b_ethercat ecat{};
     ecat.ethernet_if = &ethercat_state.ethernet_if[0];

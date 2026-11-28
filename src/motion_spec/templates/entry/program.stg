@@ -39,7 +39,7 @@ main_source(configuration, resources, composition, computation, coordination, co
 
 <ros-setup(communication.ros)>
 <endif>
-<if(resources.by_kind.serial_chain)>
+<if(resources.world_model)>
 
 <world-model-trees(resources)>
 <endif>
@@ -47,9 +47,9 @@ main_source(configuration, resources, composition, computation, coordination, co
 
 <app-chain-setup(resources.by_kind.serial_chain, composition.scene, configuration.platform.config, communication.ros, resources.world_ports)>
 <endif>
-<if(resources.by_kind.serial_chain)>
+<if(resources.world_model)>
 
-<world-model-wiring(resources, communication)>
+<world-model-wiring(resources)>
 <configuration.config_poses:{pose |     data.<pose.id> = motion_spec::config::pose(robot_config, "<pose.config_key>");
 }><endif>
 <if(resources.by_kind.mobile_base)>
@@ -92,7 +92,7 @@ main_source(configuration, resources, composition, computation, coordination, co
     robot.fsm_events = fsm->eventData;
 
 <fsm-active-motion(coordination.motions, coordination.fsm)>
-<fsm-dispatch(coordination.motions, coordination.fsm)>
+<fsm-dispatch(coordination.motions, coordination.fsm, resources.by_id)>
 
     int _step = 0;
     int _fsm_prev_state = -1;
@@ -186,8 +186,8 @@ main_source(configuration, resources, composition, computation, coordination, co
         // on the base's motion is evaluated on this tick's measurement, not the last.
         update_mobile_base(mobile_base_state_instance, data, robot);
 <endif>
-<if(resources.by_kind.serial_chain)>
-<world-state-block(resources.world_observations, resources.by_kind.serial_chain, resources.by_id)>
+<if(resources.world_model)>
+<world-state-block(resources.world_observations, resources.by_kind.serial_chain, resources.by_id, resources.world_poses)>
 <endif>
 <if(coordination.perturbations)>
 <perturbation-clear-block(coordination.perturbations)>
@@ -359,7 +359,7 @@ sampling-record-draw(s) ::= <<
 // Wired after the backends have assigned their driver pointers, because binding takes the
 // address the driver already writes its measurement to. Every name is resolved here, so the
 // control loop only ever indexes.
-world-model-wiring(resources, communication) ::= <<
+world-model-wiring(resources) ::= <<
     robot.world = &world;
 <resources.by_kind.serial_chain:{solver | <chain-port-wiring(solver)>}; separator="">
 <resources.world_ports.free_roots:{port | <free-root-port-wiring(port)>}; separator="\n">
@@ -369,7 +369,6 @@ world-model-wiring(resources, communication) ::= <<
 <resources.by_kind.serial_chain:{solver | <world-solver-wiring(solver)>}; separator="\n">
 <resources.world_frames:{frame | <world-frame-wiring(frame)>}; separator="\n">
 <resources.world_observations:{obs | <ft-load-wiring(obs)>}; separator="\n">
-<communication.ros.subscriptions:{s | <ros-subscription-wiring(s)>}; separator="\n">
     if (!world.seal(world_error)) {
         std::cerr \<\< "[world] " \<\< world_error \<\< std::endl;
         return 1;
@@ -454,7 +453,7 @@ world-solver-wiring(solver) ::= <<
 // estimated wrench included -- renders nothing here. Keyed on the frame, since an absent name
 // is an empty string, which the template engine reads as present.
 ft-load-wiring(obs) ::= <<
-<if(obs.out.sensor_frame)>    if (!world.load_on(robot.world_<obs.owner_id>_<obs.out.sensor_frame.id>, robot.ft_<obs.out.sensor_name>_load, world_error)) {
+<if(obs.out.sensor_frame)>    if (!world.load_on(robot.world_<obs.owner_id>_<obs.world_index_names.(obs.out.sensor_frame.uri)>, robot.ft_<obs.out.sensor_name>_load, world_error)) {
         std::cerr \<\< "[world] " \<\< world_error \<\< std::endl;
         return 1;
     \}
@@ -506,9 +505,16 @@ algorithm_data_header(configuration, resources, computation, coordination, commu
 #include \<kdl/chainiksolverpos_lma.hpp\>
 #include \<kdl/chaindynparam.hpp\>
 <endif>
+<if(computation.uses.("SolverIVK"))>
+#include \<kdl/chainiksolvervel_pinv.hpp\>
+#include \<kdl/chainiksolvervel_pinv_givens.hpp\>
+#include \<kdl/chainiksolvervel_pinv_nso.hpp\>
+#include \<kdl/chainiksolvervel_wdls.hpp\>
+<endif>
 #include \<kdl/chainjnttojacsolver.hpp\>
 <endif>
 <if(resources.by_kind.serial_chain)><solver-rnea-include()><endif>
+<if(resources.world_model)><resources.world_trees:{tree |#include "headers/<tree.header>"}; separator="\n"><endif>
 <if(resources.by_kind.serial_chain)><robot-driver-include(first(resources.by_kind.serial_chain), resources)><endif>
 <if(resources.by_kind.mobile_base)>
 <mobile-base-driver-include()>

@@ -10,9 +10,11 @@
   grid-template-rows: auto minmax(0, 1fr);
   height: calc(100dvh - 139px);
 }
+/* every panel keeps clear of the open video, which reserveVideoSpace() measures */
 .replay > section {
   min-height: 0;
   overflow-y: auto;
+  padding-right: var(--video-w, 0px);
 }
 .replay:has(> .annotation-editor) {
   grid-template-rows: auto auto minmax(0, 1fr);
@@ -197,7 +199,6 @@
 }
 
 .plots {
-  padding-right: var(--video-w, 0px);
   padding-bottom: var(--video-h, 0px);
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
@@ -602,8 +603,9 @@
   overflow-wrap: anywhere;
 }
 .notes-empty {
-  margin: 0;
+  margin: 10px 0 0;
   color: var(--dim);
+  font: 11px var(--mono);
 }
 .note-position input {
   width: 140px;
@@ -721,12 +723,16 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px 0;
+  padding-top: 12px;
+  padding-bottom: 12px;
 }
 #panel-reports > .path {
   margin: 0;
 }
+/* a wide table scrolls inside its box rather than running under the video */
 .report {
+  min-width: 0;
+  overflow-x: auto;
   border: 1px solid var(--line);
   background: var(--surface);
 }
@@ -777,7 +783,7 @@
   text-underline-offset: 3px;
 }
 .videos {
-  --video-h: 45vh;
+  --video-h: 30vh;
   position: fixed;
   right: 24px;
   bottom: calc(var(--transport-h, 108px) + 10px);

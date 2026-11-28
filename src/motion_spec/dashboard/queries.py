@@ -258,7 +258,7 @@ def model_lint(generation_dir: Path) -> dict:
     dataset = rdflib.Dataset(default_union=True)
     load_document(document, dataset)
     provenance = read_generation_dataset(generated / GENERATION_DOCUMENT)
-    authored = next((path for path in kept_sources(provenance) if path.suffix == ".robmot"), None)
+    authored = next((path for path in kept_sources(provenance, generation_dir) if path.suffix == ".robmot"), None)
     lines = declaration_lines(authored) if authored else {}
     term, value = rdflib.Variable("term"), rdflib.Variable("value")
     items = [

@@ -201,9 +201,12 @@ def discover_packages(checkout: Path) -> list[Package]:
 
 
 def cmake_arguments(meta: Path, package: str) -> tuple[str, ...]:
-    """The cmake-args META holds for PACKAGE: what colcon would pass it, for a plain build too."""
+    """The cmake-args META holds for PACKAGE: what colcon would pass it, for a plain build too.
+    Empty without a META."""
     import json
 
+    if not meta.is_file():
+        return ()
     names = json.loads(meta.read_text()).get("names", {})
     return tuple(names.get(package, {}).get("cmake-args", []))
 
@@ -509,15 +512,13 @@ def install_package(
     """Build PACKAGE from its prepared checkout and install it into ROOT/install and PYTHON's env.
 
     CMake first when it has a CMakeLists, with the workspace colcon.meta's arguments either
-    way; then pip when it is a Python package too, editable under --dev. FRESH clears the CMake
-    cache first.
+    way when it has one; then pip when it is a Python package too, editable under --dev. FRESH
+    clears the CMake cache first.
     """
     prefix = root / INSTALL_DIRECTORY
     marker = prefix / MANAGED / f".{package.name}-managed"
     marker.unlink(missing_ok=True)
     meta = root / COLCON_META
-    if not meta.exists():
-        shutil.copyfile(Path(__file__).parent / COLCON_META, meta)
     configured = cmake_arguments(meta, package.name)
     interpreter = extension_options(python, log) if package.cmake else ()
 
@@ -540,8 +541,7 @@ def install_package(
                 str(root / BUILD_DIRECTORY),
                 "--install-base",
                 str(prefix),
-                "--metas",
-                str(meta),
+                *(["--metas", str(meta)] if meta.is_file() else []),
                 *(["--cmake-clean-cache"] if fresh else []),
                 "--cmake-args",
                 f"-DCMAKE_BUILD_TYPE={build_type}",

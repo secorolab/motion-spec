@@ -42,16 +42,16 @@ def geometric_operators_ir(tmp_path: Path) -> dict:
 
 @REQUIRES_ROS
 @pytest.mark.parametrize(
-    ("motion_id", "rows"),
+    ("motion_name", "rows"),
     [
-        ("motion_touchdown", {("Linear", "Z")}),
-        ("motion_compliance", {("Linear", "X"), ("Linear", "Y"), ("Linear", "Z")}),
+        ("touchdown", {("Linear", "Z")}),
+        ("compliance", {("Linear", "X"), ("Linear", "Y"), ("Linear", "Z")}),
     ],
 )
-def test_velocity_constraints_get_a_solver_row(interaction_ir: dict, motion_id, rows) -> None:
+def test_velocity_constraints_get_a_solver_row(interaction_ir: dict, motion_name, rows) -> None:
     """Axis derivation matched stale subspace tokens, so a velocity constraint produced no solver
     row: the controller computed a signal codegen dropped, leaving the axis uncommanded."""
-    motion = next(m for m in interaction_ir["coordination"]["motions"] if m.motion_id == motion_id)
+    motion = next(m for m in interaction_ir["coordination"]["motions"] if m.name == motion_name)
     commanded = {
         (row.subspace, row.axis)
         for solver in motion.serial_chain_solvers
@@ -64,7 +64,8 @@ def test_velocity_constraints_get_a_solver_row(interaction_ir: dict, motion_id, 
 
 
 ESTIMATED_WRENCH = """        wrench ext-force-est {
-            ref-point:      <ft_tree.wrist_ft_body.wrist_ft_site>,
+            measured,
+            ref-point:     <ft_tree.wrist_ft_body.wrist_ft_site>,
             as-seen-by:     <kinova.base_link.base_link_origin>,
             estimated-from: <agents.arm1> { gain: 30.0 Hz, filter: 0.5 },
             re-tare-on:     { <fsm.E_RUN_STARTED> }
@@ -129,7 +130,7 @@ def test_admittance_reference_is_produced_before_it_is_consumed(interaction_ir: 
     """Grouped evaluators were excluded from the schedule walk, so the admittance filter was
     generated but never called and the compliant axes were a stiff zero-velocity regulator."""
     compliance = next(
-        m for m in interaction_ir["coordination"]["motions"] if m.motion_id == "motion_compliance"
+        m for m in interaction_ir["coordination"]["motions"] if m.name == "compliance"
     )
     functions = interaction_ir["computation"]["functions"]
     admit = {name for name, function in functions.items() if function["type"] == "Admittance"}
@@ -149,7 +150,7 @@ def test_no_motion_captures_or_schedules_another_motions_state(interaction_ir: d
             owners.setdefault(snapshot.target_id, set()).add(motion.id)
     assert not {t: m for t, m in owners.items() if len(m) > 1}
     for motion in interaction_ir["coordination"]["motions"]:
-        if motion.motion_id == "motion_arc_motion":
+        if motion.name == "arc-motion":
             continue
         scheduled = set(motion.while_schedule) | set(motion.while_pre_schedule)
         assert "arc_eval_arc_path" not in scheduled, f"{motion.id} schedules the arc path"
@@ -243,7 +244,7 @@ def test_a_row_reads_only_a_gradient_its_own_motion_computes(geometric_operators
             for row in solver.motion_driver.acceleration_constraint:
                 if row.direction is not None:
                     assert writers.get(row.direction.id, set()) & scheduled, (
-                        f"{motion.motion_id} commands along {row.direction.id}, "
+                        f"{motion.name} commands along {row.direction.id}, "
                         "which no function it schedules writes"
                     )
 

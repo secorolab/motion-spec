@@ -33,17 +33,6 @@ from motion_spec.rdf_parser.model import seconds, si
 from motion_spec.rdf_parser.quantities import is_duration
 
 
-def unplaced_frames(tree: dict) -> list[dict]:
-    """The frames scene-dsl could not place. Absent from the tree of a scene-dsl too old to say."""
-    if "unplaced_frames" not in tree:
-        raise ConstraintViolation(
-            "kinematics",
-            f"tree '{tree['name']}' does not report unplaced frames: this scene-dsl is older "
-            f"than the one motion-spec needs to draw a frame's position",
-        )
-    return tree["unplaced_frames"]
-
-
 def uniform_components(distribution) -> list[dict]:
     """The lower and upper bound of each component a uniform distribution draws."""
     lower = distribution.get_attr(URI_DISTRIB_PRED_LOWER)
@@ -85,7 +74,7 @@ def sampled_quantities(
     frames = {
         frame["position_coord_iri"]: (tree, frame)
         for tree in trees
-        for frame in unplaced_frames(tree)
+        for frame in tree["unplaced_frames"]
     }
     nodes = list(model.graph.subjects(RDF.type, URI_DISTRIB_TYPE_SAMPLED_QUANTITY))
     sampled = {str(node) for node in nodes}

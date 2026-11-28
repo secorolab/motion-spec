@@ -90,7 +90,7 @@ int main() {
     qdd(1) = 0.15;
     qdd(2) = -0.25;
 
-    // The gravity an RNE solver is built with is the negated root acceleration the model states.
+    // The gravity an RNE solver is built with is the world's field in the chain root's axes.
     KDL::ChainIdSolver_RNE rnea(chain, KDL::Vector(0.0, 0.0, -9.81));
     KDL::ChainFkSolverPos_recursive fk_pos(chain);
 

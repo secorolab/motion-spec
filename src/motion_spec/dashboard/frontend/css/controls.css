@@ -336,6 +336,11 @@
   border-radius: 0;
 }
 .annotation-editor input:focus,
+/* the name field gives way first, so the preset row stays one row beside an open video */
+.inspection-controls .preset-name {
+  flex: 1 1 80px;
+  min-width: 80px;
+}
 .inspection-controls input:focus,
 .note-position input:focus,
 .browser-tools input:focus {

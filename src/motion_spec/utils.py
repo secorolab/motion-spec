@@ -172,9 +172,6 @@ def mirrored_stderr(log: Path | None):
     The warnings a model raises and the lines the CLI prints are this process's, so `tee` never
     sees them; without this the log holds the tools' half of a session the operator watched whole.
     """
-    if log is None:
-        yield
-        return
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("ab") as sink:
         previous = sys.stderr

@@ -61,7 +61,7 @@ data-member-Orientation(var) ::= <<
 KDL::Rotation <var.id>;
 >>
 
-data-member-FreeVector(var) ::= <<
+data-member-Vector(var) ::= <<
 KDL::Vector <var.id><if(var.vector)> = KDL::Vector(<var.vector; separator=", ">)<endif>;
 >>
 
@@ -169,7 +169,7 @@ view-access-expr-PoseDifference-Linear(view) ::= <<
 <if(view.direction)>KDL::dot(data.<view.superobject.id>.vel, data.<view.direction.id>)<elseif(view.axis)>data.<view.superobject.id>.vel[<axis-to-index.(view.axis)>]<else>data.<view.superobject.id>.vel<endif>
 >>
 
-view-access-expr-FreeVector-Angular(view) ::= <<
+view-access-expr-Vector-Angular(view) ::= <<
 data.<view.superobject.id>[<axis-to-index.(view.axis)>]
 >>
 

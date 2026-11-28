@@ -37,7 +37,7 @@ def test_a_monitor_watching_nothing_evaluable_is_rejected() -> None:
         until_evaluators=[
             ConstraintEvaluator(
                 id="eval_c_held",
-                type_=EvaluatorType.AssignmentEvaluator,
+                type_=EvaluatorType.ErrorEvaluator,
                 constraint=Constraint(id="c_held", quantity=None, parameter=None),
                 error=None,
             )

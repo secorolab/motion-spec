@@ -32,7 +32,9 @@ if TYPE_CHECKING:
     from motion_spec.rdf_parser.model import Model
 
 
-IMPORT_PACKAGES = {".scenex": "scene_dsl", ".fsm": "coord_dsl"}
+# by the textX language a document is: recorded as its own graph, or covered by another's
+IMPORT_PACKAGES = {"scenex": "scene_dsl", "coord_dsl_fsm": "coord_dsl"}
+COVERED_LANGUAGES = {"scene", "motion_spec_dsl"}
 log = logging.getLogger(__name__)
 # the CLI prints a record with this extra as a step; details are DEBUG, shown with --verbose
 STEP = {"level": "step"}
@@ -85,13 +87,13 @@ def load_model(model: Path, model_dir: Path) -> LoadedModel:
     each a named graph that scene-dsl or coord-dsl built and recorded in its own bundle."""
     from coord_dsl.generators.fsm import gen_json
     from coord_dsl.rdf.fsm import get_fsm_graph
-    from motion_spec_dsl.gens import generate
+    from motion_spec_dsl.gens import generate, model_root
     from rdf_utils import DatasetFormat
-    from rdf_utils.models.prov import create_pkg_bundle
+    from rdf_utils.models.prov import add_directory_location, create_pkg_bundle
     from rdf_utils.models.textx import record_model_to_graph
     from rdf_utils.naming import get_valid_var_name
     from scene_dsl.rdf.scenex import create_scenex_model_graph
-    from textx import metamodel_for_file
+    from textx import metamodel_for_file, metamodel_for_language
     from textx.exceptions import TextXError
 
     from motion_spec.rdf_parser.model import Model
@@ -102,20 +104,40 @@ def load_model(model: Path, model_dir: Path) -> LoadedModel:
         dataset = generate(authored, document)
     except TextXError as problem:
         raise RuntimeError(f"the DSL rejected {model.name}: {problem}") from problem
+    language_of = {
+        id(metamodel_for_language(name)): name
+        for name in (*IMPORT_PACKAGES, *COVERED_LANGUAGES)
+    }
     imports, fsms, scene_headers, bundles = [], [], {}, {}
+    # the DSL's root for the sources, stated again in each package's own bundle
+    shared = model_root(authored)
+    roots = {}
     for loaded_document in chain.from_iterable(
         imported._tx_loaded_models for imported in authored.imports
     ):
         source = Path(loaded_document._tx_filename).resolve()
-        package = IMPORT_PACKAGES.get(source.suffix)
-        if package is None:
+        language = language_of.get(id(loaded_document._tx_metamodel))
+        if language is None:
+            raise RuntimeError(
+                f"{model.name} imports {source.name}, a document of no language motion-spec "
+                f"reads ({', '.join(language_of.values())})"
+            )
+        if language in COVERED_LANGUAGES:
             continue
+        package = IMPORT_PACKAGES[language]
         if package not in bundles:
             bundles[package] = create_pkg_bundle(dataset, package)
+            bundle_id = bundles[package][0]
+            roots[package] = {shared: add_directory_location(dataset.graph(bundle_id), shared)}
         bundle_id, info = bundles[package]
         if package == "scene_dsl":
             graph_id = record_model_to_graph(
-                loaded_document, dataset, bundle_id, info.purl, create_scenex_model_graph
+                loaded_document,
+                dataset,
+                bundle_id,
+                info.purl,
+                create_scenex_model_graph,
+                roots=roots[package],
             )
             # named as scene-dsl's generator names them
             namespace = get_valid_var_name(source.stem or "scene")
@@ -123,7 +145,7 @@ def load_model(model: Path, model_dir: Path) -> LoadedModel:
             scene_headers[graph_id] = (f"{source.stem}.kdl.hpp", namespace)
         else:
             graph_id = record_model_to_graph(
-                loaded_document, dataset, bundle_id, info.purl, get_fsm_graph
+                loaded_document, dataset, bundle_id, info.purl, get_fsm_graph, roots=roots[package]
             )
             fsms.append((loaded_document, graph_id))
         imports.append((source, loaded_document, graph_id))
@@ -169,12 +191,19 @@ def generate_model(
         add_directory_location,
         add_resolver_prov,
         capture_file_prov,
+        copy_file_prov,
         create_bundle,
+        get_file_path,
         get_py_pkg_info,
         load_transformation_prov,
         record_graph_to_text,
     )
     from rdf_utils.models.time import add_wall_instant
+    from rdf_utils.models.vocab import (
+        URI_PROV_EXT_PRED_REL_PATH,
+        URI_ROS_TYPE_PACKAGE,
+        URI_SPDX_SW_TYPE_PACKAGE,
+    )
     from scene_dsl import gens as scene_gens
 
     from motion_spec.classes.base import DataclassJSONEncoder
@@ -205,7 +234,34 @@ def generate_model(
     source_dir = generated / "source"
     source_dir.mkdir(parents=True)
     log.info("keeping sources in %s", source_dir, extra=STEP)
-    originals = keep_sources(dataset, record, source_dir, roots, generation_activity)
+    # the files each joined graph -- the DSL's and each import's -- was derived from, as the
+    # bundle that generated it states; a package file is kept under `<package>/<path in it>`,
+    # every other file at its path from the directory all of them share
+    _, _, _, dsl_bundle = next(dataset.quads((None, PROV.wasAttributedTo, dsl, None)))
+    dsl_graph = next(dataset.graph(dsl_bundle).subjects(PROV.wasDerivedFrom))
+    sources = {}
+    for graph_id in {dsl_graph, *(graph_id for _, _, graph_id in loaded.imports)}:
+        for _, _, original, bundle_id in dataset.quads((graph_id, PROV.wasDerivedFrom, None, None)):
+            bundle = dataset.graph(bundle_id)
+            location = bundle.value(original, PROV.atLocation)
+            root = bundle.value(location, PROV.atLocation)
+            package = None
+            if {URI_SPDX_SW_TYPE_PACKAGE, URI_ROS_TYPE_PACKAGE} & set(
+                bundle.objects(root, RDF.type)
+            ):
+                rel_path = bundle.value(location, URI_PROV_EXT_PRED_REL_PATH)
+                package = Path(str(bundle.value(root, SDO.name)), str(rel_path))
+            sources[original] = (get_file_path(bundle, original), package)
+    shared = Path(
+        os.path.commonpath([path.parent for path, package in sources.values() if not package])
+    )
+    for original, (path, package) in sources.items():
+        kept = source_dir / (package or path.relative_to(shared))
+        copy_file_prov(
+            dataset, record.identifier, original, kept, roots=roots, activity=generation_activity
+        )
+        log.debug("kept %s as %s", path, kept.relative_to(source_dir))
+    originals = set(sources)
     started = datetime.now(UTC)
     # the DSL's document joined with the scene and FSM graphs; the other bundles are provenance
     model_graphs = rdflib.Dataset()
@@ -292,9 +348,14 @@ def generate_model(
             ended=datetime.now(UTC),
         )
         for source, loaded_document, graph_id in loaded.imports:
-            if source.suffix == ".scenex":
+            if graph_id in loaded.model.scene_headers:
                 bundle_id, info = loaded.bundles["scene_dsl"]
                 header, namespace = loaded.model.scene_headers[graph_id]
+                in_generation = {
+                    generation.resolve(): add_directory_location(
+                        dataset.graph(bundle_id), generation
+                    )
+                }
                 record_graph_to_text(
                     dataset,
                     graph_id,
@@ -305,10 +366,16 @@ def generate_model(
                     ),
                     code_dir / "headers" / header,
                     source_files=[Path(scene_gens.__file__).parent / scene_gens.KDL_TEMPLATE],
+                    roots=in_generation,
                 )
             else:
                 bundle_id, info = loaded.bundles["coord_dsl"]
                 renderer, template = RENDERERS["cpp"]
+                in_generation = {
+                    generation.resolve(): add_directory_location(
+                        dataset.graph(bundle_id), generation
+                    )
+                }
                 record_graph_to_text(
                     dataset,
                     graph_id,
@@ -319,6 +386,7 @@ def generate_model(
                     ),
                     code_dir / f"{loaded_document.fsm.name}.hpp",
                     source_files=[Path(coord_dsl.__file__).parent / template],
+                    roots=in_generation,
                 )
     log.info("recording provenance", extra=STEP)
     add_activity(
@@ -341,55 +409,6 @@ def generate_model(
         )
     )
     return generated
-
-
-def keep_sources(
-    dataset: rdflib.Dataset, record, source_dir: Path, roots: dict, activity: URIRef
-) -> set[URIRef]:
-    """Copy into SOURCE_DIR every file a bundle of DATASET used, recording in RECORD each copy
-    as generated by ACTIVITY and an alternate of its original; the originals.
-
-    The copies keep the layout their imports reach them by, so the kept model parses on its own:
-    a file in a package under `<package>/<path in it>`, every other file at its path from the
-    directory all of them share.
-    """
-    from rdf_utils.models.prov import add_entity, capture_file_prov, get_file_path
-    from rdf_utils.models.vocab import (
-        URI_PROV_EXT_PRED_REL_PATH,
-        URI_ROS_TYPE_PACKAGE,
-        URI_SPDX_SW_TYPE_PACKAGE,
-    )
-
-    used = {}
-    for bundle in dataset.graphs():
-        if (bundle.identifier, RDF.type, PROV.Bundle) not in bundle:
-            continue
-        for original in set(bundle.objects(None, PROV.used)):
-            path = get_file_path(bundle, original)
-            if path is None or not path.is_file():
-                continue
-            location = bundle.value(original, PROV.atLocation)
-            root = bundle.value(location, PROV.atLocation)
-            package = None
-            if {URI_SPDX_SW_TYPE_PACKAGE, URI_ROS_TYPE_PACKAGE} & set(
-                bundle.objects(root, RDF.type)
-            ):
-                rel_path = bundle.value(location, URI_PROV_EXT_PRED_REL_PATH)
-                package = Path(str(bundle.value(root, SDO.name)), str(rel_path))
-            used[original] = (path, package)
-    shared = Path(
-        os.path.commonpath([path.parent for path, package in used.values() if not package])
-    )
-    for original, (path, package) in used.items():
-        kept = source_dir / (package or path.relative_to(shared))
-        kept.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, kept)
-        log.debug("kept %s as %s", path, kept.relative_to(source_dir))
-        add_entity(record, original)
-        copy = capture_file_prov(record, kept, roots=roots)
-        record.add((copy, PROV.wasGeneratedBy, activity))
-        record.add((copy, PROV.alternateOf, original))
-    return set(used)
 
 
 def generation_document(dataset: rdflib.Dataset, dsl: URIRef) -> rdflib.Dataset:

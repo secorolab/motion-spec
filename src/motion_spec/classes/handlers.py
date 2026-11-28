@@ -14,16 +14,14 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
-from motion_spec.classes.base import INTERNAL
 from motion_spec.classes.constraints import Constraint, GuardedMotion
 from motion_spec.classes.dynamics import Saturation
 from motion_spec.classes.qudt import Quantity
 
 
 class EvaluatorType(str, Enum):
-    """Assignment vs error kind of a constraint evaluator."""
+    """The kind of a constraint evaluator: every evaluator computes its constraint's error."""
 
-    AssignmentEvaluator = "AssignmentEvaluator"
     ErrorEvaluator = "ErrorEvaluator"
 
 
@@ -105,17 +103,18 @@ class Monitor:
     monitor_type: str
     error: Quantity | None
     tolerance: Quantity | None = None
-    group_constraint_ids: list[str] = field(default_factory=list, metadata=INTERNAL)
-    group_constraint_uris: list[str] = field(default_factory=list, metadata=INTERNAL)
-    group_constraint_tolerances: list[str] = field(default_factory=list, metadata=INTERNAL)
-    constraint_ids: list[str] = field(default_factory=list, metadata=INTERNAL)
-    constraint_uris: list[str] = field(default_factory=list, metadata=INTERNAL)
-    group_any: bool = field(default=False, metadata=INTERNAL)
+    group_constraint_ids: list[str] = field(default_factory=list)
+    group_constraint_uris: list[str] = field(default_factory=list)
+    group_constraint_tolerances: list[str] = field(default_factory=list)
+    constraint_ids: list[str] = field(default_factory=list)
+    constraint_uris: list[str] = field(default_factory=list)
+    group_any: bool = field(default=False)
     has_active: bool = False
     active_terms: list = field(default_factory=list)
     active_any: bool = False
     ros: RosPublication | None = None
     answer: RosGoalAnswer | None = None
+    message: MessageCondition | None = None
 
 
 @dataclass(kw_only=True)
@@ -136,8 +135,8 @@ class EdgeMonitor(Monitor):
     event: str | None
     event_idx: int | None
     is_edge_triggered: bool = True
-    is_until_aggregate: bool = field(default=False, metadata=INTERNAL)
-    is_when_aggregate: bool = field(default=False, metadata=INTERNAL)
+    is_until_aggregate: bool = field(default=False)
+    is_when_aggregate: bool = field(default=False)
     event_uri: str | None = None
     event_name: str | None = None
     fallback_motion: str | None = None
@@ -158,20 +157,34 @@ class RosPublication:
     """
 
     channel: str | None = None
-    type: str | None = field(default=None, metadata=INTERNAL)
-    pkg: str | None = field(default=None, metadata=INTERNAL)
-    include: str | None = field(default=None, metadata=INTERNAL)
+    type: str | None = field(default=None)
+    pkg: str | None = field(default=None)
+    include: str | None = field(default=None)
     cpp_type: str | None = None
     pub_id: str | None = None
     on_satisfied: list[dict] = field(default_factory=list)
     on_violated: list[dict] = field(default_factory=list)
     auto_time: list[str] = field(default_factory=list)
     auto_context_id: list[str] = field(default_factory=list)
-    rate_hz: float | None = field(default=None, metadata=INTERNAL)
+    rate_hz: float | None = field(default=None)
     divider: int | None = None
     occurrence_path: str | None = None
     occurrence_events: list = field(default_factory=list)
     occurrence_namespace: str | None = None
+
+
+@dataclass
+class MessageCondition:
+    """What a message monitor watches: a field of a topic's message, and the value it must equal.
+
+    `slot_id` is the flag the subscription sets when a message matches. The flag stays set, and
+    the monitor reads it every cycle.
+    """
+
+    slot_id: str
+    topic_id: str
+    path: str
+    value: str
 
 
 @dataclass
@@ -200,10 +213,10 @@ class ConstraintHandler:
 
     id: str
     motion: GuardedMotion
-    evaluators: list[ConstraintEvaluator] = field(metadata=INTERNAL)
+    evaluators: list[ConstraintEvaluator]
     controllers: list[Controller]
     monitors: list[Monitor]
-    order: int = field(default=0, metadata=INTERNAL)
+    order: int = field(default=0)
     type: str = field(default="ConstraintHandler")
 
 

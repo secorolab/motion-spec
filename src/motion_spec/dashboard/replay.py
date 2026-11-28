@@ -71,7 +71,7 @@ def source_constraints(run_dir: Path, contract) -> list[dict]:
         else Dataset()
     )
     source = next(
-        (path for path in kept_sources(provenance) if path.suffix == ".robmot" and path.is_file()),
+        (path for path in kept_sources(provenance, generation) if path.suffix == ".robmot" and path.is_file()),
         None,
     )
     authored = authored_lines(source) if source else {}
@@ -355,7 +355,7 @@ def log_events(log: Path, contract) -> dict:
             "motion_was": None,
             "csat_was": None,
             "msat_was": None,
-            "result": {"events": [], "windows": {}, "tally": {}, "exits": {}},
+            "result": {"events": [], "windows": {}},
         }
     if size <= scan["size"]:
         return scan["result"]
@@ -370,7 +370,7 @@ def log_events(log: Path, contract) -> dict:
 def scan_frame(scan: dict, frame, contract) -> None:
     """Advance a `log_events` scan by one frame, against the latches the last frame left."""
     index = scan["index"]
-    fired_now = frame_fires(scan, frame, contract.trigger_pool)
+    frame_fires(scan, frame, contract.trigger_pool)
     controllers, monitors = scan["by_motion"].get(frame.active_motion, ({}, {}))
     csat = [
         slot in controllers
@@ -385,17 +385,7 @@ def scan_frame(scan: dict, frame, contract) -> None:
     # across a state or motion change slot i is another controller
     held = frame.fsm_state == scan["state_was"] and frame.active_motion == scan["motion_was"]
     if frame.fsm_state != scan["state_was"]:
-        enter_state(scan, frame, fired_now)
-    tally_goals(scan, frame, controllers, csat, held)
-    for slot, monitor in monitors.items():
-        if slot >= len(msat):
-            continue
-        watch = scan["result"]["tally"].setdefault(
-            (frame.active_motion, "monitor", slot), {"id": monitor.id, "active": 0, "fired": None}
-        )
-        watch["active"] += 1
-        if msat[slot] and watch["fired"] is None:
-            watch["fired"] = index
+        enter_state(scan, frame)
     if held:
         satisfied_edges(scan, controllers, monitors, csat, msat)
     scan["motion_was"], scan["csat_was"], scan["msat_was"] = frame.active_motion, csat, msat
@@ -404,69 +394,26 @@ def scan_frame(scan: dict, frame, contract) -> None:
     scan["index"] = index + 1
 
 
-def frame_fires(scan: dict, frame, trigger_pool) -> list[str]:
+def frame_fires(scan: dict, frame, trigger_pool) -> None:
     """Log the events a frame fired, off its trigger ring or else a change of `last_event`."""
     events, fired, index = scan["result"]["events"], scan["fired"], scan["index"]
-    fired_now: list[str] = []
     if trigger_pool:
         for entry in frame.triggers:
             if 0 <= entry.idx < len(fired):
                 events.append({"frame": index, "kind": "event", "label": fired[entry.idx]})
-                fired_now.append(fired[entry.idx])
     elif frame.last_event != scan["event_was"]:
         scan["event_was"] = frame.last_event
         if 0 <= frame.last_event < len(fired):
             events.append({"frame": index, "kind": "event", "label": fired[frame.last_event]})
-            fired_now.append(fired[frame.last_event])
-    return fired_now
 
 
-def enter_state(scan: dict, frame, fired_now: list[str]) -> None:
-    """Log the state a frame enters and, past the first, the exit from the motion it leaves."""
-    states, index, motion_was = scan["states"], scan["index"], scan["motion_was"]
+def enter_state(scan: dict, frame) -> None:
+    """Log the state a frame enters."""
+    states, index = scan["states"], scan["index"]
     state = frame.fsm_state
     label = states[state] if 0 <= state < len(states) else str(state)
-    if scan["state_was"] is not None:
-        _, monitors_was = scan["by_motion"].get(motion_was, ({}, {}))
-        scan["result"]["exits"].setdefault(motion_was, []).append(
-            {
-                "frame": index,
-                "to_state": label,
-                "events": list(fired_now),
-                "monitors": [
-                    monitors_was[slot].id
-                    for slot, up in enumerate(scan["msat_was"] or [])
-                    if up and slot in monitors_was
-                ],
-            }
-        )
     scan["state_was"] = state
     scan["result"]["events"].append({"frame": index, "kind": "state", "label": label})
-
-
-def tally_goals(scan: dict, frame, controllers: dict, csat: list, held: bool) -> None:
-    """Count, per goal constraint of the active motion, its active and satisfied frames and losses."""
-    index = scan["index"]
-    for slot, controller in controllers.items():
-        if not controller.constraint_iri or slot >= len(csat):
-            continue
-        goal = scan["result"]["tally"].setdefault(
-            (frame.active_motion, "goal", slot),
-            {
-                "id": controller.id,
-                "active": 0,
-                "satisfied": 0,
-                "first_satisfied": None,
-                "losses": 0,
-            },
-        )
-        goal["active"] += 1
-        if csat[slot]:
-            goal["satisfied"] += 1
-            if goal["first_satisfied"] is None:
-                goal["first_satisfied"] = index
-        elif held and scan["csat_was"][slot]:
-            goal["losses"] += 1
 
 
 def satisfied_edges(scan: dict, controllers: dict, monitors: dict, csat: list, msat: list) -> None:
@@ -486,35 +433,6 @@ def satisfied_edges(scan: dict, controllers: dict, monitors: dict, csat: list, m
     for slot, (now, before) in enumerate(zip(msat, scan["msat_was"])):
         if now and not before:
             events.append({"frame": index, "kind": "monitor", "label": monitors[slot].id})
-
-
-def run_verdict(run_dir: Path) -> dict:
-    """Per motion: whether each goal was reached and held, when each monitor fired, and how the
-    motion was left, read off the cached marker scan."""
-    run_dir, log, contract = resolve_run(run_dir)
-    scanned = log_events(log, contract)
-    tally, exits, windows = scanned["tally"], scanned["exits"], scanned["windows"]
-    spelling: dict[str, str] = {}
-    for row in source_constraints(run_dir, contract):
-        spelling.setdefault(row["handler"], row["motion"])
-    ran = sorted(
-        (motion for motion in contract.header.motions if motion.index in windows),
-        key=lambda motion: windows[motion.index][0],
-    )
-    motions = [
-        {
-            "motion": spelling.get(motion.id, motion.id),
-            "window": windows[motion.index],
-            "constraints": [
-                {"kind": kind, **counts}
-                for (index, kind, _slot), counts in tally.items()
-                if index == motion.index
-            ],
-            "exits": exits.get(motion.index, []),
-        }
-        for motion in ran
-    ]
-    return {"period_s": contract.header.nominal_period_ns / 1e9, "motions": motions}
 
 
 TIMING_FIELDS = {"timing.compute_ms": "compute_ns", "timing.period_ms": "period_ns"}

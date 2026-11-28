@@ -5,49 +5,31 @@ from __future__ import annotations
 
 from rdf_utils.constraints import ConstraintViolation
 
+from motion_spec.classes.bindings import Joint
 
-def segment_of_joint(trees: list[dict], joint_uri: str) -> str:
-    """The tree segment the given scene joint moves, or "" when no tree carries it.
 
-    Matched by identity, never by name: two grippers on two arms declare the same local joint
-    name, and a suffix match would place both on whichever segment came first.
+def chain_for_iri(chains: dict, chain_iri: str) -> dict:
+    """The generated C++ builders, MuJoCo joints and segment lookups for one declared chain.
+
+    Parameters:
+        chains: every chain the built trees declare, `{chain iri: (tree, chain)}`
+
+    Raises:
+        ConstraintViolation: no built tree declares the chain.
     """
-    if not joint_uri:
-        return ""
-    for tree in trees:
-        for segment in tree["segments"]:
-            joint = segment["joint"]
-            if joint is not None and joint["iri"] == joint_uri:
-                return segment["name"]
-
-    return ""
-
-
-def chain_for_iri(trees: list[dict], chain_iri: str) -> dict:
-    """The generated C++ builders, MuJoCo joints and segment lookups for one declared chain."""
-    found = next(
-        ((tree, chain) for tree in trees for chain in tree["chains"] if chain["iri"] == chain_iri),
-        None,
-    )
-    if found is None:
-        return {
-            "name": "",
-            "tree": "",
-            "namespace": "",
-            "joints": [],
-            "joint_segments": [],
-            "frames": {},
-            "bodies": {},
-            "tip_segment": 0,
-            "world_root": "",
-            "world_tip": "",
-            "tree_root": "",
-            "world_segments": {},
-        }
-    tree, chain = found
+    if chain_iri not in chains:
+        raise ConstraintViolation(
+            "kinematics", f"chain '{chain_iri}' is declared by no tree the scene builds"
+        )
+    tree, chain = chains[chain_iri]
     # the world model binds measurements to segments, not joints
     segment_by_joint = {
         segment["joint"]["name"]: segment["name"]
+        for segment in tree["segments"]
+        if segment["joint"] is not None
+    }
+    iri_by_joint = {
+        segment["joint"]["name"]: segment["joint"]["iri"]
         for segment in tree["segments"]
         if segment["joint"] is not None
     }
@@ -74,7 +56,7 @@ def chain_for_iri(trees: list[dict], chain_iri: str) -> dict:
         "name": chain["cpp_name"],
         "tree": tree["cpp_name"],
         "namespace": tree["namespace"],
-        "joints": [joint["local_name"] for joint in chain["joints"]],
+        "joints": [Joint(joint["local_name"], iri_by_joint[joint["name"]]) for joint in chain["joints"]],
         "joint_segments": [segment_by_joint[joint["name"]] for joint in chain["joints"]],
         "frames": chain["frames"],
         "bodies": chain["bodies"],

@@ -73,7 +73,10 @@ def source_tree(tmp_path: Path) -> Path:
     ]
     load_transformation_prov(bundle, [ir], sources, motion_spec, started=now, ended=now)
     executable = capture_file_prov(bundle, tmp_path / "main", roots=roots)
-    load_transformation_prov(bundle, sources, [executable], motion_spec, started=now, ended=now)
+    build = load_transformation_prov(
+        bundle, sources, [executable], add_package(bundle, "cmake"), started=now, ended=now
+    )
+    bundle.add((build, PROV.wasAssociatedWith, motion_spec))
     (path / GENERATION_DOCUMENT).parent.mkdir(parents=True, exist_ok=True)
     (path / GENERATION_DOCUMENT).write_text(dataset.serialize(format=DatasetFormat.JSON_LD))
     flat = {name: 0 for name in field_names_and_format(SCHEMA["pools"])[1]} | FRAME

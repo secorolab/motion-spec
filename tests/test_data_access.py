@@ -44,9 +44,9 @@ def two_motions() -> tuple[dict, list, dict, list, list, dict]:
     pose_ee = Pose("pose_ee", None, None, [], None, [], None)
     algorithm_data = [
         pose_ee,
-        Quantity("arc_only_error", QuantityKind("Distance"), Unit("M"), None, False),
-        Quantity("home_only_error", QuantityKind("Distance"), Unit("M"), None, False),
-        Quantity("stiffness", QuantityKind("Distance"), Unit("M"), 800.0, False),
+        Quantity("arc_only_error", QuantityKind("Distance"), Unit("M"), None),
+        Quantity("home_only_error", QuantityKind("Distance"), Unit("M"), None),
+        Quantity("stiffness", QuantityKind("Distance"), Unit("M"), 800.0),
         Direction("path_normal", [], None, [], [0.0, 0.0, 1.0]),
         Position("pose_ee_position_rel", None, None, QuantityKind("Length"), None, Unit("M"), None),
     ]
@@ -191,7 +191,7 @@ def test_every_member_has_a_writer_and_a_cadence_its_storage_follows(two_motions
 
 def test_read_but_never_written_members_are_reported_not_dropped(two_motions) -> None:
     _introspection, algorithm_data, functions, motions, solvers, views = two_motions
-    functions["mon_hold"] = {"id": "mon_hold", "type": "Comparison", "in1": "pose_ee_position_rel"}
+    functions["mon_hold"] = {"id": "mon_hold", "type": "ComposePose", "in1": "pose_ee_position_rel"}
     data_access = build_data_access(algorithm_data, functions, motions, solvers, {}, views)
     with pytest.raises(RuntimeError, match="pose_ee_position_rel.*mon_hold"):
         analyse_data_access(data_access, algorithm_data, motions, functions, solvers, views)
@@ -266,7 +266,7 @@ def test_a_drawn_member_is_written_once_by_the_run_that_drew_it(two_motions) -> 
     """The run draws it before the loop, so it is written once and recorded, not logged; its
     writer says the run drew it, which is why the generation's header holds no number for it."""
     _introspection, algorithm_data, functions, motions, solvers, views = two_motions
-    drawn = Quantity("place_near_y", QuantityKind("Distance"), Unit("M"), None, False)
+    drawn = Quantity("place_near_y", QuantityKind("Distance"), Unit("M"), None)
     drawn.sampled = True
     algorithm_data.append(drawn)
     data_access = build_data_access(algorithm_data, functions, motions, solvers, {}, views)

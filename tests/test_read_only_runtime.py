@@ -15,12 +15,13 @@ from motion_spec.rdf_parser.runtime import annotate_runtime
 
 
 @pytest.mark.parametrize(
-    ("read_end", "rejection"),
-    [("wrist", "drives it with torque"), ("elbow", None)],
+    ("read_agent", "rejection"),
+    [("arm1", "drives it with torque"), ("arm2", None)],
     ids=["commanded-runtime", "own-runtime"],
 )
-def test_a_read_only_slice_on_a_torque_commanded_runtime_is_rejected(read_end, rejection) -> None:
-    """Solver `a` torque-drives the chain to the wrist; `b` only reads, to READ_END."""
+def test_a_read_only_slice_on_a_torque_commanded_runtime_is_rejected(read_agent, rejection) -> None:
+    """Solver `a` torque-drives arm1's chain; `b` only reads, on READ_AGENT: one robot is one
+    runtime, so only another robot's slice runs on its own."""
     chain = [
         SolverWithInputAndOutput(
             id=sid,
@@ -42,8 +43,9 @@ def test_a_read_only_slice_on_a_torque_commanded_runtime_is_rejected(read_end, r
             algorithm=SOLVER_FAMILIES[
                 SLV["RecursiveNewtonEulerAlgorithm"] if driven else KC_OP.ForwardPositionKinematics
             ],
+            agent_iri=agent,
         )
-        for sid, end, driven in (("a", "wrist", True), ("b", read_end, False))
+        for sid, end, driven, agent in (("a", "wrist", True, "arm1"), ("b", "wrist", False, read_agent))
     ]
     motions = [
         MotionUnit(

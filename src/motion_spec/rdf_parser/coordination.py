@@ -25,15 +25,17 @@ from motion_spec_dsl.vocab import (
     KC_STAT,
     MAP,
     MOT,
+    RBDYN_OP,
+    SIM,
     SLV,
     SOSA,
     TIME,
 )
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import get_node_types
-from rdflib import Literal
 from rdflib.namespace import PROV, RDF, SDO
 from scene_dsl.rdf_parser.common import ensure_one_typed_subject_uri
+from scene_dsl.rdf_parser.vocab import NS_MM_ROS
 
 from motion_spec.classes.constraints import ConstraintTransition, GuardedMotion
 from motion_spec.classes.geometry import Wrench
@@ -43,10 +45,10 @@ from motion_spec.classes.handlers import (
     EdgeMonitor,
     EvaluatorType,
     LevelMonitor,
+    MessageCondition,
     Monitor,
 )
 from motion_spec.classes.motion import (
-    DataValue,
     ForwardedCommandStep,
     MotionSolverSlice,
     MotionUnit,
@@ -131,6 +133,7 @@ def guarded_motion(model, node) -> GuardedMotion:
 # no solver error: codegen compares the world clock to the threshold, in seconds
 ELAPSED_RELATIONS = (
     (CSTR["GreaterThanConstraint"], ">=", CSTR["threshold"]),
+    (CSTR["LessThanConstraint"], "<", CSTR["threshold"]),
     (CSTR["EqualityConstraint"], "==", CSTR["reference-value"]),
 )
 
@@ -140,8 +143,7 @@ def constraint_evaluator(model, node) -> ConstraintEvaluator:
     """A ConstraintEvaluator: the constraint it watches, and the error signal it writes."""
     graph = model.graph
     constraint_node = graph.value(node, CSTR_HDL["constraint"])
-    assignment = CSTR_HDL["AssignmentEvaluator"] in get_node_types(graph, node)
-    error_node = None if assignment else graph.value(node, CSTR_HDL["error"])
+    error_node = graph.value(node, CSTR_HDL["error"])
 
     status_slot = quantities.goal_status_act(model, graph.value(constraint_node, CSTR["quantity"]))
     goal_status = None
@@ -169,15 +171,20 @@ def constraint_evaluator(model, node) -> ConstraintEvaluator:
                 raise ConstraintViolation(
                     "coordination",
                     f"'{model.id(constraint_node)}' measures the time since "
-                    f"'{model.id(observed)}' was observed, but nothing observes it: no subscriber "
-                    "names it and no detect act writes it, so its observation instant can never "
-                    "be filled.",
+                    f"'{model.id(observed)}' was observed, but nothing observes it: no detect "
+                    "act writes it, so its observation instant can never be filled.",
                 )
             observed_at = model.id(begin)
-        operator, predicate = next(
-            ((op, pred) for type_, op, pred in ELAPSED_RELATIONS if type_ in types),
-            ("<", CSTR["threshold"]),
+        relation = next(
+            ((op, pred) for type_, op, pred in ELAPSED_RELATIONS if type_ in types), None
         )
+        if relation is None:
+            raise ConstraintViolation(
+                "coordination",
+                f"elapsed constraint '{model.id(constraint_node)}' is neither a greater-than, a "
+                "less-than nor an equality",
+            )
+        operator, predicate = relation
         threshold = quantities.duration_seconds(model, graph.value(constraint_node, predicate))
         if operator == "==":
             band_node = graph.value(constraint_node, CSTR_EXT["tolerance"])
@@ -186,7 +193,7 @@ def constraint_evaluator(model, node) -> ConstraintEvaluator:
 
     return ConstraintEvaluator(
         model.id(node),
-        EvaluatorType.AssignmentEvaluator if assignment else EvaluatorType.ErrorEvaluator,
+        EvaluatorType.ErrorEvaluator,
         quantities.constraint(model, constraint_node),
         quantities.quantity(model, error_node) if error_node is not None else None,
         tolerance=quantities.quantity(model, band) if band is not None else None,
@@ -249,6 +256,22 @@ def monitor_record(model, node) -> Monitor:
         "constraint_ids": [model.id(item) for item in monitored],
         "constraint_uris": [str(item) for item in monitored],
     }
+    # a message monitor watches one equality whose quantity is a field of a subscribed topic
+    message_fields = [
+        (condition, field_node, topic)
+        for condition in monitored
+        if (field_node := graph.value(condition, CSTR["quantity"])) is not None
+        for topic in graph.objects(field_node, PROV.wasDerivedFrom)
+        if NS_MM_ROS["Topic"] in get_node_types(graph, topic)
+    ]
+    if message_fields:
+        ((condition, field_node, topic),) = message_fields
+        shared["message"] = MessageCondition(
+            model.id(field_node),
+            model.id(topic),
+            str(graph.value(field_node, NS_MM_ROS["field-path"]) or ""),
+            str(graph.value(graph.value(condition, CSTR["reference-value"]), RDF.value)),
+        )
     publication = ros_publication(model, node)
     if CSTR_HDL["EdgeTriggeredMonitor"] not in get_node_types(graph, node):
         flag_node = graph.value(node, CSTR_HDL["flag"])
@@ -292,7 +315,7 @@ def build_constraint_handlers(model, schedule, derivation):
     graph = model.graph
     handlers, steps = [], []
     order_by_node = {
-        node: int(graph.value(node, APP.order, default=Literal(0)).value)
+        node: int(graph.value(node, APP.order).value)
         for node in graph.subjects(RDF.type, CSTR_HDL["ConstraintHandler"])
     }
     for node in sorted(order_by_node, key=order_by_node.__getitem__):
@@ -318,7 +341,19 @@ def build_constraint_handlers(model, schedule, derivation):
             ):
                 continue
             error = graph.value(plan.controller, CSTR_HDL["error-signal"])
-            evaluator = next(graph.subjects(CSTR_HDL.error, error), None)
+            # a monitor carries cstr-hdl:error too
+            evaluator = (
+                next(
+                    (
+                        writer
+                        for writer in graph.subjects(CSTR_HDL.error, error)
+                        if (writer, RDF.type, CSTR_HDL.ErrorEvaluator) in graph
+                    ),
+                    None,
+                )
+                if error is not None
+                else None
+            )
             if evaluator is not None and model.id(evaluator) not in steps:
                 steps.append(model.id(evaluator))
         # reversed, so the emitted order is the authored one
@@ -362,24 +397,26 @@ class PhaseNodes:
             for phase, nodes in self.raw.items()
         }
         self.evaluators = {phase: [] for phase in MOTION_PHASES}
+        self.watched = {phase: set() for phase in MOTION_PHASES}
+        self.errors = {phase: set() for phase in MOTION_PHASES}
         for node in graph[handler_node : CSTR_HDL["evaluators"]]:
             constraint = graph.value(node, CSTR_HDL["constraint"])
             phase = next((p for p in MOTION_PHASES if constraint in self.constraints[p]), None)
-            if phase is not None:
-                self.evaluators[phase].append(node)
-
-        self.watched = {
-            phase: {graph.value(node, CSTR_HDL["constraint"]) for node in self.evaluators[phase]}
-            for phase in MOTION_PHASES
-        }
-        self.errors = {
-            phase: {graph.value(node, CSTR_HDL["error"]) for node in self.evaluators[phase]}
-            - {None}
-            for phase in MOTION_PHASES
-        }
+            if phase is None:
+                continue
+            self.evaluators[phase].append(node)
+            self.watched[phase].add(constraint)
+            error = graph.value(node, CSTR_HDL["error"])
+            if error is not None:
+                self.errors[phase].add(error)
         self.monitors = {phase: [] for phase in MOTION_PHASES}
         for node in graph[handler_node : CSTR_HDL["monitors"]]:
-            phase = self.monitor_phase(graph, node)
+            # a message monitor watches no constraint of the motion; it runs with the until monitors
+            phase = (
+                "until"
+                if monitor_record(model, node).message is not None
+                else self.monitor_phase(graph, node)
+            )
             if phase is not None:
                 self.monitors[phase].append(node)
 
@@ -464,8 +501,6 @@ def append_alignment_steps(model, active: list, constraints, active_plans, scope
     graph = model.graph
     for constraint in constraints:
         quantity = graph.value(constraint, CSTR.quantity)
-        if quantity is None:
-            continue
         drive_op = alignment_op(
             model, GEOM_OP_EXT.RotationVectorFromDirections, quantity
         ) or alignment_op(model, GEOM_OP_EXT.AngleGradientFromDirections, quantity)
@@ -482,11 +517,14 @@ def append_alignment_steps(model, active: list, constraints, active_plans, scope
             is not None
         ):
             continue
-        reference_view = quantities.view_of(
-            graph, graph.value(plan.constraint, CSTR["reference-value"])
+        # with no reference, or one read through no view, a None would match every writer
+        reference = graph.value(plan.constraint, CSTR["reference-value"])
+        reference_view = quantities.view_of(graph, reference) if reference is not None else None
+        target = (
+            graph.value(reference_view, MAP.superobject) if reference_view is not None else None
         )
-        interpolation = next(
-            graph.subjects(GEOM_OP.out, graph.value(reference_view, MAP.superobject)), None
+        interpolation = (
+            next(graph.subjects(GEOM_OP.out, target), None) if target is not None else None
         )
         if interpolation is not None:
             append_new(active, scope.of([interpolation], OPS_GENERIC + OPS_HANDLER))
@@ -516,8 +554,6 @@ def commanded_force_nodes(
     for driver_node in driver_nodes:
         for node in graph[driver_node : SLV["cartesian-force"]]:
             force = graph.value(node, SLV["force"])
-            if force is None:
-                continue
             force_id = model.id(force)
             feeding: set[str] = set()
             pending = set(function_input.get(force_id, ()))
@@ -567,14 +603,14 @@ def forwarded_commands(
             raise ConstraintViolation(
                 "coordination",
                 "command forwarding: joint "
-                f"'{model.label(target) if target is not None else target}' belongs to no "
+                f"'{model.graph.compute_qname(target)[2] if target is not None else target}' belongs to no "
                 "kinematic tree this handler's runtimes own",
             )
         commands.append(
             ForwardedCommandStep(
                 f"cmd-fwd-{model.id(plan.controller)}",
                 derivation.controllers_for(plan)[0].control_signal,
-                f"{runtime.runtime.prefix}{model.label(target)}",
+                f"{runtime.runtime.prefix}{model.graph.compute_qname(target)[2]}",
                 runtime.id,
             )
         )
@@ -593,7 +629,6 @@ def build_motions(model, handlers, robots, computation, derivation, fsm):
     motions = []
     tokens = {handler.motion.id for handler in handlers}
     solvers_by_id = robots.by_id
-    owner = computation.indexes.function_owner
     function_input = computation.indexes.function_input
     _trees, holders = scene_kinematics(model)
     for handler in handlers:
@@ -614,7 +649,7 @@ def build_motions(model, handlers, robots, computation, derivation, fsm):
             for name in MOTION_PHASES
         }
         groups = pose_axis_error_groups_for_motion(
-            model, dict(zip(phase.evaluators["while"], evaluators["while"])), computation.views
+            model, dict(zip(phase.evaluators["while"], evaluators["while"])), computation.indexes
         )
 
         scope = Schedule(model)
@@ -653,17 +688,15 @@ def build_motions(model, handlers, robots, computation, derivation, fsm):
             if step not in controller_ids
         ]
         append_alignment_steps(model, active, phase.constraints["while"], active_plans, scope)
-        gradient_units = [
-            unit
-            for plan in active_plans
-            for op in graph.subjects(ALGO_EXT.out, plan.quantity)
-            for predicate in (GEOM_OP_EXT.gradient, GEOM_OP_EXT["gradient-moment"])
-            if (unit := graph.value(op, predicate)) is not None
-        ]
         append_new(
             active,
             scope.of(
-                [op for unit in gradient_units for op in graph.subjects(ALGO_EXT.out, unit)],
+                [
+                    op
+                    for plan in active_plans
+                    for gradient in plan.gradients
+                    for op in graph.subjects(ALGO_EXT.out, gradient)
+                ],
                 OPS_GENERIC,
             ),
         )
@@ -675,15 +708,24 @@ def build_motions(model, handlers, robots, computation, derivation, fsm):
         commanded_force = scope.of(force_nodes, OPS_GENERIC + OPS_SOLVER + OPS_HANDLER)
         active.extend(scope.of(trailing, OPS_GENERIC + OPS_HANDLER))
         append_new(active, [model.id(node) for node in trailing])
-        perturbation_nodes = perturbations.nodes(model, handler_node)
-        for node in perturbation_nodes:
-            gate = perturbations.evaluator_nodes(model, node)
+        gates = {
+            node: perturbations.evaluator_nodes(model, node)
+            for node in model.graph.subjects(PROV.wasDerivedFrom, handler_node)
+            if (node, RDF.type, SIM["Perturbation"]) in model.graph
+        }
+        for node, gate in gates.items():
             append_new(active, scope.of(gate, OPS_GENERIC + OPS_HANDLER))
             append_new(
                 active,
                 [model.id(evaluator) for evaluator in gate if scope.claim(model.id(evaluator))],
             )
-            append_new(active, scope.of(perturbations.compose_ops(model, node), OPS_GENERIC))
+            # the ops writing its wrench: one per authored component, or the sum folding them
+            wrench = perturbations.wrench_node(model, node)
+            writers = {
+                *model.graph.subjects(RBDYN_OP["wrench"], wrench),
+                *model.graph.subjects(RBDYN_OP["out"], wrench),
+            }
+            append_new(active, scope.of(writers, OPS_GENERIC))
         when_scope = Schedule(model)
         when_live = [
             node
@@ -693,11 +735,8 @@ def build_motions(model, handlers, robots, computation, derivation, fsm):
         when = when_scope.of(when_live, OPS_GENERIC + OPS_HANDLER)
         when.extend(model.id(node) for node in when_live if when_scope.claim(model.id(node)))
 
-        # another motion's calls would recompute its outputs while it is inactive
-        active = [step for step in active if owner.get(step, token) == token]
-        while_pre = [step for step in while_pre if owner.get(step, token) == token]
         append_new(active, [controller.id for controller in reversed(active_controllers)])
-        append_new(active, [step for step in commanded_force if owner.get(step, token) == token])
+        append_new(active, commanded_force)
         when_elapsed = elapsed_coordinate_ids(evaluators["when"])
         active_elapsed = elapsed_coordinate_ids(evaluators["while"] + evaluators["until"])
         when_ages = observation_ages(evaluators["when"])
@@ -740,26 +779,22 @@ def build_motions(model, handlers, robots, computation, derivation, fsm):
                 evaluators["while"] + evaluators["when"] + evaluators["until"],
                 handler.motion.while_ + handler.motion.when + handler.motion.until,
                 computation.indexes,
-                computation.views,
                 # while_pre too: its setpoint generators may read a snapshot
                 while_pre + active + when + until,
                 computation.functions,
                 token,
                 tokens,
             ),
-            path_projections=path_projections_for_motion(
-                while_pre + active, computation.functions
-            ),
+            path_projections=path_projections_for_motion(while_pre + active, computation.functions),
             runs_in_state=str(runs_in) if runs_in is not None else "",
         )
         motions.append(unit)
         chains = [(slice_.id, solvers_by_id[slice_.solver_id]) for slice_ in chain_solvers]
         records = []
-        for node in perturbation_nodes:
+        for node, gate in gates.items():
             record = perturbations.read(model, node, chains)
             record.terms = [
-                evaluator_term(constraint_evaluator(model, evaluator))
-                for evaluator in perturbations.evaluator_nodes(model, node)
+                evaluator_term(constraint_evaluator(model, evaluator)) for evaluator in gate
             ]
             if record.has_gate and not record.terms:
                 raise ConstraintViolation(
@@ -769,8 +804,6 @@ def build_motions(model, handlers, robots, computation, derivation, fsm):
                 )
             records.append(record)
         unit.perturbations = records
-        unit.entry_snapshots = [s for s in unit.snapshots if s.scope == "entry"]
-        unit.task_snapshots = [s for s in unit.snapshots if s.scope == "task"]
 
     for motion in motions:
         set_motion_conditions(motion)
@@ -781,10 +814,7 @@ def build_motions(model, handlers, robots, computation, derivation, fsm):
             motion.controllers, computation.functions, motion.while_evaluators
         )
         motion.declared_pose_components = declared_pose_component_entries(
-            model,
-            computation.data_structures,
-            computation.indexes.pose_components,
-            collect_motion_references(motion, computation.functions),
+            model, computation.indexes, collect_motion_references(motion, computation.functions)
         )
     meta = apply_fsm_wiring(motions, fsm, solvers_by_id.values())
     for index, motion in enumerate(motions):
@@ -828,21 +858,6 @@ SUPEROBJECT_TYPES_BY_FLAG = {
     "is_twist": ("VelocityTwist", "AccelerationTwist"),
     "is_wrench": ("Wrench",),
 }
-
-
-def add_snapshot_latches(model, motions, algorithm_data: list) -> None:
-    """Give each task snapshot the latch its guard sets once the value is captured.
-
-    Raises:
-        RuntimeError: a snapshot's target has no node to derive the latch from.
-    """
-    latches = {s.target_id: s.captured_id for motion in motions for s in motion.task_snapshots}
-    for target_id, captured_id in latches.items():
-        node = model.node_by_id.get(target_id)
-        if node is None:
-            raise RuntimeError(f"task snapshot '{target_id}' has no node to derive its guard from")
-        model.register_derived(captured_id, node, "captured", PROV.wasDerivedFrom)
-        algorithm_data.append(DataValue(id=captured_id, type="Bool", value=False))
 
 
 def annotate_sensor_dependencies(motions, computation) -> None:
@@ -933,7 +948,7 @@ def set_motion_conditions(motion) -> None:
 
     Per phase, the terms go onto the aggregate monitor, and onto any monitor whose one constraint
     is read directly rather than through a solver error -- an elapsed clock or an action goal's
-    status.
+    status. A message monitor has no evaluator: its one term reads the flag its subscription sets.
     """
     for phase, evaluators, monitors in (
         ("until", motion.until_evaluators, motion.until_monitors),
@@ -950,6 +965,14 @@ def set_motion_conditions(motion) -> None:
             if (evaluator.is_elapsed or evaluator.goal_status) and evaluator.error
         }
         for monitor in monitors:
+            if monitor.message is not None:
+                stamp_terms(
+                    monitor,
+                    [{"kind": "message", "slot_id": monitor.message.slot_id}],
+                    False,
+                    f"the '{phase}' phase of '{motion.id}'",
+                )
+                continue
             group_ids = set(monitor.group_constraint_ids)
             if group_ids:
                 stamp_terms(

@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from motion_spec.classes.base import INTERNAL
 from motion_spec.classes.bindings import CameraBinding
 
 
@@ -61,7 +60,7 @@ class MjcfSceneRobot:
 
 @dataclass
 class MjcfSceneObject:
-    """A scene object's placement and (procedural or asset) geometry."""
+    """A scene object's placement and the asset that models it."""
 
     id: str
     body: str
@@ -75,11 +74,6 @@ class MjcfSceneObject:
     draw_base_pos: list[float] | None = None
     draw_base_quat: list[float] | None = None
     fixed: bool = False
-    shape: str | None = None
-    size: list[float] | None = None
-    color: list[float] | None = None
-    mass: float | None = None
-    friction: list[float] | None = None
     pos_x: float = 0.0
     pos_y: float = 0.0
     pos_z: float = 0.0
@@ -87,21 +81,10 @@ class MjcfSceneObject:
     quat_y: float = 0.0
     quat_z: float = 0.0
     quat_w: float = 1.0
-    has_path: bool = False
-    size_x: float | None = None
-    size_y: float | None = None
-    size_z: float | None = None
-    color_r: float | None = None
-    color_g: float | None = None
-    color_b: float | None = None
-    color_a: float | None = None
-    friction_slide: float | None = None
-    friction_torsion: float | None = None
-    friction_roll: float | None = None
     # only the asset's root body is renamed to the object
-    secondary_bodies: dict[str, str] = field(default_factory=dict, metadata=INTERNAL)
-    body_iri: str = field(default="", metadata=INTERNAL)
-    draw_uri: str = field(default="", metadata=INTERNAL)
+    secondary_bodies: dict[str, str] = field(default_factory=dict)
+    body_iri: str = field(default="")
+    draw_uri: str = field(default="")
     type: str = field(default="MjcfSceneObject")
 
 
@@ -115,7 +98,7 @@ class MjcfSceneFrame:
 
     body: str
     name: str
-    uri: str = field(default="", metadata=INTERNAL)
+    uri: str = field(default="")
     pos_x: float = 0.0
     pos_y: float = 0.0
     pos_z: float = 0.0
@@ -150,11 +133,12 @@ class MjcfSceneCamera:
 class MjcfSceneSpec:
     """The scene: robots, objects, cameras and the control timestep."""
 
+    timestep_s: float
+    # the model's field in the anchor's axes, which the simulator's world shares
+    gravity: list[float]
     robots: list[MjcfSceneRobot] = field(default_factory=list)
     objects: list[MjcfSceneObject] = field(default_factory=list)
     cameras: list[CameraBinding] = field(default_factory=list)
     frames: list[MjcfSceneFrame] = field(default_factory=list)
     static_cameras: list[MjcfSceneCamera] = field(default_factory=list)
-    # defaults to the backend interval when the model omits it
-    timestep_s: float = 0.002
     type: str = field(default="MjcfSceneSpec")

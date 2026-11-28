@@ -49,7 +49,7 @@ def generation_summary(path: Path) -> dict:
     began = provenance.value(activity, TIME.hasBeginning)
     created = provenance.value(began, TIME.inXSDDateTimeStamp)
     platform = generation_platform(path)
-    source = next((path for path in kept_sources(provenance) if path.suffix == ".robmot"), None)
+    source = next((path for path in kept_sources(provenance, path) if path.suffix == ".robmot"), None)
     generation = GenerationInfo(path, roots.GENERATIONS)
     runs = generation.runs
     return {
@@ -115,7 +115,7 @@ def drift_summary(generation_dir: Path) -> dict:
     generated = generation_dir / "generated"
     provenance = read_generation_dataset(generated / GENERATION_DOCUMENT)
     files = []
-    for archived, copy in kept_sources(provenance).items():
+    for archived, copy in kept_sources(provenance, generation_dir).items():
         if not archived.is_file():
             continue
         twin = workspace_twin(generated, provenance, copy)
@@ -145,7 +145,7 @@ def source_drift(generation_dir: Path, name: str | None = None) -> dict:
     """
     generated = generation_dir / "generated"
     provenance = read_generation_dataset(generated / GENERATION_DOCUMENT)
-    kept = kept_sources(provenance)
+    kept = kept_sources(provenance, generation_dir)
     archived = next(
         (
             path
@@ -199,7 +199,7 @@ def generation_details(path: Path) -> dict:
     details = generation_summary(path)
     generated = path / "generated"
     provenance = read_generation_dataset(generated / GENERATION_DOCUMENT)
-    kept = kept_sources(provenance)
+    kept = kept_sources(provenance, path)
     robmot = next((source for source in kept if source.suffix == ".robmot"), None)
     try:
         description = next(

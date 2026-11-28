@@ -33,6 +33,7 @@ dependencies = [
     # An archived run's frame log is zstd-packed.
     "zstandard",
     "numpy",
+    "scipy>=1.16",
 ]
 
 [project.optional-dependencies]

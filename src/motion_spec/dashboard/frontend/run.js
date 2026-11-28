@@ -206,7 +206,8 @@ function mountAnnotations(path) {
   })
     .then((editor) => {
       if (state.runPath !== path) return;
-      $(".replay-heading")?.after(editor);
+      // with the notes, as on a generation's page: not over every panel
+      $("#panel-notes")?.prepend(editor);
       $(".replay-heading h1").textContent = editor.elements.label.value || path.split("/").pop();
       $(".replay-heading h1").title = path;
     })
@@ -245,7 +246,7 @@ function bindRunAgain(runPath) {
 
 const REPLAY_TABS =
   '<div class="replay-tabs"><button data-panel="plots" class="active">Plots</button>' +
-  '<button data-panel="reports">Reports</button><button data-panel="explore">Explore</button>' +
+  '<button data-panel="reports">Traceback</button><button data-panel="explore">Explore</button>' +
   '<button data-panel="console">Console</button><button data-panel="files">Files</button>' +
   '<button data-panel="notes">Notes</button></div>';
 

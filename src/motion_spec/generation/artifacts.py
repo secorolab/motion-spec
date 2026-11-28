@@ -67,7 +67,7 @@ VECTOR_FIELDS = {
     "Position": "position",
     "Pose": "position",
     "Direction": "direction",
-    "FreeVector": "vector",
+    "Vector": "vector",
 }
 
 
@@ -132,17 +132,8 @@ def error_evaluators(functions: dict) -> dict:
     return evaluators
 
 
-def schema_fsm(fsm_ir: dict | None) -> dict:
-    """The schema's FSM: coord-dsl's framed FSM FSM_IR indexed, or an empty one without it."""
-    if not fsm_ir:
-        return {
-            "namespace": None,
-            "start": None,
-            "end": None,
-            "states": [],
-            "events": [],
-            "transitions": [],
-        }
+def schema_fsm(fsm_ir: dict) -> dict:
+    """The schema's FSM: coord-dsl's framed FSM FSM_IR indexed."""
     state_index = {state: idx for idx, state in enumerate(fsm_ir["states"])}
     event_index = {event: idx for idx, event in enumerate(fsm_ir["events"])}
     # several events can drive one transition; `event` is set only when unambiguous
@@ -200,7 +191,8 @@ def controller_slots(
                 "index": idx,
                 "id": row["id"],
                 "uri": row.get("uri"),
-                "motion": row.get("motion"),
+                # the slot's motion: an aliased controller runs in several
+                "motion": motion["id"],
                 "type": row.get("type"),
                 "constraint": row.get("constraint"),
                 "constraint_uri": row.get("constraint_uri"),
@@ -314,6 +306,9 @@ def schema_constants(rows: list[dict], data: list[dict], data_access: dict) -> l
         elif kind == "vec":
             values = item.get(VECTOR_FIELDS.get(item["type"], ""))
             value = values[descriptor["axis"]] if values is not None else None
+        elif kind == "member":
+            values = item.get("members", {}).get(descriptor["member"])
+            value = values[descriptor["axis"]] if values is not None else None
         else:
             value = None
         if value is None:
@@ -344,7 +339,7 @@ def add_cadenced_slots(by_motion: dict, rows_by_category: dict) -> None:
                 by_motion[motion_id].setdefault(category, []).append(row["index"])
 
 
-def build_schema(ir: dict, *, ir_path: Path, fsm_ir: dict | None) -> dict:
+def build_schema(ir: dict, *, ir_path: Path, fsm_ir: dict) -> dict:
     """Build the run's telemetry schema (pools, per-state slots, quantities, provenance) and its schema_hash."""
     telemetry = ir["communication"]["telemetry"]
     uri_by_id = {row["id"]: row["uri"] for row in ir["provenance"]["uris"] if row["uri"]}
@@ -360,22 +355,11 @@ def build_schema(ir: dict, *, ir_path: Path, fsm_ir: dict | None) -> dict:
     by_motion = {}
     # owned by ir_gen; never re-derive
     motion_index = {motion["id"]: motion["index"] for motion in motions}
-    if -1 in motion_index.values():
-        raise RuntimeError(f"motions without an telemetry index: {list(motion_index)}")
 
     for motion in motions:
-        state_id = motion["fsm_state"] or motion["id"]
+        state_id = motion["fsm_state"]
         if state_id in state_by_id:
             state_by_id[state_id]["motion"] = motion["id"]
-        elif not fsm_ir:
-            states.append(
-                {
-                    "index": len(states),
-                    "id": state_id,
-                    "uri": uri_by_id.get(motion["id"]),
-                    "motion": motion["id"],
-                }
-            )
         by_motion[motion["id"]] = {
             "index": motion_index[motion["id"]],
             "uri": uri_by_id.get(motion["id"]),

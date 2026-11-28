@@ -9,10 +9,11 @@ camera with two providers, a solver no handler runs, a robot model the backend c
 
 from __future__ import annotations
 
-import itertools
 import math
 import sys
+from copy import deepcopy
 from dataclasses import dataclass, replace
+from functools import cached_property
 from typing import NamedTuple
 
 from motion_spec_dsl.vocab import (
@@ -29,7 +30,6 @@ from motion_spec_dsl.vocab import (
     KC_STAT,
     QUDT_SCHEMA,
     RBDYN_COORD,
-    RBDYN_ENT,
     SENSORS,
     SLV,
     SLV_EXT,
@@ -37,18 +37,17 @@ from motion_spec_dsl.vocab import (
 )
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import ModelBase, get_node_types
-from rdf_utils.models.geom_coord import PoseCoordModel
-from rdf_utils.models.prov import get_linked_file_path
 from rdf_utils.models.vocab import (
+    URI_EXEC_PRED_MAPS,
+    URI_EXEC_PRED_MODEL_ENTITY,
     URI_GEOM_TYPE_KTREE,
-    URI_GEOM_TYPE_RIGID_BODY,
     URI_QUDT_PRED_UNIT,
     URI_QUDT_PRED_VALUE,
-    URI_QUDT_UNIT_RAD,
 )
 from rdf_utils.namespace import NS_MM_QUDT_QTY
-from rdflib import Graph, Literal, URIRef
-from rdflib.namespace import DCTERMS, RDF, SDO
+from rdf_utils.naming import get_valid_var_name
+from rdflib import Graph, URIRef
+from rdflib.namespace import DCTERMS, PROV, RDF, SDO
 from rdflib.paths import AlternativePath, SequencePath
 from scene_dsl.kdl_tree import build_kdl_trees
 from scene_dsl.rdf.sensors import (
@@ -60,7 +59,6 @@ from scene_dsl.rdf.sensors import (
     URI_SENS_PRED_RESOLUTION_WIDTH,
     URI_SENS_TYPE_CAMERA,
 )
-from scene_dsl.rdf_parser.common import ensure_one_typed_subject_uri
 from scene_dsl.rdf_parser.kinematics import (
     body_of_frame,
     get_kinematic_mappings,
@@ -68,8 +66,10 @@ from scene_dsl.rdf_parser.kinematics import (
     root_frame_of,
     typed,
 )
+from scene_dsl.rdf_parser.mapped_inertia import model_path
 from scene_dsl.rdf_parser.sensors import get_update_rate
 from scene_dsl.rdf_parser.vocab import NS_MM_ROS, URI_BDD_PRED_ELEMS
+from scipy.spatial.transform import Rotation
 
 from motion_spec.classes.base import unique_by_id
 from motion_spec.classes.bindings import (
@@ -100,8 +100,8 @@ from motion_spec.classes.solvers import (
     VelocityCompositionSolver,
 )
 from motion_spec.rdf_parser import constraint_handler, quantities
-from motion_spec.rdf_parser.model import local_name, reader
-from motion_spec.rdf_parser.operations import OPS_GENERIC, OPS_SOLVER, recorded_coord_policy
+from motion_spec.rdf_parser.model import local_name, reader, si
+from motion_spec.rdf_parser.operations import OPS_GENERIC, OPS_SOLVER
 
 SUPPORTED_ROBOT_MODELS = {"KinovaGen3"}
 # any other bound device is rejected
@@ -123,10 +123,14 @@ def config_key(model, element, agent, drives: str) -> str:
     """
     if drives:
         return f"{local_name(agent)}.{local_name(element)}"
-    owner = next(model.graph.subjects(URI_BDD_PRED_ELEMS, element), None)
-    if owner is None:
-        raise ConstraintViolation("scene", f"Agent '{element}' belongs to no declared agent set.")
-    return f"{local_name(owner)}.{local_name(element)}"
+    owners = set(model.graph.subjects(URI_BDD_PRED_ELEMS, element))
+    if len(owners) != 1:
+        raise ConstraintViolation(
+            "scene",
+            f"Agent '{element}' belongs to {len(owners) or 'no'} declared agent sets -- its "
+            "config key names one",
+        )
+    return f"{local_name(owners.pop())}.{local_name(element)}"
 
 
 @dataclass(frozen=True)
@@ -148,6 +152,7 @@ class AgentAssembly:
     owned_trees: list
     serial_chain: object
     root_body: object
+    root_frame: object
     chain_root: str
     tip: str
     tool_body: str
@@ -159,6 +164,7 @@ class AgentAssembly:
     attachments: list
 
 
+@reader
 def fixed_attachments(model):
     """Where the scene bolts one model to another, oriented as scene-dsl's tree walk directs it.
 
@@ -183,22 +189,12 @@ def fixed_attachments(model):
         return {}, None
     root = body_of_frame(quantities.anchor_frame(model), graph)
 
-    instance = quantities.scene_instance(model)
-    modelled_bodies = {
-        mapping.target_id
-        for models in instance.object_models.values()
-        for asset in models.values()
-        for mapping in get_kinematic_mappings(asset, URI_GEOM_TYPE_RIGID_BODY)
-    }
-    bound_trees = {
-        mapping.target_id
-        for models in instance.agent_models.values()
-        for asset in models.values()
-        for mapping in get_kinematic_mappings(asset, URI_GEOM_TYPE_KTREE)
-    }
     held_by = {child: (parent, parent_frame) for parent, child, parent_frame, _frame in fixed}
+    # the tree a model maps that holds the body, innermost first
     owner = {
-        body: next((tree for tree in holders[body] if tree in bound_trees), None)
+        body: next(
+            (tree for tree in holders[body] if (None, URI_EXEC_PRED_MAPS, tree) in graph), None
+        )
         for body in {*held_by, *(parent for parent, _frame in held_by.values())}
     }
 
@@ -206,26 +202,35 @@ def fixed_attachments(model):
     for parent_body, child_body, parent_frame, child_frame in fixed:
         # an unbacked body (e.g. a massless bracket) has no site: climb to one that does
         host, host_frame = parent_body, parent_frame
-        while host is not None and host not in modelled_bodies and owner[host] is None:
+        while (
+            host is not None
+            and (None, URI_EXEC_PRED_MAPS, host) not in graph
+            and owner[host] is None
+        ):
             host, host_frame = held_by.get(host, (None, host_frame))
         if host is None:
             attachments[child_body] = ("World", "", child_frame, parent_body, None)
-        elif child_body in modelled_bodies or owner[host] != owner[child_body]:
-            attachments[child_body] = (
-                "Site",
-                local_name(host_frame),
-                child_frame,
-                host,
-                host_frame,
-            )
+        elif (None, URI_EXEC_PRED_MAPS, child_body) in graph or owner[host] != owner[child_body]:
+            if (None, URI_EXEC_PRED_MAPS, host) in graph:
+                # the runtime names a scene object's site after the object and its root frame
+                name = local_name(quantities.placement_frame(model, host))
+                attachments[child_body] = (
+                    "Site",
+                    f"{local_name(host)}_{name}",
+                    host_frame,
+                    host,
+                    host_frame,
+                )
+            else:
+                attachments[child_body] = (
+                    "Site",
+                    local_name(host_frame),
+                    child_frame,
+                    host,
+                    host_frame,
+                )
 
     return attachments, root
-
-
-def sensor_kind(model, sensor) -> str:
-    """The sensor's kind as the IR names it; empty for a kind codegen does not model."""
-    types = get_node_types(model.graph, sensor)
-    return next((name for uri, name in SENSOR_KINDS.items() if uri in types), "")
 
 
 def cameras(model, hosted, runtime_prefix) -> list:
@@ -260,12 +265,12 @@ def cameras(model, hosted, runtime_prefix) -> list:
             topic = str(graph.value(channels[0], NS_MM_ROS["channel-name"]) or "") or None
             message = str(graph.value(channels[0], NS_MM_ROS["type-name"]) or "") or None
         fov = graph.value(sensor, URI_SENS_PRED_FIELD_OF_VIEW)
-        fov_value = graph.value(fov, URI_QUDT_PRED_VALUE) if fov is not None else None
-        fovy_deg = 45.0
-        if fov_value is not None:
-            fovy_deg = float(fov_value.toPython())
-            if graph.value(fov, URI_QUDT_PRED_UNIT) == URI_QUDT_UNIT_RAD:
-                fovy_deg = math.degrees(fovy_deg)
+        fovy_deg = math.degrees(
+            si(
+                float(graph.value(fov, URI_QUDT_PRED_VALUE).toPython()),
+                graph.value(fov, URI_QUDT_PRED_UNIT),
+            )
+        )
         cameras.append(
             CameraBinding(
                 id=f"{runtime_prefix}{local_name(sensor)}",
@@ -284,19 +289,14 @@ def cameras(model, hosted, runtime_prefix) -> list:
     return cameras
 
 
-def agent_bindings(graph, models: dict) -> list[dict]:
-    """One row per kinematic tree an agent's located models map: the tree, its file and entity."""
-    rows = []
-    for asset_id, asset in models.items():
-        # no location: metadata, not a runtime asset
-        asset_path = get_linked_file_path(graph, asset_id, DCTERMS.source)
-        if asset_path is None:
-            continue
-        rows.extend(
-            {"tree": mapping.target_id, "path": str(asset_path), "entity": mapping.entity or ""}
-            for mapping in get_kinematic_mappings(asset, URI_GEOM_TYPE_KTREE)
-        )
-    return rows
+def mounting(model, attach_by_body, root_body, root_frame) -> tuple:
+    """How an agent's root is mounted: the attach kind and name, then its position and orientation."""
+    attachment = attach_by_body.get(root_body, ("World", "", root_frame, None, None))
+    attach_kind, attach_name, _frame, _parent_body, _parent_frame = attachment
+    position, orientation = quantities.placement_of(
+        model, attachment, quantities.anchor_frame(model)
+    )
+    return attach_kind, attach_name, position, orientation
 
 
 def platform_assembly(model, agent, own: list, hosted: list, attach_by_body) -> AgentAssembly:
@@ -305,10 +305,8 @@ def platform_assembly(model, agent, own: list, hosted: list, attach_by_body) -> 
     root_binding = own[0]
     root_frame = root_frame_of(root_binding["tree"], graph).id
     root_body = body_of_frame(root_frame, graph)
-    attachment = attach_by_body.get(root_body, ("World", "", root_frame, None, None))
-    attach_kind, attach_name, _frame, _parent, _host_frame = attachment
-    position, orientation = quantities.placement_of(
-        model, attachment, quantities.anchor_frame(model)
+    attach_kind, attach_name, position, orientation = mounting(
+        model, attach_by_body, root_body, root_frame
     )
     return AgentAssembly(
         agent=agent,
@@ -322,6 +320,7 @@ def platform_assembly(model, agent, own: list, hosted: list, attach_by_body) -> 
         owned_trees=[binding["tree"] for binding in own],
         serial_chain=None,
         root_body=root_body,
+        root_frame=root_frame,
         chain_root="",
         tip="",
         tool_body="",
@@ -383,32 +382,48 @@ def chain_attachments(path: list, chain_bindings: list, root_binding: dict, hold
     return [attachment for _, attachment in sorted(attachments, key=lambda item: item[0])]
 
 
-def agent_assemblies(model, attach_by_body) -> list[AgentAssembly]:
+def model_name(graph, body) -> str:
+    """The name the model mapping BODY knows it by, as scene-dsl's `mapped_model` states: a
+    mapping of the body names it; a body under a tree's mapping keeps its own name."""
+    mapping = graph.value(None, URI_EXEC_PRED_MAPS, body)
+    entity = graph.value(mapping, URI_EXEC_PRED_MODEL_ENTITY) if mapping is not None else None
+    return str(entity) if entity else local_name(body)
+
+
+@reader
+def agent_assemblies(model) -> list[AgentAssembly]:
     graph = model.graph
     trees, holders = scene_kinematics(model)
-    instance = quantities.scene_instance(model)
-    bound_model_trees = {
-        mapping.target_id
-        for models in instance.agent_models.values()
-        for asset in models.values()
-        for mapping in get_kinematic_mappings(asset, URI_GEOM_TYPE_KTREE)
-    }
-    body_names_by_tree = {
-        tree: {
-            local_name(body)
-            for scene_tree in trees
-            for body in scene_tree.bodies
-            if tree in holders[body]
-        }
-        for tree in bound_model_trees
-    }
-    bindings_by_agent = {
-        agent: agent_bindings(graph, models) for agent, models in instance.agent_models.items()
-    }
-    agent_by_tree = {
-        row["tree"]: agent for agent, rows in bindings_by_agent.items() for row in rows
-    }
+    attach_by_body, _root = fixed_attachments(model)
+    # the runtime names in each mapped tree: a root name two trees share needs a prefix
+    body_names_by_tree = {}
+    for scene_tree in trees:
+        for body in scene_tree.bodies:
+            for tree in holders[body]:
+                if (None, URI_EXEC_PRED_MAPS, tree) in graph:
+                    body_names_by_tree.setdefault(tree, set()).add(model_name(graph, body))
+    # one row per tree an agent's located models map; an unlocated model is metadata
+    bindings_by_agent = {}
+    for agent, models in quantities.scene_instance(model).agent_models.items():
+        rows = bindings_by_agent.setdefault(agent, [])
+        for asset_id, asset in models.items():
+            if graph.value(asset_id, DCTERMS.source) is None:
+                continue
+            path = str(model_path(asset_id, graph))
+            rows.extend(
+                {"tree": mapping.target_id, "path": path, "entity": mapping.entity or ""}
+                for mapping in get_kinematic_mappings(asset, URI_GEOM_TYPE_KTREE)
+            )
+    agent_by_tree = {row["tree"]: agent for agent, rows in bindings_by_agent.items() for row in rows}
     bindings = [row for rows in bindings_by_agent.values() for row in rows]
+    binding_by_tree = {}
+    for row in bindings:
+        binding_by_tree.setdefault(row["tree"], row)
+    rooted_chains = [
+        (scene_tree, chain, holders[chain.root_body])
+        for scene_tree in trees
+        for chain in scene_tree.chains
+    ]
 
     result = []
     for agent, own in bindings_by_agent.items():
@@ -421,12 +436,12 @@ def agent_assemblies(model, attach_by_body) -> list[AgentAssembly]:
         ]
 
         # the agent owning the chain's root drives it
+        own_trees = {binding["tree"] for binding in own}
         serial = next(
             (
                 (scene_tree, chain)
-                for scene_tree in trees
-                for chain in scene_tree.chains
-                if any(binding["tree"] in holders[chain.root_body] for binding in own)
+                for scene_tree, chain, root_holders in rooted_chains
+                if own_trees.intersection(root_holders)
             ),
             None,
         )
@@ -438,19 +453,16 @@ def agent_assemblies(model, attach_by_body) -> list[AgentAssembly]:
             binding for binding in own if binding["tree"] in holders[chain.root_body]
         )
         root_frame, root_body = chain.root_frame, chain.root_body
-        attachment = attach_by_body.get(root_body, ("World", "", root_frame, None, None))
-        attach_kind, attach_name, _frame, _parent, _host_frame = attachment
-        position, orientation = quantities.placement_of(
-            model, attachment, quantities.anchor_frame(model)
+        attach_kind, attach_name, position, orientation = mounting(
+            model, attach_by_body, root_body, root_frame
         )
         tip_binding = next(
-            (binding for binding in bindings if binding["tree"] in holders[chain.tip_body]),
+            (binding_by_tree[tree] for tree in holders[chain.tip_body] if tree in binding_by_tree),
             root_binding,
         )
         tip_frame, tip_body = chain.tip_frame, chain.tip_body
-        duplicate_root = (
-            sum(local_name(root_body) in names for names in body_names_by_tree.values()) > 1
-        )
+        root_name = model_name(graph, root_body)
+        duplicate_root = sum(root_name in names for names in body_names_by_tree.values()) > 1
         runtime_prefix = f"{local_name(root_binding['tree'])}_" if duplicate_root else ""
         child_by_joint = {joint: body for body, joint in scene_tree.parent_joint.items()}
         path = []
@@ -461,20 +473,29 @@ def agent_assemblies(model, attach_by_body) -> list[AgentAssembly]:
             path.append((parent, child, between.frame_on(parent), between.frame_on(child), joint))
         # two arms must not claim each other's models
         chain_bodies = [root_body, tip_body, *(body for edge in path for body in edge[:2])]
-        chain_bindings = [
-            binding
-            for binding in bindings
-            if any(binding["tree"] in holders[body] for body in chain_bodies)
-        ]
+        chain_trees = {tree for body in chain_bodies for tree in holders[body]}
+        chain_bindings = [binding for binding in bindings if binding["tree"] in chain_trees]
         chain_tip_body = root_model_tip(root_body, path, root_binding["tree"], holders)
-        agent_device = next(iter(graph.subjects(EXEC["realizes"], agent)), None)
         agent_key = config_key(model, agent, agent, "")
         hosted_cameras = cameras(model, hosted, runtime_prefix)
+        runtime_ids = {sensor: f"{runtime_prefix}{local_name(sensor)}" for sensor in hosted}
+        mounted_tool = tip_binding is not root_binding
         owners = dict.fromkeys(
             [agent, *(agent_by_tree[binding["tree"]] for binding in chain_bindings)]
         )
         bound = [(owner, "") for owner in owners]
-        bound += [(sensor, f"{runtime_prefix}{local_name(sensor)}") for sensor in hosted]
+        bound += list(runtime_ids.items())
+        realized_by = {
+            bound_node: list(graph.subjects(EXEC["realizes"], bound_node)) for bound_node, _drives in bound
+        }
+        doubly_realized = [local_name(node) for node, realizing in realized_by.items() if len(realizing) > 1]
+        if doubly_realized:
+            raise ConstraintViolation(
+                "platform",
+                f"{', '.join(doubly_realized)} realized by several devices -- one device drives "
+                "each bound element",
+            )
+        agent_device = next(iter(realized_by[agent]), None)
         devices = [
             DeviceBinding(
                 kind=str(graph.value(device, SDO.model) or ""),
@@ -482,7 +503,7 @@ def agent_assemblies(model, attach_by_body) -> list[AgentAssembly]:
                 drives=drives,
             )
             for bound_node, drives in bound
-            for device in itertools.islice(graph.subjects(EXEC["realizes"], bound_node), 1)
+            for device in realized_by[bound_node]
         ]
         result.append(
             AgentAssembly(
@@ -491,22 +512,35 @@ def agent_assemblies(model, attach_by_body) -> list[AgentAssembly]:
                 config_key=agent_key,
                 sensors=[
                     SensorBinding(
-                        id=f"{runtime_prefix}{local_name(sensor)}",
+                        id=runtime_ids[sensor],
                         type=kind,
                         frame=f"{runtime_prefix}{local_name(frame)}",
-                        local_id=local_name(sensor),
                         local_frame=local_name(frame),
-                        config_key=config_key(
-                            model, sensor, agent, f"{runtime_prefix}{local_name(sensor)}"
-                        ),
+                        config_key=config_key(model, sensor, agent, runtime_ids[sensor]),
                         observes=[
                             local_name(observed)
-                            for observed in model.graph.objects(sensor, SOSA.observes)
+                            for observed in graph.objects(sensor, SOSA.observes)
                         ],
+                        model_entities={
+                            local_name(graph.value(mapping, SOSA.observes)): str(
+                                graph.value(mapping, URI_EXEC_PRED_MODEL_ENTITY)
+                            )
+                            for mapping in graph.subjects(URI_EXEC_PRED_MAPS, sensor)
+                            if (mapping, SOSA.observes, None) in graph
+                        },
                     )
                     for sensor in hosted
-                    if (kind := sensor_kind(model, sensor))
-                    and (frame := model.graph.value(sensor, SENSORS.frame)) is not None
+                    if (
+                        kind := next(
+                            (
+                                name
+                                for uri, name in SENSOR_KINDS.items()
+                                if uri in get_node_types(graph, sensor)
+                            ),
+                            "",
+                        )
+                    )
+                    and (frame := graph.value(sensor, SENSORS.frame)) is not None
                 ],
                 cameras=hosted_cameras,
                 devices=devices,
@@ -515,18 +549,15 @@ def agent_assemblies(model, attach_by_body) -> list[AgentAssembly]:
                 owned_trees=[binding["tree"] for binding in chain_bindings],
                 serial_chain=chain.id,
                 root_body=root_body,
-                chain_root=f"{runtime_prefix}{local_name(root_body)}",
-                tip=f"{runtime_prefix}{local_name(chain_tip_body)}",
+                root_frame=root_frame,
+                chain_root=f"{runtime_prefix}{root_name}",
+                tip=f"{runtime_prefix}{model_name(graph, chain_tip_body)}",
                 tool_body=(
-                    f"{runtime_prefix}{local_name(tip_body)}"
-                    if tip_binding is not root_binding
+                    f"{runtime_prefix}{model_name(graph, tip_body)}"
+                    if mounted_tool
                     else ""
                 ),
-                tcp_frame=(
-                    f"{runtime_prefix}{local_name(tip_frame)}"
-                    if tip_binding is not root_binding
-                    else ""
-                ),
+                tcp_frame=f"{runtime_prefix}{local_name(tip_frame)}" if mounted_tool else "",
                 attach_kind=attach_kind,
                 attach_name=attach_name,
                 pos=position,
@@ -534,6 +565,14 @@ def agent_assemblies(model, attach_by_body) -> list[AgentAssembly]:
                 attachments=chain_attachments(path, chain_bindings, root_binding, holders),
             )
         )
+        for sensor in result[-1].sensors:
+            if sensor.type == "ForceTorque" and set(sensor.model_entities) != {"Force", "Torque"}:
+                raise ConstraintViolation(
+                    "platform",
+                    f"force-torque sensor '{sensor.id}' maps model entities for "
+                    f"{', '.join(sensor.model_entities) or 'nothing'} -- the scene's 'map sensor' names the force and the torque "
+                    "sensor that measure it",
+                )
 
     carried = {
         tree
@@ -547,18 +586,25 @@ def agent_assemblies(model, attach_by_body) -> list[AgentAssembly]:
         if assembly.serial_chain is not None or not carried.intersection(assembly.owned_trees)
     ]
 
+    assemblies_by_tree = {}
+    for assembly in kept:
+        for tree in assembly.owned_trees:
+            assemblies_by_tree.setdefault(tree, []).append(assembly)
+
     def hosts(assembly) -> int:
         """How many assemblies this one is mounted on, through the sites the runtime resolves."""
         attachment = attach_by_body.get(assembly.root_body)
-        if attachment is None or attachment[3] is None:
+        if attachment is None:
             return 0
-        parent = attachment[3]
+        _kind, _name, _frame, parent_body, _parent_frame = attachment
+        if parent_body is None:
+            return 0
         host = next(
             (
-                other
-                for other in kept
-                if other is not assembly
-                and any(tree in holders[parent] for tree in other.owned_trees)
+                candidate
+                for parent_tree in holders[parent_body]
+                for candidate in assemblies_by_tree.get(parent_tree, ())
+                if candidate is not assembly
             ),
             None,
         )
@@ -579,18 +625,12 @@ class ChainSetup(NamedTuple):
     sensors: list
     devices: list
     agent: object
+    root_body: URIRef | None
+    root_frame: URIRef | None
+    # the bodies and joints the trees it owns hold
+    owned_elements: frozenset
 
 
-EMPTY_CHAIN_SETUP = ChainSetup(
-    ChainBinding(root="", end="", tip="", tree="", namespace="", name="", joints=[]),
-    HardwareBinding(urdf="", model="", tool_body="", tcp_frame=""),
-    RuntimeBinding(id="", owner=False, prefix="", owned_trees=[], config_key=""),
-    [],
-    [],
-    None,
-)
-
-ROBOT_MODEL_HINTS = (("kinova_gen3", "KinovaGen3"), ("gen3", "KinovaGen3"))
 ROBOT_MODEL_BY_DEVICE = {"KinovaGen3-2F85": "KinovaGen3"}
 
 
@@ -641,10 +681,9 @@ def scene_kinematics(model):
 def agent_cameras(model) -> list:
     """Every camera the model's agents carry, as the runtime renders them: the scene's cameras
     the IR states, for a reader that chooses what to record before a run."""
-    attach_by_body, _root = fixed_attachments(model)
     return [
         camera
-        for assembly in agent_assemblies(model, attach_by_body)
+        for assembly in agent_assemblies(model)
         for camera in assembly.cameras
     ]
 
@@ -668,18 +707,17 @@ def robot_setups(model):
         trees.extend(
             {**tree, "namespace": namespace, "header": header} for tree in build_kdl_trees(document)
         )
-    attach_by_body, _root = fixed_attachments(model)
+    _scene_trees, holders = scene_kinematics(model)
+    chains = {chain["iri"]: (tree, chain) for tree in trees for chain in tree["chains"]}
 
     setups_by_node = {}
-    for assembly in agent_assemblies(model, attach_by_body):
+    for assembly in agent_assemblies(model):
         if assembly.serial_chain is None:
             continue
-        chain = chain_for_iri(trees, str(assembly.serial_chain))
-        if assembly.device:
-            robot_model = ROBOT_MODEL_BY_DEVICE.get(assembly.device, assembly.device)
-        else:
-            low = str(assembly.urdf).lower()
-            robot_model = next((name for hint, name in ROBOT_MODEL_HINTS if hint in low), "")
+        chain = chain_for_iri(chains, str(assembly.serial_chain))
+        owned_trees = set(assembly.owned_trees)
+        # the bound device states the model; with none, only a simulator drives the chain
+        robot_model = ROBOT_MODEL_BY_DEVICE.get(assembly.device, assembly.device)
         setup = ChainSetup(
             chain=ChainBinding(
                 root=assembly.chain_root,
@@ -714,6 +752,11 @@ def robot_setups(model):
             sensors=assembly.sensors,
             devices=assembly.devices,
             agent=assembly.agent,
+            root_body=assembly.root_body,
+            root_frame=assembly.root_frame,
+            owned_elements=frozenset(
+                element for element, trees in holders.items() if owned_trees.intersection(trees)
+            ),
         )
         setups_by_node[assembly.agent] = setup
 
@@ -858,39 +901,35 @@ def place_solver_on_chain(solver, world_index: dict, root_by_segment: dict) -> l
         segment = place_on_chain(solver.chain, item, solver.id, world_fk, world_index)
         if segment is None:
             continue
-        if segment_by_frame.setdefault(item.id, segment) != segment:
+        if segment_by_frame.setdefault(item.uri, segment) != segment:
             raise ConstraintViolation(
                 "geometry",
-                f"'{item.id}' resolves to two segments of the tree solver '{solver.id}' "
-                f"runs on: '{segment_by_frame[item.id]}' and '{segment}'. One name cannot "
-                f"stand for two places in the world model.",
+                f"'{item.uri}' resolves to two segments of the tree solver '{solver.id}' "
+                f"runs on: '{segment_by_frame[item.uri]}' and '{segment}'.",
             )
+        solver.world_index_names[item.uri] = get_valid_var_name(segment)
         if item.uri not in solver.chain.frames and item.uri not in solver.chain.bodies:
-            off_branch.add(item.id)
+            off_branch.add(item.uri)
 
     return [
         {
             "solver_id": solver.runtime.owner_id,
-            "frame_id": frame_id,
+            "frame_id": solver.world_index_names[uri],
             "segment_name": segment,
             "tree_root": (
-                root_by_segment.get(segment, solver.chain.tree_root)
-                if frame_id in off_branch
-                else None
+                root_by_segment.get(segment, solver.chain.tree_root) if uri in off_branch else None
             ),
         }
-        for frame_id, segment in segment_by_frame.items()
+        for uri, segment in segment_by_frame.items()
     ]
 
 
-def runtime_frame(model, frame_node, runtime_prefix, owned_trees):
+def runtime_frame(model, frame_node, runtime_prefix, owned_elements):
     """A scene frame as the runtime names it, prefixed when this solver owns the tree it is in."""
     frame = quantities.frame(model, frame_node)
-    _trees, holders = scene_kinematics(model)
-    owned = any(
-        tree in owned_trees for tree in holders.get(body_of_frame(frame_node, model.graph), ())
-    )
-    return replace(frame, id=f"{runtime_prefix}{frame.id}" if owned else frame.id)
+    if body_of_frame(frame_node, model.graph) in owned_elements:
+        return replace(frame, id=f"{runtime_prefix}{frame.id}")
+    return frame
 
 
 WORLD_OUTPUT_READERS = (
@@ -901,15 +940,12 @@ WORLD_OUTPUT_READERS = (
 )
 
 
-def observes_in_frame(model, node, type_, chain, runtime_prefix, owned_trees, agent=None):
+def observes_in_frame(model, node, type_, setup: ChainSetup):
     """Whether an observation is stated in this solver's reference frame, and in which frame node."""
     graph = model.graph
-    _trees, holders = scene_kinematics(model)
+    chain, owned_elements = setup.chain, setup.owned_elements
     if type_ in quantities.JOINT_QUANTITY_TYPES:
-        joint = graph.value(node, KC_STAT["of-joint"])
-        owned = any(tree in owned_trees for tree in holders.get(joint, ()))
-
-        return owned, None
+        return graph.value(node, KC_STAT["of-joint"]) in owned_elements, None
 
     seen_by = (
         RBDYN_COORD["as-seen-by"]
@@ -922,30 +958,21 @@ def observes_in_frame(model, node, type_, chain, runtime_prefix, owned_trees, ag
     if type_ == RBDYN_COORD.WrenchCoordinate:
         observer = graph.value(node, EST["estimated-by"])
         if observer is not None:
-            return graph.value(observer, AGN["of-agent"]) == agent, frame_node
-        observation = ensure_one_typed_subject_uri(
-            graph, node, SOSA.observedProperty, SOSA.Observation
+            return graph.value(observer, AGN["of-agent"]) == setup.agent, frame_node
+        sensor_frame = quantities.wrench(model, node).sensor_frame
+        on_this_chain = (
+            sensor_frame is not None
+            and body_of_frame(URIRef(sensor_frame.uri), graph) in owned_elements
         )
-        sensor = graph.value(observation, SOSA.madeBySensor) if observation is not None else None
-        sensor_frame = graph.value(sensor, SENSORS.frame) if sensor is not None else None
-        owned = sensor_frame is not None and any(
-            tree in owned_trees for tree in holders.get(body_of_frame(sensor_frame, graph), ())
-        )
-
-        return owned, frame_node
+        return on_this_chain, frame_node
     if frame_node is None:
         return True, frame_node
     frame_body = body_of_frame(frame_node, graph)
-    on_this_chain = any(tree in owned_trees for tree in holders.get(frame_body, ()))
-    prefix = runtime_prefix if on_this_chain else ""
-    if f"{prefix}{local_name(frame_body)}" == chain.root:
+    if frame_body == setup.root_body:
         return True, frame_node
-    if type_ not in (GEOM_COORD.VelocityTwistCoordinate, GEOM_COORD.PoseCoordinate):
-        return False, frame_node
-    # a twist or pose seen by a frame on this chain is this chain's to answer
+    on_this_chain = frame_body in owned_elements
     if on_this_chain:
         return True, frame_node
-    # still ours when the observed thing sits on this chain
     endpoint = (
         quantities.pose(model, node).of
         if type_ == GEOM_COORD.PoseCoordinate
@@ -956,20 +983,19 @@ def observes_in_frame(model, node, type_, chain, runtime_prefix, owned_trees, ag
 
 def runtime_output(model, output, type_, node, frame_node, setup: ChainSetup):
     """One observation with its frames and names rewritten the way the runtime knows them."""
-    runtime = (setup.runtime.prefix, setup.runtime.owned_trees)
+    runtime = (setup.runtime.prefix, setup.owned_elements)
     if type_ in quantities.JOINT_QUANTITY_TYPES:
         return replace(output, joint_name=f"{setup.runtime.prefix}{output.joint_name}")
+    root_frame = setup.root_frame
     if type_ == GEOM_COORD.VelocityTwistCoordinate:
         seen_by = runtime_frame(model, frame_node, *runtime)
-        return replace(output, as_seen_by=seen_by, seen_by_root=seen_by.id == setup.chain.root)
+        return replace(output, as_seen_by=seen_by, seen_by_root=frame_node == root_frame)
     if type_ == GEOM_COORD.PoseCoordinate and frame_node is not None:
         seen_by = runtime_frame(model, frame_node, *runtime)
-        if seen_by.id == setup.chain.root:
-            wrt_node = PoseCoordModel(
-                node, model.graph, coord_policy=recorded_coord_policy
-            ).relation.wrt_id
+        if frame_node == root_frame:
+            wrt_node = URIRef(output.with_respect_to.uri)
             wrt = runtime_frame(model, wrt_node, *runtime)
-            if wrt.id == setup.chain.root:
+            if wrt_node == root_frame:
                 return output
             return replace(output, relative_to_frame=wrt, seen_by_root=True)
         # only wrt == as-seen-by composes as one relative pose
@@ -980,9 +1006,6 @@ def runtime_output(model, output, type_, node, frame_node, setup: ChainSetup):
     if type_ != RBDYN_COORD.WrenchCoordinate:
         return output
 
-    graph = model.graph
-    relation = graph.value(node, RBDYN_COORD["of-wrench"])
-    reference_node = graph.value(relation, RBDYN_ENT["reference-point"])
     if output.estimator is not None:
         renamed = {
             "estimator": replace(
@@ -990,15 +1013,13 @@ def runtime_output(model, output, type_, node, frame_node, setup: ChainSetup):
             )
         }
     else:
-        observation = ensure_one_typed_subject_uri(
-            graph, node, SOSA.observedProperty, SOSA.Observation
-        )
-        sensor_frame_node = graph.value(graph.value(observation, SOSA.madeBySensor), SENSORS.frame)
+        sensor_frame = URIRef(output.sensor_frame.uri) if output.sensor_frame else None
         renamed = {
             "sensor_name": f"{setup.runtime.prefix}{output.sensor_name}",
-            "sensor_frame": runtime_frame(model, sensor_frame_node, *runtime),
+            "sensor_frame": runtime_frame(model, sensor_frame, *runtime),
         }
 
+    reference_node = URIRef(output.reference_point.uri)
     return replace(
         output,
         **renamed,
@@ -1007,16 +1028,6 @@ def runtime_output(model, output, type_, node, frame_node, setup: ChainSetup):
         ),
         as_seen_by=runtime_frame(model, frame_node, *runtime),
     )
-
-
-def body_name(name: str | None) -> str | None:
-    """A frame or link name stripped to the bare body name the backend knows."""
-    if name is None:
-        return None
-    for prefix in ("frame_", "frame-", "link_", "link-"):
-        if name.startswith(prefix):
-            return name[len(prefix) :]
-    return name
 
 
 @dataclass(frozen=True)
@@ -1028,7 +1039,7 @@ class Robots:
     platform_force: list
     schedule_steps: list
 
-    @property
+    @cached_property
     def by_id(self) -> dict:
         """Every solver by its id: how a per-motion slice's `solver_id` is resolved."""
         return {
@@ -1050,39 +1061,33 @@ def chain_observations(model, setup: ChainSetup) -> list:
     An observation stated in no frame is kept only when its own frame is the chain root.
     """
     graph = model.graph
+    root_frame = setup.root_frame
     observations = []
     for type_, read in WORLD_OUTPUT_READERS:
         for observed_node in graph.subjects(RDF.type, type_):
             if (observed_node, RDF.type, SOSA.ObservableProperty) not in graph:
                 continue
-            in_frame, frame_node = observes_in_frame(
-                model,
-                observed_node,
-                type_,
-                setup.chain,
-                setup.runtime.prefix,
-                setup.runtime.owned_trees,
-                agent=setup.agent,
-            )
+            in_frame, frame_node = observes_in_frame(model, observed_node, type_, setup)
             if not in_frame:
                 continue
             output = runtime_output(
                 model, read(model, observed_node), type_, observed_node, frame_node, setup
             )
             frame = output.as_seen_by if isinstance(output, (Pose, SpatialCoordinate)) else None
-            if frame_node is None and frame is not None and frame.id != setup.chain.root:
+            if frame_node is None and frame is not None and URIRef(frame.uri) != root_frame:
                 continue
             observations.append(output)
     return observations
 
 
 def serial_chain_solver(
-    model, node, setup: ChainSetup, derivation, detect_pose_ids
+    model, node, setup: ChainSetup, derivation, detect_pose_ids, observed: list
 ) -> SolverWithInputAndOutput:
     """One serial-chain solver on its agent's chain setup: its drivers, outputs and constraint rows.
 
     Parameters:
         detect_pose_ids: the world poses a detect result writes, dropped from the outputs
+        observed: the world observations the setup's chain answers, from `chain_observations`
     """
     graph = model.graph
     outputs = []
@@ -1091,7 +1096,7 @@ def serial_chain_solver(
         read = next((func for type_, func in WORLD_OUTPUT_READERS if type_ in types), None)
         if read is not None:
             outputs.append(read(model, output_node))
-    family = constraint_handler.solver_algorithm(model, node)
+    family = derivation.algorithm_by_solver[node]
     torque_limit = next(
         (
             limit
@@ -1101,8 +1106,28 @@ def serial_chain_solver(
         ),
         None,
     )
-    # Vereshchagin root acceleration; RNE's opposite-sign gravity is derived later
-    gravity_node = graph.value(node, SLV.gravity)
+    # in the chain root's axes; Vereshchagin takes the root's acceleration, its opposite
+    field = next(graph.subjects(RDF.type, RBDYN_COORD.UniformGravitationalFieldCoordinate), None)
+    if field is None:
+        raise ConstraintViolation(
+            "solver",
+            f"solver '{model.id(node)}' runs a serial chain but the model states no gravity, so its "
+            "dynamics and wrench compensation have no field; state "
+            "'gravity <name> { as-seen-by: <frame> } = (x, y, z) m/s^2' in a shared world block",
+        )
+    placement = quantities.frame_placement(
+        model, setup.root_frame, graph.value(field, RBDYN_COORD["as-seen-by"])
+    )
+    if placement is None:
+        raise ConstraintViolation(
+            "solver",
+            f"solver '{model.id(node)}': nothing places its chain root in the frame gravity is "
+            "stated in, so the field cannot be turned into the root's axes",
+        )
+    _position, root_orientation = placement
+    gravity = Rotation.from_quat(root_orientation).inv().apply(
+        quantities.parse_xyz(model, field)
+    ).tolist()
     # copies: several solver nodes may share one agent's setup
     chain = replace(setup.chain)
     solver = SolverWithInputAndOutput(
@@ -1116,20 +1141,26 @@ def serial_chain_solver(
         devices=setup.devices,
         algorithm=family,
         algorithm_name=family.name,
-        derived_root_acceleration=quantities.parse_xyz(model, gravity_node)
-        if gravity_node
-        else None,
-        gravity_source=model.id(gravity_node) if gravity_node else None,
+        velocity_ik=constraint_handler.velocity_ik(model, node, chain),
+        gravity=gravity,
+        derived_root_acceleration=[-component or 0.0 for component in gravity],
+        gravity_source=model.id(field),
+        root_body_iri=str(setup.root_body) if setup.root_body is not None else "",
+        agent_iri=str(setup.agent) if setup.agent is not None else "",
         torque_saturation=(
             constraint_handler.saturation(model, torque_limit) if torque_limit is not None else None
         ),
     )
-    observed = unique_by_id(chain_observations(model, setup))
     observed_ids = {out.id for out in observed}
     kept = [out for out in solver.output if out.id not in observed_ids]
-    solver.output = [out for out in kept + observed if out.id not in detect_pose_ids]
+    # placing writes indexes, and the readers hand one record to every solver
+    solver.output = deepcopy(
+        [out for out in kept + observed if out.id not in detect_pose_ids]
+    )
+    solver.motion_drivers = deepcopy(solver.motion_drivers)
+    solver.devices = deepcopy(solver.devices)
+    root_axes = {setup.root_frame} if setup.root_frame else set()
     # a direction in a moving frame must be turned into the root's axes
-    root_body = body_name(solver.chain.root)
     for driver in solver.motion_drivers:
         for constraint in (
             *driver.acceleration_constraint,
@@ -1137,7 +1168,7 @@ def serial_chain_solver(
             *driver.cartesian_velocity,
         ):
             constraint.base_aligned = (
-                constraint.as_seen_by is None or body_name(constraint.as_seen_by.id) == root_body
+                constraint.as_seen_by is None or URIRef(constraint.as_seen_by.uri) in root_axes
             )
     solver.constraint_rows = max(
         (
@@ -1162,7 +1193,7 @@ def solvers_in_handler_order(graph, derivation) -> list:
     solver_nodes = []
     for handler in sorted(
         graph.subjects(RDF.type, CSTR_HDL["ConstraintHandler"]),
-        key=lambda node: int(graph.value(node, APP.order, default=Literal(0)).value),
+        key=lambda node: int(graph.value(node, APP.order).value),
     ):
         driven = [plan.solver for plan in derivation.controllers_by_handler.get(handler, ())]
         run = set(graph.objects(handler, CSTR_HDL_EXT["runs-solver"])) - set(driven)
@@ -1196,8 +1227,6 @@ def build_robots(model, schedule, setups, derivation, backend: str, detect_pose_
     """
     graph = model.graph
     steps = []
-    # a solver on an unbound agent falls back to the first declared setup
-    default_setup = next(iter(setups.values()), EMPTY_CHAIN_SETUP)
 
     platform_velocity = []
     for node in graph.subjects(RDF.type, SLV["VelocityCompositionSolver"]):
@@ -1211,9 +1240,24 @@ def build_robots(model, schedule, setups, derivation, backend: str, detect_pose_
         steps.extend(schedule.of([node], OPS_GENERIC + OPS_SOLVER))
 
     serial_chains = []
+    # solvers on one agent share its setup, and so the observations its chain answers
+    observed_by_agent = {}
     for node in solvers_in_handler_order(graph, derivation):
-        setup = setups.get(graph.value(node, AGN["of-agent"]), default_setup)
-        serial_chains.append(serial_chain_solver(model, node, setup, derivation, detect_pose_ids))
+        agent = graph.value(node, AGN["of-agent"])
+        setup = setups.get(agent)
+        if setup is None:
+            raise ConstraintViolation(
+                "solver",
+                f"solver '{model.id(node)}' runs on agent '{agent}', which the scene binds to no "
+                "chain -- a solver drives the chain of the agent it states",
+            )
+        if agent not in observed_by_agent:
+            observed_by_agent[agent] = unique_by_id(chain_observations(model, setup))
+        serial_chains.append(
+            serial_chain_solver(
+                model, node, setup, derivation, detect_pose_ids, observed_by_agent[agent]
+            )
+        )
         driven = graph[
             node : SequencePath(
                 SLV["motion-drivers"], AlternativePath(SLV["cartesian-force"], SLV["joint-force"])
@@ -1224,10 +1268,9 @@ def build_robots(model, schedule, setups, derivation, backend: str, detect_pose_
     platform_force = []
     for node in graph.subjects(RDF.type, SLV["ForceDistributionSolver"]):
         # without its drivers' forces the platform is commanded nothing
+        driven = list(graph[node : SequencePath(SLV["motion-drivers"], SLV["cartesian-force"])])
         forces = tuple(
-            constraint_handler.cartesian_force_specification(model, force)
-            for driver in graph[node : SLV["motion-drivers"]]
-            for force in graph[driver : SLV["cartesian-force"]]
+            constraint_handler.cartesian_force_specification(model, force) for force in driven
         )
         platform_force.append(
             ForceDistributionSolver(
@@ -1235,9 +1278,15 @@ def build_robots(model, schedule, setups, derivation, backend: str, detect_pose_
                 model.id(graph.value(node, SLV["configuration"])),
                 quantities.wrench(model, graph.value(node, SLV["force"])),
                 forces=forces,
+                handlers=tuple(
+                    dict.fromkeys(
+                        model.id(handler)
+                        for driver in graph.objects(node, SLV["motion-drivers"])
+                        for handler in graph.objects(driver, PROV.wasDerivedFrom)
+                    )
+                ),
             )
         )
-        driven = graph[node : SequencePath(SLV["motion-drivers"], SLV["cartesian-force"])]
         steps.extend(schedule.of([node, *driven], OPS_GENERIC + OPS_SOLVER))
 
     for type_, label in UNIMPLEMENTED_PLATFORM_ALGORITHMS:

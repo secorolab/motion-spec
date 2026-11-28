@@ -59,13 +59,17 @@ chain-prepare-block(serial_chain_solvers, solvers) ::= <<
 // One pass per tick, before the FSM is dispatched: every provider is read, the one world model is
 // updated from those readings, and every observation it answers is written. Interleaved with the
 // motions, arm 1 would read forward kinematics from before arm 2 had been read.
-world-state-block(observations, serial_chain_solvers, solvers) ::= <<
+world-state-block(observations, serial_chain_solvers, solvers, world_poses) ::= <<
 <app-chain-provider-update(serial_chain_solvers)>
         robot.world->update(robot.control_cycle);
 <serial_chain_solvers:{solver | <world-to-root(solver)>}; separator="\n"><if(observations)>
 
 <observations:{obs |
-        <solver-output(solvers.(obs.solver_id), solvers.(obs.solver_id), obs.out)>}; separator="\n\n"><endif>
+        <solver-output(solvers.(obs.solver_id), solvers.(obs.solver_id), obs.out)>}; separator="\n\n"><endif><if(world_poses)>
+
+<world_poses:{pose |
+        data.<pose.id> = robot.world->pose(robot.world_<pose.owner>_<pose.wrt>, robot.control_cycle).Inverse()
+            * robot.world->pose(robot.world_<pose.owner>_<pose.of>, robot.control_cycle);}; separator="\n"><endif>
 >>
 
 // The chain root inverted once per runtime: every record on it stands on the same root, so the

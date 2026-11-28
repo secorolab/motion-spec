@@ -3,8 +3,8 @@
 """The scene the runtime assembles: every robot and object with its asset, placement, attachment,
 frames and cameras.
 
-Each reader validates what it reads, at the moment it reads it: procedural geometry a path-less
-object omits, an attachment onto a site its asset does not declare.
+Each reader validates what it reads, at the moment it reads it: an object asset that states no
+file, an attachment onto a site its asset does not declare.
 """
 
 from __future__ import annotations
@@ -13,14 +13,15 @@ from collections import Counter
 from pathlib import Path
 from xml.etree import ElementTree
 
-from motion_spec_dsl.vocab import EXEC, GEOM_ENT, QUDT_SCHEMA
+from motion_spec_dsl.vocab import EXEC, GEOM_ENT, QUDT_SCHEMA, RBDYN_COORD
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import get_node_types
-from rdf_utils.models.prov import get_linked_file_path
 from rdf_utils.models.vocab import URI_GEOM_TYPE_RIGID_BODY
 from rdflib import URIRef
 from rdflib.namespace import DCTERMS, RDF
 from scene_dsl.rdf_parser.kinematics import body_of_frame, get_kinematic_mappings, kinematic_graphs
+from scene_dsl.rdf_parser.mapped_inertia import model_path
+from scipy.spatial.transform import Rotation
 
 from motion_spec.classes.scene import (
     MjcfSceneCamera,
@@ -30,34 +31,55 @@ from motion_spec.classes.scene import (
     MjcfSceneSpec,
 )
 from motion_spec.rdf_parser import quantities
-from motion_spec.rdf_parser.agents import agent_assemblies, fixed_attachments, scene_graph
+from motion_spec.rdf_parser.agents import (
+    agent_assemblies,
+    fixed_attachments,
+    scene_graph,
+    scene_kinematics,
+)
 from motion_spec.rdf_parser.model import local_name, seconds
-from motion_spec.rdf_parser.sampling import unplaced_frames
 
 
 def read_scene(model, trees=()) -> MjcfSceneSpec:
     """The scene: every robot and object with its asset, placement and attachment.
 
-    Geometry comes from the referenced mjcf assets, so procedural geometry fields stay unset and
-    placement between attached frames is coincident.
-
-    Raises:
-        ConstraintViolation: a procedural (path-less) object omits geometry the model must declare.
+    Geometry comes from the referenced mjcf assets, and placement between attached frames is
+    coincident.
     """
     graph = model.graph
-    scene = MjcfSceneSpec()
     context = next(graph.subjects(RDF.type, EXEC.ExecutionContext), None)
-    timestep = graph.value(context, EXEC.timestep) if context is not None else None
-    value = graph.value(timestep, QUDT_SCHEMA.value) if timestep is not None else None
-    if value is not None:
-        scene.timestep_s = seconds(float(value.toPython()), graph.value(timestep, QUDT_SCHEMA.unit))
+    if context is None:
+        raise ConstraintViolation("scene", "the model declares no exec-context, so no timestep")
+    timestep = graph.value(context, EXEC.timestep)
 
     attach_by_body, _root = fixed_attachments(model)
-    name_object_attachments(model, attach_by_body)
     anchor = quantities.anchor_frame(model)
+    # the simulator's world is the anchor's: the field it is built with is the model's, in those axes
+    field = next(graph.subjects(RDF.type, RBDYN_COORD.UniformGravitationalFieldCoordinate), None)
+    if field is None:
+        raise ConstraintViolation(
+            "scene",
+            "the model states no gravity, so the simulator's world has no field -- state "
+            "'gravity <name> { as-seen-by: <frame> } = (x, y, z) m/s^2' in a shared world block",
+        )
+    placement = quantities.frame_placement(model, anchor, graph.value(field, RBDYN_COORD["as-seen-by"]))
+    if placement is None:
+        raise ConstraintViolation(
+            "scene", "nothing places the scene's anchor in the frame gravity is stated in"
+        )
+    _position, anchor_orientation = placement
+    scene = MjcfSceneSpec(
+        timestep_s=seconds(
+            float(graph.value(timestep, QUDT_SCHEMA.value).toPython()),
+            graph.value(timestep, QUDT_SCHEMA.unit),
+        ),
+        gravity=Rotation.from_quat(anchor_orientation).inv().apply(
+            quantities.parse_xyz(model, field)
+        ).tolist(),
+    )
     scene.objects = scene_objects(model, attach_by_body, anchor)
 
-    assemblies = agent_assemblies(model, attach_by_body)
+    assemblies = agent_assemblies(model)
     for assembly in assemblies:
         scene.robots.append(
             MjcfSceneRobot(
@@ -74,9 +96,10 @@ def read_scene(model, trees=()) -> MjcfSceneSpec:
         )
         scene.cameras.extend(assembly.cameras)
 
+    scene_trees, _holders = scene_kinematics(model)
     static_bodies = {
         body.id: body
-        for kgraph in kinematic_graphs(scene_graph(model))
+        for kgraph in kinematic_graphs(scene_graph(model), scene_trees)
         for body in (
             *kgraph.free_bodies.values(),
             *(body for tree in kgraph.trees for body in tree.bodies.values()),
@@ -87,16 +110,6 @@ def read_scene(model, trees=()) -> MjcfSceneSpec:
     expand_vectors(scene)
     # unchecked, the model builds and the scene fails to assemble
     check_attachment_sites(model, assemblies, scene, attach_by_body)
-    for obj in scene.objects:
-        if obj.path:
-            continue
-        missing = [name for name in PROCEDURAL_FIELDS if getattr(obj, name) is None]
-        if missing:
-            raise ConstraintViolation(
-                "scene",
-                f"Procedural scene object '{obj.id}' is missing required field "
-                f"'{missing[0]}'; add it to the .robmot model",
-            )
 
     return scene
 
@@ -112,6 +125,8 @@ def scene_objects(model, attach_by_body: dict, anchor) -> list[MjcfSceneObject]:
     graph = model.graph
     objects = []
     parent_of = {}
+    trees, _holders = scene_kinematics(model)
+    parent_body_of = {child: parent for tree in trees for child, parent in tree.parent.items()}
     for obj, models in quantities.scene_instance(model).object_models.items():
         mapped = [
             (asset_id, mapping.target_id, mapping.entity or "")
@@ -120,8 +135,20 @@ def scene_objects(model, attach_by_body: dict, anchor) -> list[MjcfSceneObject]:
         ]
         if not mapped:
             continue
-        # further mappings are bodies of the same asset: named, not spawned again
-        asset, body, _entity = mapped[0]
+        # the body the others hang from is spawned; the rest are named, not spawned again
+        mapped_bodies = {mapped_body for _asset, mapped_body, _entity in mapped}
+        roots = [
+            (asset_id, mapped_body)
+            for asset_id, mapped_body, _entity in mapped
+            if parent_body_of.get(mapped_body) not in mapped_bodies
+        ]
+        if len(roots) != 1:
+            raise ConstraintViolation(
+                "scene",
+                f"scene object '{local_name(obj)}' maps {len(roots)} bodies none of its other "
+                "bodies hang from -- one is spawned and the rest move with it",
+            )
+        asset, body = roots[0]
         object_id = local_name(obj)
         attachment = attach_by_body.get(body, ("World", "", body, None, None))
         attach_kind, attach_name, _frame, parent, _host_frame = attachment
@@ -130,16 +157,16 @@ def scene_objects(model, attach_by_body: dict, anchor) -> list[MjcfSceneObject]:
             (None, None) if drawn else quantities.placement_of(model, attachment, anchor)
         )
         parent_of[local_name(body)] = local_name(parent) if parent is not None else None
+        if graph.value(asset, DCTERMS.source) is None:
+            raise ConstraintViolation("scene", f"asset '{asset}' states no file")
         try:
-            asset_path = get_linked_file_path(graph, asset, DCTERMS.source)
+            asset_path = model_path(asset, graph)
         except ImportError as missing:
             raise RuntimeError(
                 f"asset '{asset}' is in a ROS package, which cannot be located without ROS on the "
                 f"path: source /opt/ros/$ROS_DISTRO/setup.bash (and the workspace's own setup) in "
                 f"the shell this is running from, then try again"
             ) from missing
-        if asset_path is None:
-            raise ConstraintViolation("scene", f"asset '{asset}' states no file")
         objects.append(
             MjcfSceneObject(
                 id=object_id,
@@ -157,9 +184,9 @@ def scene_objects(model, attach_by_body: dict, anchor) -> list[MjcfSceneObject]:
                 draw_base_pos=drawn.base_pos if drawn else None,
                 draw_base_quat=drawn.base_quat if drawn else None,
                 secondary_bodies={
-                    str(other): f"{object_id}_{entity}"
-                    for _asset, other, entity in mapped[1:]
-                    if entity
+                    str(secondary_body): f"{object_id}_{entity}"
+                    for _asset, secondary_body, entity in mapped
+                    if secondary_body != body and entity
                 },
             )
         )
@@ -183,7 +210,7 @@ def scene_frames(model, objects: list, static_bodies: dict, trees) -> list[MjcfS
     # a site name carries its body only on a clash
     counts = Counter(local_name(frame) for _body, frame in marked)
     drawn_frames = {
-        entry["iri"]: (tree["cpp_name"], entry) for tree in trees for entry in unplaced_frames(tree)
+        entry["iri"]: (tree["cpp_name"], entry) for tree in trees for entry in tree["unplaced_frames"]
     }
     for body, frame in marked:
         name = local_name(frame)
@@ -268,20 +295,11 @@ def static_cameras(model, scene: MjcfSceneSpec, static_bodies: dict, anchor) -> 
 
 
 def expand_vectors(scene: MjcfSceneSpec) -> None:
-    """Expand the placement of every robot, attachment and object into its components, and the
-    geometry a procedural object states.
-    """
-    for robot in scene.robots:
-        for item in (robot, *robot.attachments):
-            expand_placement(item)
-    for obj in scene.objects:
-        expand_placement(obj)
-        obj.has_path = bool(obj.path)
-        if obj.has_path:
-            continue
-        for name, components, default in PROCEDURAL_VECTORS:
-            if getattr(obj, name) is not None:
-                expand_vector(obj, name, components, default)
+    """Expand the placement of every robot, attachment and object into its components."""
+    placed = [item for robot in scene.robots for item in (robot, *robot.attachments)]
+    for item in [*placed, *scene.objects]:
+        for name, components, default in PLACEMENT_VECTORS:
+            expand_vector(item, name, components, default)
 
 
 def check_attachment_sites(model, assemblies, scene: MjcfSceneSpec, attach_by_body: dict) -> None:
@@ -291,14 +309,15 @@ def check_attachment_sites(model, assemblies, scene: MjcfSceneSpec, attach_by_bo
     Raises:
         ConstraintViolation: the asset declares no site of the attachment frame's name.
     """
+    object_by_body = {item.body_iri: item for item in scene.objects}
     for assembly, robot in zip(assemblies, scene.robots):
         if robot.attach_kind != "Site":
             continue
-        parent = attach_by_body[assembly.root_body][3]
-        obj = next((item for item in scene.objects if item.body_iri == str(parent)), None)
+        _kind, _name, _frame, parent_body, _parent_frame = attach_by_body[assembly.root_body]
+        obj = object_by_body.get(str(parent_body))
         if obj is None or not obj.path or not (asset := Path(obj.path)).is_file():
             continue
-        site = local_name(quantities.placement_frame(model, parent))
+        site = local_name(quantities.placement_frame(model, parent_body))
         declared = [
             name
             for element in ElementTree.parse(asset).iter("site")
@@ -324,47 +343,10 @@ def hosts_first(objects: list, parent_of: dict) -> list:
     return sorted(objects, key=lambda obj: hosts(obj.body))
 
 
-def name_object_attachments(model, attach_by_body) -> None:
-    """Rename an attachment onto a scene object after the object, as the runtime addresses it."""
-    object_ids_by_body = {
-        mapping.target_id: local_name(obj)
-        for obj, models in quantities.scene_instance(model).object_models.items()
-        for asset in models.values()
-        for mapping in get_kinematic_mappings(asset, URI_GEOM_TYPE_RIGID_BODY)
-    }
-    for body, (kind, _name, _frame, parent_body, host_frame) in attach_by_body.items():
-        if kind != "Site" or parent_body not in object_ids_by_body:
-            continue
-        # the root frame: the one the placement is composed against
-        name = local_name(quantities.placement_frame(model, parent_body))
-        attach_by_body[body] = (
-            kind,
-            # the runtime names the object after the body it maps
-            f"{local_name(parent_body)}_{name}",
-            host_frame,
-            parent_body,
-            host_frame,
-        )
-
-
 PLACEMENT_VECTORS = (
     ("pos", ("x", "y", "z"), None),
     ("quat", ("x", "y", "z", "w"), [0.0, 0.0, 0.0, 1.0]),
 )
-PROCEDURAL_VECTORS = (
-    ("size", ("x", "y", "z"), None),
-    ("color", ("r", "g", "b", "a"), None),
-    ("friction", ("slide", "torsion", "roll"), None),
-)
-PROCEDURAL_FIELDS = ("size", "color", "friction", "shape", "mass")
-
-
-def expand_placement(item) -> None:
-    """Expand an item's position and orientation into their components; unset, the origin and
-    the identity.
-    """
-    for name, components, default in PLACEMENT_VECTORS:
-        expand_vector(item, name, components, default)
 
 
 def expand_vector(item, name: str, components, default) -> None:

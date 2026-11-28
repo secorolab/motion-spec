@@ -21,7 +21,6 @@ def apply_fsm_wiring(motions, fsm, solvers) -> dict:
             motion names no hold motion, or an unknown one.
     """
     if not fsm:
-        # without an FSM, a motion with no until is never left
         stuck = [motion.id for motion in motions if not motion.has_until_condition]
         if stuck:
             raise ConstraintViolation(
@@ -38,18 +37,20 @@ def apply_fsm_wiring(motions, fsm, solvers) -> dict:
             "start_state": None,
             "step_event": None,
             "step_transitions": [],
+            "start_holds": [],
         }
 
     namespace = fsm["name"].lower()
     event_by_uri = {uri: token for token, uri in fsm["event_uris"].items()}
     step_event = "E_STEP" if "E_STEP" in fsm["event_uris"] else None
-    state_by_event, outgoing, fired_by_state, step_transitions = fsm_edges(fsm, step_event)
+    states_by_event, outgoing, fired_by_state, step_transitions = fsm_edges(fsm, step_event)
     meta = {
         "cpp_namespace": namespace,
         "header": f"{fsm['name']}.hpp",
         "start_state": fsm["start_state"],
         "step_event": step_event,
         "step_transitions": step_transitions,
+        "start_holds": start_holds(motions, solvers),
     }
     bind_run_states(motions, fsm, namespace, meta)
     wire_retare_events(solvers, event_by_uri, namespace)
@@ -58,7 +59,7 @@ def apply_fsm_wiring(motions, fsm, solvers) -> dict:
     for motion in motions:
         units_by_motion.setdefault(motion.motion_id, []).append(motion)
     for motion in motions:
-        wire_motion_events(motion, event_by_uri, namespace, state_by_event, units_by_motion)
+        wire_motion_events(motion, event_by_uri, namespace, states_by_event, units_by_motion)
 
     for motion in motions:
         motion.reentry_events = list(fired_by_state.get(motion.fsm_state, ()))
@@ -102,25 +103,56 @@ def apply_fsm_wiring(motions, fsm, solvers) -> dict:
     return meta
 
 
+def start_holds(motions, solvers) -> list:
+    """What holds each serial chain before the first transition, when no motion has staged a
+    command yet: the slice of the first motion driving that chain."""
+    solver_by_id = {solver.id: solver for solver in solvers}
+    held = set()
+    holds = []
+    for motion in motions:
+        for chain_slice in motion.serial_chain_solvers:
+            chain = solver_by_id[chain_slice.solver_id].chain
+            if (chain.root, chain.tip) in held:
+                continue
+            held.add((chain.root, chain.tip))
+            holds.append(chain_slice)
+    return holds
+
+
 def fsm_edges(fsm, step_event) -> tuple[dict, dict, dict, list]:
     """Read the FSM's reactions as edges: the state each event leaves, each state's successors,
     the events a self-transition fires per state, and the transitions the step event takes.
     """
-    transitions = {row["id"]: row for row in fsm.get("transitions_table", [])}
+    transitions = {row["id"]: row for row in fsm["transitions_table"]}
     # a transition no reaction names is not an edge
-    state_by_event, outgoing, fired_by_state, step_transitions = {}, {}, {}, []
+    states_by_event, outgoing, fired_by_state, step_transitions = {}, {}, {}, []
     for reaction in fsm["reactions_table"]:
-        transition = transitions.get(reaction["do_transition"])
-        if transition is None:
-            continue
+        transition = transitions[reaction["do_transition"]]
         source, target = transition["from_state"], transition["to_state"]
-        state_by_event[reaction["when_event"]] = source
+        states_by_event.setdefault(reaction["when_event"], set()).add(source)
         outgoing.setdefault(source, set()).add(target)
         if source == target:
             fired_by_state.setdefault(source, set()).update(reaction["fires_events"])
         if reaction["when_event"] == step_event:
             step_transitions.append({"from": source, "to": target})
-    return state_by_event, outgoing, fired_by_state, step_transitions
+    return states_by_event, outgoing, fired_by_state, step_transitions
+
+
+def event_source_state(states_by_event: dict, event_name: str, motion) -> str | None:
+    """The one state EVENT_NAME leaves, or None when no reaction consumes it.
+
+    Raises:
+        ConstraintViolation: the event leaves several states, so the motion it ends or gates
+            cannot tell which state it runs in.
+    """
+    states = states_by_event.get(event_name, set())
+    if len(states) > 1:
+        raise ConstraintViolation(
+            "coordination",
+            f"motion '{motion.id}' watches event '{event_name}', which leaves states "
+            f"{', '.join(states)} -- its monitor's event names one state",
+        )
+    return next(iter(states), None)
 
 
 def bind_run_states(motions, fsm, namespace, meta: dict) -> None:
@@ -134,13 +166,8 @@ def bind_run_states(motions, fsm, namespace, meta: dict) -> None:
     for motion in motions:
         if not motion.runs_in_state:
             continue
-        state = state_by_uri.get(motion.runs_in_state)
-        if state is None:
-            raise ConstraintViolation(
-                "coordination",
-                f"motion '{motion.id}' says it runs in '{motion.runs_in_state}', which the FSM "
-                f"'{namespace}' does not declare as a state.",
-            )
+        # textX resolves `runs-in` against the FSM's declared states
+        state = state_by_uri[motion.runs_in_state]
         motion.fsm_state = state
         if state != fsm["end_state"]:
             continue
@@ -181,7 +208,7 @@ def wire_retare_events(solvers, event_by_uri: dict, namespace) -> None:
 
 
 def wire_motion_events(
-    motion, event_by_uri: dict, namespace, state_by_event: dict, units_by_motion: dict
+    motion, event_by_uri: dict, namespace, states_by_event: dict, units_by_motion: dict
 ) -> None:
     """Wire MOTION's snapshot triggers and monitors to the FSM's events, binding the motion to the
     state its until/while events leave and its WHEN monitors to their hold motions.
@@ -191,8 +218,6 @@ def wire_motion_events(
             monitor's hold is missing or ambiguous (see `gate_when_monitor`).
     """
     for snapshot in motion.snapshots:
-        if not snapshot.trigger_event:
-            continue
         trigger = event_by_uri.get(snapshot.trigger_event)
         if trigger is None:
             raise ConstraintViolation(
@@ -206,13 +231,22 @@ def wire_motion_events(
         event_name = wire_monitor_event(monitor, event_by_uri, namespace)
         if event_name is None:
             continue
-        state = state_by_event.get(event_name)
+        state = event_source_state(states_by_event, event_name, motion)
+        if state and motion.fsm_state and state != motion.fsm_state:
+            raise ConstraintViolation(
+                "coordination",
+                f"motion '{motion.id}' runs in '{motion.fsm_state}', but its monitor "
+                f"'{monitor.id}' fires '{event_name}', which leaves '{state}' -- a motion's "
+                "monitors end the one state it runs in",
+            )
         if state and not motion.fsm_state:
             motion.fsm_state = state
     for monitor in motion.when_monitors:
         event_name = wire_monitor_event(monitor, event_by_uri, namespace)
         if event_name is not None:
-            gate_when_monitor(motion, monitor, state_by_event.get(event_name), units_by_motion)
+            gate_when_monitor(
+                motion, monitor, event_source_state(states_by_event, event_name, motion), units_by_motion
+            )
 
 
 def gate_when_monitor(motion, monitor, state, units_by_motion: dict) -> None:

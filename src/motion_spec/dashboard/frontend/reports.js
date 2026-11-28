@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de)
 
-/** A run's verdict: per motion, what was reached, held, fired and left. */
+/** A run's traceback: the top-down questions over the run's memory, and its stays in a state.
+ * The verdicts are the acceptance test's own, so none are shown here. */
 
 import { table } from "./components.js";
 import { $, api, seconds } from "./core.js";
@@ -21,69 +22,57 @@ function section(title, note, body) {
   return box;
 }
 
-function jumpLink(label, frame, motion = null, constraint = null) {
+// a time on the run's clock, opening the replay there (and zooming to an interval's end)
+function jumpLink(t, period, until = null) {
   const button = document.createElement("button");
   button.className = "report-jump";
-  button.textContent = label;
-  button.title = `Open replay at frame ${frame}`;
-  button.onclick = () => jumpToFinding(frame, motion, constraint);
+  button.textContent = until == null ? seconds(t) : `${seconds(t)} – ${seconds(until)}`;
+  const frame = Math.round(t / period);
+  button.title = `Open the replay at frame ${frame}`;
+  button.onclick = () =>
+    jumpToFinding(frame, null, null, until == null ? null : Math.round(until / period));
   return button;
 }
 
-function renderVerdict(data) {
-  const rows = data.motions.flatMap((motion) => {
-    const at = (frame) => seconds((frame - motion.window[0]) * data.period_s);
-    const jump = (row, frame) =>
-      jumpLink(
-        frame === null ? "never — inspect motion" : at(frame),
-        frame ?? motion.window[0],
-        motion.motion,
-        row.id,
-      );
-    return [
-      ...motion.constraints.map((row) => [
-        motion.motion,
-        row.id,
-        row.kind,
-        row.kind === "goal" ? jump(row, row.first_satisfied) : "—",
-        row.kind === "goal" && row.active
-          ? `${Math.round((100 * row.satisfied) / row.active)} %`
-          : "—",
-        row.kind === "goal" ? String(row.losses) : "—",
-        row.kind === "monitor" ? jump(row, row.fired) : "—",
-      ]),
-      ...motion.exits.map((exit) => [
-        motion.motion,
-        "→ " + exit.to_state,
-        "exit",
-        jumpLink(at(exit.frame), exit.frame),
-        "—",
-        "—",
-        [...exit.events, ...exit.monitors].join(", ") || "—",
-      ]),
-    ];
-  });
-  const goals = data.motions.flatMap((motion) =>
-    motion.constraints.filter((row) => row.kind === "goal"),
+// an answer cell: a time links into the replay, an IRI shows its name with the IRI as a tooltip
+function cellNode(column, cell, period) {
+  if (["t", "from", "to", "begin", "end"].includes(column) && typeof cell.text === "number")
+    return jumpLink(cell.text, period);
+  const span = document.createElement("span");
+  span.textContent = typeof cell.text === "number" ? String(+cell.text.toFixed(4)) : cell.text;
+  if (cell.iri) span.title = cell.iri;
+  return span;
+}
+
+function renderQuestions(data) {
+  return data.questions.map((question) =>
+    section(
+      question.id,
+      `${question.text} · ${question.rows.length}`,
+      question.rows.length
+        ? table(
+            question.columns,
+            question.rows.map((row) =>
+              row.map((cell, i) => cellNode(question.columns[i], cell, data.period_s)),
+            ),
+          )
+        : null,
+    ),
   );
-  const unreached = goals.filter((row) => row.first_satisfied === null).length;
-  const lost = goals.filter((row) => row.losses > 0).length;
-  const note = !goals.length
-    ? "no goal constraints recorded"
-    : `${goals.length - unreached} of ${goals.length} goals reached` +
-      (lost ? `, ${lost} lost after reaching` : "");
-  const box = section(
-    "verdict",
-    note,
-    rows.length
-      ? table(
-          ["motion", "constraint", "kind", "reached / left at", "held", "lost", "fired / via"],
-          rows,
-        )
-      : null,
+}
+
+function renderPhases(data) {
+  const rows = data.phases.map((phase) => [
+    phase.plans.map((plan) => plan.text).join(" · "),
+    jumpLink(phase.begin, data.period_s, phase.end),
+    seconds(phase.end - phase.begin),
+    phase.entered_by || "—",
+  ]);
+  return section(
+    "phases",
+    `${rows.length} stays in a state`,
+    rows.length ? table(["state · motion", "from – to", "for", "entered by"], rows) : null,
   );
-  box.open = true;
-  return box;
 }
 
 export async function showReports(runPath) {
@@ -92,13 +81,14 @@ export async function showReports(runPath) {
   panel.dataset.run = runPath;
   panel.replaceChildren();
   try {
-    panel.append(renderVerdict(await api(`/api/run/verdict?path=${encodeURIComponent(runPath)}`)));
+    const data = await api(`/api/run/traceback?path=${encodeURIComponent(runPath)}`);
+    panel.append(...renderQuestions(data), renderPhases(data));
   } catch (error) {
     panel.dataset.run = "";
     panel.append(
       Object.assign(document.createElement("p"), {
         className: "path",
-        textContent: `verdict unavailable: ${error.message}`,
+        textContent: `traceback unavailable: ${error.message}`,
       }),
     );
   }

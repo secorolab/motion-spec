@@ -16,6 +16,7 @@ from rdf_utils.namespace import NS_MM_QUDT_QTY
 from rdflib import Dataset, URIRef
 from scene_dsl.rdf_parser.vocab import NS_MM_ROS
 
+from motion_spec.classes.bindings import Joint
 from motion_spec.classes.dynamics import JointQuantity
 from motion_spec.classes.geometry import Frame, Point, Pose, Wrench
 from motion_spec.classes.handlers import LevelMonitor
@@ -224,7 +225,7 @@ def test_a_joint_the_chain_does_not_articulate_is_still_published(reporter: str)
     chain = SimpleNamespace(
         id="r1_solver",
         runtime=SimpleNamespace(owner=True, prefix="r1_"),
-        chain=SimpleNamespace(joints=["j1"], tree_root="world_tree/world_body"),
+        chain=SimpleNamespace(joints=[Joint("j1", "https://example.test/r1/j1")], tree_root="world_tree/world_body"),
         joint_space_samples=[
             {"id": f"arm_{channel}_r1_j1", "channel": channel, "index": 0}
             for channel in ("q", "qd", "tau_ctrl")

@@ -118,7 +118,7 @@ inline const toml::table &section(const toml::table &config, const std::string &
     \}
     return *node->as_table();
 \}
-<if(resources.device_kinds.("KinovaGen3") || resources.device_kinds.("KinovaGen3-2F85") || resources.device_kinds.("Robotiq2F85") || resources.device_kinds.("RobotiqFT300s"))>
+<if(resources.device_kinds.("KinovaGen3") || resources.device_kinds.("KinovaGen3-2F85") || resources.device_kinds.("Robotiq2F85") || resources.device_kinds.("RobotiqFT300s") || resources.by_kind.mobile_base)>
 
 <config-required()>
 <endif>
@@ -144,7 +144,7 @@ inline const toml::table &section(const toml::table &config, const std::string &
 <endif>
 <if(resources.by_kind.mobile_base)>
 
-<config-platform()>
+<config-platform(resources.by_kind.mobile_base.drives)>
 <endif>
 <if(configuration.config_poses)>
 
@@ -290,7 +290,7 @@ inline KDL::Frame pose(const toml::table &config, const std::string &key) {
 \}
 >>
 
-config-platform() ::= <<
+config-platform(drives) ::= <<
 // An optional numeric array: absent means the built-in default stands, present must match it
 // in length -- a base with four drives cannot be handed three wheel diameters.
 inline std::vector\<double\> doubles_or(const toml::table &table, const std::string &key,
@@ -321,12 +321,11 @@ inline std::vector\<double\> doubles_or(const toml::table &table, const std::str
 struct Platform {
     // Effective rolling diameter, per wheel (two per drive) [m]. Smaller than the geometric
     // diameter by however far the tyre sinks into the contact under the platform's weight.
-    std::vector\<double\> wheel_diameter{0.105, 0.105, 0.105, 0.105, 0.105, 0.105, 0.105, 0.105};
+    std::vector\<double\> wheel_diameter{<drives:{drive |0.105, 0.105}; separator=", ">};
     // Platform-wrench weight (3x3), per-drive force weight (2x2 each), pivot-alignment weight.
     std::vector\<double\> w_platform{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
-    std::vector\<double\> w_drive{1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0,
-                               1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0};
-    std::vector\<double\> w_align{1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0};
+    std::vector\<double\> w_drive{<drives:{drive |1.0, 0.0, 0.0, 1.0}; separator=", ">};
+    std::vector\<double\> w_align{<drives:{drive |1.0, 1.0}; separator=", ">};
 };
 
 inline Platform platform(const toml::table &config, const std::string &key) {
@@ -338,6 +337,32 @@ inline Platform platform(const toml::table &config, const std::string &key) {
     out.w_platform = doubles_or(entry, "w_platform", out.w_platform, key);
     out.w_drive = doubles_or(entry, "w_drive", out.w_drive, key);
     out.w_align = doubles_or(entry, "w_align", out.w_align, key);
+    return out;
+\}
+
+// The fieldbus the drives are reached over: which network interface, and each drive's position
+// on the bus -- facts of the wiring, which no model states.
+struct Ethercat {
+    std::string interface;
+    std::vector\<int\> slave_index;
+};
+
+inline Ethercat ethercat(const toml::table &config, const std::string &key, int num_drives) {
+    const toml::table &entry = section(config, key);
+    Ethercat out;
+    out.interface = required_string(entry, "interface", key);
+    const toml::array *indices = entry["slave_index"].as_array();
+    if (!indices || static_cast\<int\>(indices->size()) != num_drives) {
+        throw std::runtime_error("robot config [" + key + "] 'slave_index' needs " +
+                                 std::to_string(num_drives) + " integers, one per drive");
+    \}
+    for (const auto &index : *indices) {
+        const auto value = index.value\<int\>();
+        if (!value) {
+            throw std::runtime_error("robot config [" + key + "] 'slave_index' is not integral");
+        \}
+        out.slave_index.push_back(*value);
+    \}
     return out;
 \}
 >>

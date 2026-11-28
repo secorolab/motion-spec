@@ -11,8 +11,14 @@ from dataclasses import dataclass, field
 
 from rdflib import URIRef
 
-from motion_spec.classes.base import INTERNAL
 
+@dataclass
+class Joint:
+    """A joint: the name the runtime knows it by, and which joint it is -- two grippers declare
+    the same local names."""
+
+    name: str
+    iri: str
 
 @dataclass
 class ChainBinding:
@@ -25,22 +31,22 @@ class ChainBinding:
     tree: str
     namespace: str
     name: str
-    joints: list[str]
-    frames: dict = field(default_factory=dict, metadata=INTERNAL)
-    bodies: dict = field(default_factory=dict, metadata=INTERNAL)
+    joints: list[Joint]
+    frames: dict = field(default_factory=dict)
+    bodies: dict = field(default_factory=dict)
     tip_segment: int = 0
     joint_segments: list[str] = field(default_factory=list)
     world_root: str = ""
     world_tip: str = ""
     tree_root: str = ""
-    world_segments: dict = field(default_factory=dict, metadata=INTERNAL)
+    world_segments: dict = field(default_factory=dict)
 
 
 @dataclass
 class HardwareBinding:
     """The hardware asset a solver's chain is built from."""
 
-    urdf: str = field(metadata=INTERNAL)
+    urdf: str
     model: str
     tool_body: str
     tcp_frame: str
@@ -59,7 +65,7 @@ class WorldPort:
     mapping: str
     slot: int
     owner_id: str = ""
-    iri: str = field(default="", metadata=INTERNAL)
+    iri: str = field(default="")
     type: str = field(default="WorldPort")
 
 
@@ -70,7 +76,7 @@ class RuntimeBinding:
     id: str
     owner: bool
     prefix: str
-    owned_trees: list = field(metadata=INTERNAL)
+    owned_trees: list
     config_key: str
     owner_id: str = ""
     command_mode: str | None = "torque"
@@ -83,10 +89,11 @@ class SensorBinding:
     id: str
     type: str
     frame: str
-    local_id: str
     local_frame: str
     config_key: str = ""
     observes: list[str] = field(default_factory=list)
+    # the simulator's entity measuring each observed quantity, as the scene maps it
+    model_entities: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

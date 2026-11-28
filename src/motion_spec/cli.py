@@ -1033,7 +1033,6 @@ def run(
             run_dir,
             source_dir=generation / "generated",
             executable=executable,
-            run_id=run_id,
             cwd=cwd,
             record=list(record),
             record_log=not no_log,
@@ -1234,12 +1233,12 @@ def recorded_generation(generation: Path) -> tuple:
         )
         for package, version in provenance.subject_objects(SDO.softwareVersion)
     }
-    # inputs: hashed files no activity generated and no tool wrote
+    # inputs: the hashed files the generation used and did not itself generate
     inputs = {}
     for entity, digest in provenance.subject_objects(DCTERMS.identifier):
-        if (entity, PROV.wasGeneratedBy, None) in provenance or (
+        if (None, PROV.used, entity) not in provenance or (
             entity,
-            PROV.wasAttributedTo,
+            PROV.wasGeneratedBy,
             None,
         ) in provenance:
             continue

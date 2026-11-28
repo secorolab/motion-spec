@@ -15,27 +15,16 @@ from motion_spec_dsl.vocab import (
     GEOM_OP,
     RBDYN_COORD,
     RBDYN_OP,
-    SIM,
     SLV,
     TIME,
 )
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import get_node_types
-from rdflib.namespace import PROV, RDF
 from scene_dsl.rdf_parser.kinematics import body_of_frame
 
 from motion_spec.classes.handlers import Perturbation
+from motion_spec.rdf_parser.agents import model_name
 from motion_spec.rdf_parser.model import local_name
-
-
-def nodes(model, handler_node) -> list:
-    """Every perturbation the handler arms."""
-    graph = model.graph
-    return [
-        node
-        for node in graph.subjects(RDF.type, SIM["Perturbation"])
-        if (node, PROV.wasDerivedFrom, handler_node) in graph
-    ]
 
 
 def wrench_node(model, node):
@@ -48,15 +37,6 @@ def wrench_node(model, node):
     return wrench
 
 
-def compose_ops(model, node) -> set:
-    """The op nodes writing the perturbation's wrench: one per authored component, or the sum
-    that folds them. Walking back from these picks up the magnitudes and directions they read.
-    """
-    graph = model.graph
-    wrench = wrench_node(model, node)
-    return {*graph.subjects(RBDYN_OP["wrench"], wrench), *graph.subjects(RBDYN_OP["out"], wrench)}
-
-
 def gate_constraints(model, node) -> tuple[list, bool]:
     """The constraints opening the perturbation's window, and whether any of them suffices.
 
@@ -66,9 +46,10 @@ def gate_constraints(model, node) -> tuple[list, bool]:
     graph = model.graph
     held = list(graph.objects(node, CSTR_EXT["has-constraint"]))
     if len(held) == 1:
-        inner = list(graph.objects(held[0], CSTR_EXT["has-constraint"]))
-        if inner:
-            return inner, CSTR_EXT["ConstraintDisjunction"] in get_node_types(graph, held[0])
+        types = get_node_types(graph, held[0])
+        is_disjunction = CSTR_EXT["ConstraintDisjunction"] in types
+        if is_disjunction or CSTR_EXT["ConstraintConjunction"] in types:
+            return list(graph.objects(held[0], CSTR_EXT["has-constraint"])), is_disjunction
     return held, False
 
 
@@ -116,7 +97,7 @@ def read(model, node, chains) -> Perturbation:
 
     for _, solver in chains:
         if str(body) in (solver.chain.world_segments or {}):
-            body_name = f"{solver.runtime.prefix}{local_name(body)}"
+            body_name = f"{solver.runtime.prefix}{model_name(graph, body)}"
             break
     else:
         raise ConstraintViolation(
@@ -133,7 +114,7 @@ def read(model, node, chains) -> Perturbation:
         )
     frame_body = body_of_frame(frame, graph)
     for slice_id, solver in chains:
-        if solver.chain.root == f"{solver.runtime.prefix}{local_name(frame_body)}":
+        if solver.root_body_iri == str(frame_body):
             robot_id = slice_id
             break
     else:

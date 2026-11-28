@@ -9,7 +9,6 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
-from motion_spec.classes.base import INTERNAL
 from motion_spec.classes.qudt import Provenance, Quantity, QuantityKind, Unit
 
 
@@ -38,7 +37,7 @@ class Point:
     """A named point, such as a frame origin."""
 
     id: str
-    uri: str = field(default="", metadata=INTERNAL)
+    uri: str = field(default="")
     segment: int | None = None
     offset: dict | None = None
     type: str = field(default="Point")
@@ -49,7 +48,7 @@ class Frame:
     """A named reference frame."""
 
     id: str
-    uri: str = field(default="", metadata=INTERNAL)
+    uri: str = field(default="")
     segment: int | None = None
     offset: dict | None = None
     type: str = field(default="Frame")
@@ -60,7 +59,7 @@ class SimplicialComplex:
     """A geometric body."""
 
     id: str
-    uri: str = field(default="", metadata=INTERNAL)
+    uri: str = field(default="")
     segment: int | None = None
     type: str = field(default="SimplicialComplex")
 
@@ -70,9 +69,9 @@ class Direction:
     """A unit-direction quantity."""
 
     id: str
-    quantity_kind: list[QuantityKind] = field(metadata=INTERNAL)
+    quantity_kind: list[QuantityKind]
     as_seen_by: Frame
-    unit: list[Unit] = field(metadata=INTERNAL)
+    unit: list[Unit]
     direction: list[float] | None
     type: str = field(default="Direction")
 
@@ -83,10 +82,10 @@ class Position:
 
     id: str
     of: Point | None
-    with_respect_to: Point | None = field(metadata=INTERNAL)
-    quantity_kind: QuantityKind = field(metadata=INTERNAL)
+    with_respect_to: Point | None
+    quantity_kind: QuantityKind
     as_seen_by: Frame
-    unit: Unit = field(metadata=INTERNAL)
+    unit: Unit
     position: list[float] | None
     type: str = field(default="Position")
 
@@ -97,12 +96,11 @@ class Orientation:
 
     id: str
     of: Frame | None
-    with_respect_to: Frame | None = field(metadata=INTERNAL)
-    quantity_kind: QuantityKind = field(metadata=INTERNAL)
+    with_respect_to: Frame | None
+    quantity_kind: QuantityKind
     as_seen_by: Frame | None
-    unit: Unit = field(metadata=INTERNAL)
-    euler_axes_sequence: str | None = field(default=None, metadata=INTERNAL)
-    has_view: bool = field(default=False, metadata=INTERNAL)
+    unit: Unit
+    euler_axes_sequence: str | None = field(default=None)
     provenance: Provenance = field(default_factory=Provenance)
     type: str = field(default="Orientation")
 
@@ -113,14 +111,14 @@ class Pose:
 
     id: str
     of: SimplicialComplex | Frame | None
-    with_respect_to: SimplicialComplex | Frame | None = field(metadata=INTERNAL)
-    quantity_kind: list[QuantityKind] = field(metadata=INTERNAL)
+    with_respect_to: SimplicialComplex | Frame | None
+    quantity_kind: list[QuantityKind]
     as_seen_by: Frame | None
-    unit: list[str] = field(metadata=INTERNAL)
+    unit: list[str]
     position: list[float] | None
-    euler_axes_sequence: str | None = field(default=None, metadata=INTERNAL)
-    euler_intrinsic: bool = field(default=False, metadata=INTERNAL)
-    orientation_representation: str = field(default="quaternion", metadata=INTERNAL)
+    euler_axes_sequence: str | None = field(default=None)
+    euler_intrinsic: bool = field(default=False)
+    orientation_representation: str = field(default="quaternion")
     orientation_operands: list | None = None
     relative_to_frame: Frame | None = None
     seen_by_root: bool = False
@@ -136,10 +134,12 @@ class SpatialCoordinate:
     """
 
     id: str
-    quantity_kind: list[QuantityKind] = field(metadata=INTERNAL)
+    quantity_kind: list[QuantityKind]
     reference_point: Point
     as_seen_by: Frame
-    unit: list[str] = field(metadata=INTERNAL)
+    unit: list[str]
+    # a literal value's parts on SI, by the member they are sampled by ("vel", "force", ...)
+    members: dict[str, list[float]] = field(default_factory=dict)
     provenance: Provenance = field(default_factory=Provenance)
 
 
@@ -148,7 +148,7 @@ class VelocityTwist(SpatialCoordinate):
     """A velocity-twist quantity."""
 
     of: SimplicialComplex
-    with_respect_to: SimplicialComplex = field(metadata=INTERNAL)
+    with_respect_to: SimplicialComplex
     # chain FK answers in the root frame; elsewhere it is rotated
     seen_by_root: bool = True
     type: str = field(default="VelocityTwist")
@@ -196,7 +196,7 @@ class View:
 
     id: str
     superobject: Pose | VelocityTwist | AccelerationTwist | PoseDifference | Wrench | Direction
-    subobject: Quantity = field(metadata=INTERNAL)
+    subobject: Quantity
     # None for a 3-vector superobject
     subspace: Subspace | None
     axis: Axis | None

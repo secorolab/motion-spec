@@ -13,7 +13,7 @@ from rdflib.namespace import PROV
 
 from motion_spec.classes.geometry import Orientation, Position
 from motion_spec.classes.motion import DataValue
-from motion_spec.classes.qudt import FreeVector, Quantity, SetpointQuantity
+from motion_spec.classes.qudt import Quantity, Vector
 from motion_spec.rdf_parser import (
     agents,
     communication,
@@ -82,7 +82,7 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
         model, derivation, data_structures, views
     )
     computation = build_indexes(model, functions, data_structures, views)
-    operations.resolve_function_operands(functions, computation.indexes, data_structures)
+    operations.resolve_function_operands(functions, computation.indexes)
 
     motions, fsm_meta = coordination.build_motions(
         model, handlers, robots, computation, derivation, fsm
@@ -100,7 +100,7 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
     communication.annotate_publish_rates(motions, control_period_ns)
 
     action_clients = communication.ros_action_clients(model)
-    subscriptions = communication.ros_subscriptions(model, world_index)
+    subscriptions = communication.ros_subscriptions(model, motions)
     standing_publishes = communication.ros_standing(
         model, data_structures, control_period_ns, world_index
     )
@@ -127,11 +127,19 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
         model, robots.serial_chains, control_period_ns, platform.get("uri")
     )
     algorithm_data += runtime_members
-    coordination.add_snapshot_latches(model, motions, algorithm_data)
+    world_poses, world_pose_reads = runtime.world_model_poses(
+        robots.serial_chains,
+        standing_publishes,
+        algorithm_data,
+        perceived_pose_ids,
+        world_index,
+        world_trees,
+    )
+    world_frames += world_pose_reads
 
     observed_at_ids = {
         row["observed_at_id"]
-        for channel in (*action_clients, *subscriptions)
+        for channel in action_clients
         for row in channel["written_poses"]
         if row.get("observed_at_id")
     }
@@ -149,6 +157,12 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
     constraint_handler.add_control_parameters(model, functions, algorithm_data, motions)
     runtime.add_joint_space_mirrors(model, robots, motions, algorithm_data, backend)
     communication.add_goal_status_values(model, algorithm_data, action_clients)
+    # starts false and stays true after the first match, even if the monitor's state is not active yet
+    algorithm_data.extend(
+        DataValue(id=match["slot_id"], type="Bool", value=False)
+        for subscription in subscriptions
+        for match in subscription["matches"]
+    )
     # summed per body: a closed window writes zero and would erase a live one
     perturbation_groups: dict[str, dict] = {}
     for perturbation in run_perturbations:
@@ -165,7 +179,6 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
         robots.serial_chains,
         motions,
         perturbation_bodies,
-        subscriptions,
         backend,
     )
 
@@ -182,6 +195,7 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
         config_poses,
         robots.platform_velocity,
         robots.platform_force,
+        world_poses,
     )
     analysis = analyse_data_access(
         data_access, algorithm_data, motions, functions, robots.serial_chains, views
@@ -203,7 +217,9 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
         },
     }
 
-    ir["resources"] = resources(robots, motions, views, world_trees, world_frames, sampling, ports)
+    ir["resources"] = resources(
+        model, robots, motions, views, world_trees, world_frames, world_poses, sampling, ports
+    )
     ir["composition"] = {"scene": scene, "sampling": sampling}
 
     ir["computation"] = {
@@ -251,16 +267,18 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
     return ir
 
 
-def resources(robots, motions, views, world_trees, world_frames, sampling, ports) -> dict:
+def resources(
+    model, robots, motions, views, world_trees, world_frames, world_poses, sampling, ports
+) -> dict:
     """The resources section: the robots the program commands, split by kind, the devices and
-    sensors they carry, and the world trees, frames and ports the runtime builds.
+    sensors they carry, and the world trees, frames, ports and poses the runtime builds.
     """
     # split by kind here, ST4 cannot filter; absent rather than empty
     robots_by_kind = {}
     if robots.serial_chains:
         robots_by_kind["serial_chain"] = robots.serial_chains
     if robots.platform_velocity or robots.platform_force:
-        drives = mobile_base.platform_drives(world_trees)
+        drives = mobile_base.platform_drives(model, world_trees)
         robots_by_kind["mobile_base"] = {
             "velocity_solvers": robots.platform_velocity,
             "force_solvers": robots.platform_force,
@@ -269,6 +287,7 @@ def resources(robots, motions, views, world_trees, world_frames, sampling, ports
             "wrench_by_motion": mobile_base.wrench_terms_by_motion(
                 motions, views, robots.platform_velocity, robots.platform_force
             ),
+            "force_by_motion": mobile_base.force_solvers_by_motion(motions, robots.platform_force),
         }
 
     device_kinds = {device.kind for robot in robots.serial_chains for device in robot.devices} | {
@@ -283,7 +302,7 @@ def resources(robots, motions, views, world_trees, world_frames, sampling, ports
             "mobile_base" in robots_by_kind and not robots.serial_chains
         ) or None,
         "by_id": robots.by_id,
-        "device_kinds": {kind: True for kind in device_kinds},
+        "device_kinds": dict.fromkeys(device_kinds, True),
         "world_observations": runtime.world_observations(robots.serial_chains),
     }
     if world_trees:
@@ -303,6 +322,11 @@ def resources(robots, motions, views, world_trees, world_frames, sampling, ports
         ]
     if world_frames:
         section["world_frames"] = world_frames
+    if world_poses:
+        section["world_poses"] = world_poses
+    # built when a solver or a pose reads it; ST4 cannot or
+    if robots.serial_chains or world_poses:
+        section["world_model"] = True
     # ST4 cannot filter
     section["world_ports"] = {kind: rows for kind, rows in ports.items() if rows}
 
@@ -352,7 +376,7 @@ def provenance(model: Model, functions, algorithm_data, data_access: dict, telem
     for row in derivations:
         member = members.get(row["id"])
         scalar = isinstance(
-            member, (Quantity, FreeVector, SetpointQuantity, DataValue, Position, Orientation)
+            member, (Quantity, Vector, DataValue, Position, Orientation)
         )
         if scalar and member.quantity_kind is not None:
             row["kind"] = member.quantity_kind.iri

@@ -6,7 +6,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from motion_spec.classes.base import INTERNAL
 from motion_spec.classes.qudt import Quantity
 
 
@@ -18,7 +17,7 @@ class JointQuantity:
     joint_name: str
     type: str
     # resolve by identity: two grippers share local joint names
-    joint_uri: str = field(default="", metadata=INTERNAL)
+    joint_uri: str = field(default="")
     joint_index: int | None = None
     on_chain: bool = False
     # read when not on_chain; slot 0 and index 0 are both falsy to ST4

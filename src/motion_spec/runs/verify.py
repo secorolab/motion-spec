@@ -7,7 +7,7 @@ from pathlib import Path
 
 import rdflib
 from rdf_utils.constraints import SHACLViolation, check_shacl_constraints
-from rdf_utils.models.prov import add_file_hash, get_file_path
+from rdf_utils.models.prov import add_file_hash
 from rdf_utils.models.vocab import URI_PROV_EXT_TYPE_EXECUTION
 from rdf_utils.namespace import URL_MM_PROV_EXT_SHACL, URL_MM_PROV_SHACL, URL_SECORO_MM
 from rdflib.namespace import DCTERMS, PROV, RDF
@@ -15,6 +15,7 @@ from rdflib.namespace import DCTERMS, PROV, RDF
 from motion_spec.runs.provenance import (
     GENERATION_DOCUMENT,
     PROVENANCE_DIR,
+    generation_file,
     kept_dsl_document,
     rec_run,
     run_generation,
@@ -61,7 +62,7 @@ def verify_run(run_dir: Path | str) -> Path:
 
     provenance = generation_provenance(generated, provenance_path)
     rec = parse_rdf(rdflib.Dataset(default_union=True), rec_path)
-    errors = [error for graph in rec.graphs() for error in rehash_errors(graph)]
+    errors = [error for graph in rec.graphs() for error in rehash_errors(graph, generation)]
     if errors:
         raise RecordError(run_dir, *errors)
 
@@ -117,21 +118,26 @@ def generation_provenance(generated: Path, provenance_path: Path) -> rdflib.Data
     return provenance
 
 
-def rehash_errors(bundle: rdflib.Graph) -> list[str]:
+def rehash_errors(bundle: rdflib.Graph, generation: Path) -> list[str]:
     """Every file BUNDLE hashes that is gone or whose content no longer has that hash; each
-    bundle states its own file locations and hashes."""
+    bundle states its own file locations and hashes, followed into GENERATION where it is now.
+    A file kept as a copy is checked by its copy: the original is outside the run and may change
+    after it."""
     errors = []
     recorded = dict(bundle.subject_objects(DCTERMS.identifier))
     rehashed = rdflib.Graph()
     rehashed += (triple for triple in bundle if triple[1] != DCTERMS.identifier)
     for entity, digest in recorded.items():
-        path = get_file_path(bundle, entity)
+        path = generation_file(bundle, entity, generation)
         # an invalidated file is already gone
         if (entity, PROV.wasInvalidatedBy, None) in bundle or path is None:
+            continue
+        if (None, PROV.alternateOf, entity) in bundle:
             continue
         if not path.exists():
             errors.append(f"{path}: missing")
             continue
+        rehashed.set((entity, PROV.atLocation, rdflib.URIRef(path.as_uri())))
         add_file_hash(rehashed, entity)
         if rehashed.value(entity, DCTERMS.identifier) != digest:
             errors.append(f"{path}: content differs from the recorded one")

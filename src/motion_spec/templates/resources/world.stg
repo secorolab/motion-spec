@@ -332,8 +332,7 @@ class WorldKinematics {
     std::vector\<KDL::Twist\> twists_;
     std::vector\<std::pair\<int, int\>\> required_paths_;
     std::vector\<int\> required_bases_;
-    // Written only while trees are added, so after sealing it is a fixed table any thread may
-    // read -- which is how a subscription resolves the frame a message states itself in.
+    // Written only while trees are added, so after sealing it is a fixed table any thread may read.
     std::unordered_map\<std::string, int\> indexes_;
     KDL::Frame identity_ = KDL::Frame::Identity();
     KDL::Twist zero_twist_ = KDL::Twist::Zero();

@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: MPL-2.0
-// ROS: the node, its executor thread, the publishers, and the per-cycle tick.
-// Every line of ROS text the program carries is written here.
+// ROS: node, executor, publishers, per-cycle tick; all of the program's ROS text lives here
 
 import "../computation/monitors.stg"
 import "../computation/values.stg"
 
-// The DDS write happens on each RealtimePublisher's own thread; the control loop only hands
-// over a filled message. Parameter services are answered by one executor thread, so a
-// `ros2 param set` returns while the loop keeps its deadline.
+// DDS writes run on each RealtimePublisher's thread; one executor thread answers parameters
 
 ros-includes(ros) ::= <<
 #include \<rclcpp/rclcpp.hpp\>
@@ -23,9 +20,7 @@ ros-includes(ros) ::= <<
 <ros.action_clients:{c | #include "<c.include>"}; separator="\n">
 <endif>
 <if(ros.subscriptions)>
-#include \<chrono\>
-#include \<string\>
-#include \<vector\>
+#include \<atomic\>
 <ros.subscriptions:{s | #include "<s.include>"}; separator="\n">
 <endif>
 <if(ros.joint_states)>
@@ -87,8 +82,7 @@ inline bool parse_uuid(const std::string &text, std::array\<std::uint8_t, 16\> &
 }  // namespace motion_spec::ros
 >>
 
-// Publish every Nth control cycle. A rate at or above the loop rate, or none at all, means
-// every cycle -- the loop is the fastest this can go.
+// a rate at or above the loop rate, or none, means every cycle
 
 ros-publish-divider() ::= <<
 inline int publish_divider(double rate_hz) {
@@ -187,9 +181,7 @@ ros-setup(ros) ::= <<
 <endif>
 >>
 
-// An act's client, the goal it currently has in flight, and the one result it stages for the
-// loop. The executor thread writes the staged fields; the loop copies them out under try_lock,
-// so a cycle never waits on the network.
+// staged by the executor thread, copied under try_lock: a cycle never waits on the network
 
 ros-action-members(c) ::= <<
     rclcpp_action::Client\<<c.cpp_type>\>::SharedPtr <c.client_id> = nullptr;
@@ -200,90 +192,27 @@ ros-action-members(c) ::= <<
 <c.written_poses:{w |     KDL::Frame <c.client_id>_staged_<w.pose_id>;}; separator="\n">
 >>
 
-// A standing channel's subscription, the poses it stages for the loop, and whether each has ever
-// arrived. The executor thread writes the staged fields; the loop copies them out under try_lock,
-// so a cycle never waits on the network.
+// set by the executor thread, read once per cycle: a cycle never waits on the network
 
 ros-subscription-members(s) ::= <<
     rclcpp::Subscription\<<s.cpp_type>\>::SharedPtr <s.sub_id>_sub = nullptr;
-    std::mutex <s.sub_id>_mutex;
-    bool <s.sub_id>_staged = false;
-<s.written_poses:{w |     KDL::Frame <s.sub_id>_staged_<w.pose_id>;
-    bool <s.sub_id>_seen_<w.pose_id> = false;
-    // The two segments a staged reading is composed between: the frame the sender stated it in,
-    // which is whatever its header named, and the one this pose is stated against.
-    int <s.sub_id>_staged_from_<w.pose_id> = -1;
-    int <s.sub_id>_segment_<w.pose_id> = -1;<if(w.reframed)>
-    // The reading places a body, not a pose: it is of one frame on that body, so the body's
-    // root is what the world model binds and every other frame on it follows from the tree.
-    int <s.sub_id>_observed_of_<w.pose_id> = -1;
-    int <s.sub_id>_target_of_<w.pose_id> = -1;
-    int <s.sub_id>_observed_body_<w.pose_id> = -1;
-    KDL::Frame <s.sub_id>_base_<w.pose_id>;
-    KDL::Frame <s.sub_id>_observed_on_body_<w.pose_id>;
-    KDL::Frame <s.sub_id>_target_on_body_<w.pose_id>;
-    bool <s.sub_id>_body_frames_initialized_<w.pose_id> = false;<endif>}; separator="\n">
+<s.matches:{m |     std::atomic\<bool\> <m.slot_id>_latched{false\};}; separator="\n">
 >>
 
-// The pose's own frame is the model's statement, so it is resolved once here and read by index
-// on the hot path. A name the world model does not hold is a broken model and stops the run.
-
-ros-world-index(field, segment) ::= <<
-robot.<field> = world.index_of("<segment>");
-if (robot.<field> \< 0) {
-    std::cerr \<\< "[world] no segment is named '<segment>'" \<\< std::endl;
-    return 1;
-\}
->>
-
-ros-subscription-wiring(s) ::= <<
-<s.written_poses:{w |
-    <ros-world-index({<s.sub_id>_segment_<w.pose_id>}, w.frame_segment)><if(w.reframed)>
-    <ros-world-index({<s.sub_id>_staged_from_<w.pose_id>}, w.observed_wrt_segment)>
-    <ros-world-index({<s.sub_id>_observed_of_<w.pose_id>}, w.observed_of_segment)>
-    <ros-world-index({<s.sub_id>_target_of_<w.pose_id>}, w.target_of_segment)>
-    <ros-world-index({<s.sub_id>_observed_body_<w.pose_id>}, w.observed_body_segment)>
-    if (!world.bind_base("<w.observed_body_segment>", &robot.<s.sub_id>_base_<w.pose_id>, world_error)
-            || !world.require_base("<w.observed_body_segment>", world_error)) {
-        std::cerr \<\< "[world] " \<\< world_error \<\< std::endl;
-        return 1;
-    \}<endif>}; separator="\n">
->>
-
-// Staging is per message, not all-or-nothing: a goal asked one question and either answered it or
-// failed, but a stream reports whatever it currently sees, and a message carrying two of three
-// objects is not a failure.
-//
+// a match sets the monitor's flag for the rest of the run
 ros-subscription-setup(s) ::= <<
     robot.<s.sub_id>_sub = robot.ros_node->create_subscription\<<s.cpp_type>\>(
         "<s.channel>", rclcpp::QoS(10),
         [&robot](const <s.cpp_type>::SharedPtr msg) {
-            const std::lock_guard\<std::mutex\> lock(robot.<s.sub_id>_mutex);
-            for (const auto &detection : msg-><s.detections_path>) {
-                if (detection.<s.pose_container>.empty()) continue;
-                const auto &pose = detection.<s.pose_path>;
-<s.written_poses:{w |                 if (detection.<s.id_path> == "<w.match_iri>") {
-                    robot.<s.sub_id>_staged_<w.pose_id> = KDL::Frame(
-                        KDL::Rotation::Quaternion(pose.orientation.x, pose.orientation.y,
-                                                  pose.orientation.z, pose.orientation.w),
-                        KDL::Vector(pose.position.x, pose.position.y, pose.position.z));<if(!w.reframed)>
-                    robot.<s.sub_id>_staged_from_<w.pose_id> = robot.<s.sub_id>_segment_<w.pose_id>;<endif>
-                    robot.<s.sub_id>_seen_<w.pose_id> = true;
-                    robot.<s.sub_id>_staged = true;
-                \}}; separator="\n">
-            \}
+<s.matches:{m |             if (msg-><m.path> == <m.cpp_value>) robot.<m.slot_id>_latched.store(true);}; separator="\n">
         \});
 >>
 
-// Nothing has stated where the objects are until perception has published each of them once.
-// Entering the loop before that snapshots an identity pose, and the arm drives at the origin of
-// its own base frame. The wait is deployment data, so its bound comes from the config file.
+ros-subscriptions-tick(ros) ::= <<
+<ros.subscriptions:{s | <s.matches:{m |         data.<m.slot_id> = robot.<m.slot_id>_latched.load();}; separator="\n">}; separator="\n">
+>>
 
-// Every early exit taken after the executor is spinning shares this. The node is reachable from
-// the moment the executor starts, so a goal may already be parked: rclcpp_action throws when an
-// accepted goal is finalized unanswered, and a joinable spin thread destructing is its own
-// std::terminate. A run that stops here established none of what the model authored, so the goal
-// is aborted rather than answered -- `_active_goal` is a loop local that does not exist yet.
+// every early exit after spin starts: a parked goal is aborted and the spin thread joined, or rclcpp terminates
 
 ros-stop-before-loop(ros) ::= <<
 <if(ros.action_server)>
@@ -301,15 +230,7 @@ if (robot.ros_spin_thread.joinable()) robot.ros_spin_thread.join();
 rclcpp::shutdown();
 >>
 
-// Sent on the entry edge of the motion that owns the act, never per tick: `async_send_goal` only
-// enqueues, and the executor thread carries it from there.
-//
-// A rejected goal has no GoalStatus of its own; the model asked whether the server will deliver,
-// and it will not, so it stages the same answer an abort does.
-//
-// A detection is the pose the model asked for only when it names the target and arrives in the
-// frame that pose is stated against; anything else is dropped, and a result that does not carry
-// every pose the goal asked for is an abort.
+// sent on the entry edge only; a rejected goal stages ABORTED, as does a result missing a pose
 
 ros-action-send(c) ::= <<
         data.<c.status_id> = action_msgs::msg::GoalStatus::STATUS_UNKNOWN;
@@ -346,7 +267,6 @@ ros-action-send(c) ::= <<
                     \}
 <c.written_poses:{w |                     bool _got_<w.pose_id> = false;}; separator="\n">
                     for (const auto &detection : result.result-><c.detections_path>) {
-                        if (detection.<c.pose_container>.empty()) continue;
                         const auto &pose = detection.<c.pose_path>;
 <c.written_poses:{w |                         if (detection.<c.id_path> == "<w.target_iri>" && detection.<c.frame_path> == "<w.frame_id>") {
                             robot.<c.client_id>_staged_<w.pose_id> = KDL::Frame(
@@ -367,8 +287,7 @@ ros-action-send(c) ::= <<
         \}
 >>
 
-// Cancelling on the exit edge: a goal still in flight is answering a question the model has
-// stopped asking.
+// a goal still in flight answers a question the model stopped asking
 
 ros-action-cancel(c) ::= <<
             {
@@ -390,9 +309,7 @@ ros-action-cancel-on-exit(motion) ::= <<
 <endif>
 >>
 
-// One try_lock per cycle: a staged result moves into the algorithm data, and a cycle that cannot
-// take the lock reads the previous answer and tries again next tick. Only a succeeded act stamps
-// the observation instant: a failed one carries no reading.
+// one try_lock per cycle; only a succeeded act stamps the observation instant
 
 ros-actions-tick(ros) ::= <<
 <ros.action_clients:{c |         if (robot.<c.client_id>_mutex.try_lock()) {
@@ -409,68 +326,7 @@ ros-actions-tick(ros) ::= <<
         \}}; separator="\n">
 >>
 
-// The same try_lock, for a channel that keeps reporting: whatever the last message staged moves
-// into the algorithm data, and a cycle that cannot take the lock reads the previous pose.
-//
-// The staged reading is stated in the sender's frame, so it is composed here, where kinematics
-// exist: X(pose frame -> sender frame) * X(sender frame -> target). Composing on arrival and not
-// every cycle is the point -- the result is where the object is, which does not move when the
-// camera does, and re-composing an old reading against a newer camera pose would drag the object
-// along with the arm. The camera pose used is the arriving cycle's rather than the image's, so a
-// reading taken while the arm was elsewhere lands where the arm is now: true while the arm is
-// still when it looks, and an arm that detects while moving needs the camera pose at the image
-// stamp, which nothing here keeps.
-//
-// A pose no message has ever carried is left alone rather than written as the identity, which
-// would put the object at the origin of its own reference frame and say nothing about it.
-//
-// The observation instant is the loop clock at commit: what the controller can act on is what it
-// has, and the message header's clock is not the run's.
-
-ros-subscriptions-tick(ros) ::= <<
-<ros.subscriptions:{s |         if (robot.<s.sub_id>_mutex.try_lock()) {
-            if (robot.<s.sub_id>_staged) {
-<s.written_poses:{w |                 if (robot.<s.sub_id>_seen_<w.pose_id>) {<if(w.reframed)>
-                    // Body-local frames are rigid. Cache them before changing the bound base;
-                    // recomputing them from that base feeds floating-point error back every reading.
-                    if (!robot.<s.sub_id>_body_frames_initialized_<w.pose_id>) {
-                        const KDL::Frame _body_inverse =
-                            robot.world->pose(robot.<s.sub_id>_observed_body_<w.pose_id>, robot.control_cycle).Inverse();
-                        robot.<s.sub_id>_observed_on_body_<w.pose_id> = _body_inverse
-                            * robot.world->pose(robot.<s.sub_id>_observed_of_<w.pose_id>, robot.control_cycle);
-                        robot.<s.sub_id>_target_on_body_<w.pose_id> = _body_inverse
-                            * robot.world->pose(robot.<s.sub_id>_target_of_<w.pose_id>, robot.control_cycle);
-                        robot.<s.sub_id>_body_frames_initialized_<w.pose_id> = true;
-                    \}
-                    // The body's placement, which the world model reads on its next update.
-                    robot.<s.sub_id>_base_<w.pose_id> =
-                        robot.world->pose(robot.<s.sub_id>_staged_from_<w.pose_id>, robot.control_cycle)
-                        * robot.<s.sub_id>_staged_<w.pose_id>
-                        * robot.<s.sub_id>_observed_on_body_<w.pose_id>.Inverse();
-                    // Composed off the placement just computed, not off the world model's, which
-                    // still carries the previous cycle's: the first reading would otherwise report
-                    // the body at the origin and a motion would aim at it.
-                    data.<w.pose_id> =
-                        robot.world->pose(robot.<s.sub_id>_segment_<w.pose_id>, robot.control_cycle).Inverse()
-                        * robot.<s.sub_id>_base_<w.pose_id>
-                        * robot.<s.sub_id>_target_on_body_<w.pose_id>;
-<else>
-                    data.<w.pose_id> =
-                        robot.world->pose(robot.<s.sub_id>_segment_<w.pose_id>, robot.control_cycle).Inverse()
-                        * robot.world->pose(robot.<s.sub_id>_staged_from_<w.pose_id>, robot.control_cycle)
-                        * robot.<s.sub_id>_staged_<w.pose_id>;<endif>
-<if(w.observed_at_id)>                    data.<w.observed_at_id> = data.clock_time_s;
-<endif>                \}}; separator="\n">
-                robot.<s.sub_id>_staged = false;
-            \}
-            robot.<s.sub_id>_mutex.unlock();
-        \}}; separator="\n">
->>
-
-// One goal per process run. The FSM parks where the model holds it and the goal event is what
-// arms it; nothing routes it back to the parked state, so a second goal would start nothing.
-// A goal may carry more than this run reads; what it carries and ignores is reported, never
-// mapped, because the run answers the specification it was generated from.
+// one goal per run: nothing routes the FSM back to the parked state
 
 ros-goal-server-setup(server) ::= <<
     robot.goal_server = rclcpp_action::create_server\<motion_spec::ros::ServedAction\>(
@@ -523,8 +379,7 @@ ros-context-id-setup() ::= <<
         \});
 >>
 
-// The executor answers parameter services; it starts once every publisher exists so a client
-// that sees the node also sees the topics.
+// started once every publisher exists, so a client seeing the node sees the topics
 
 ros-spin-start() ::= <<
     robot.ros_executor = std::make_shared\<rclcpp::executors::SingleThreadedExecutor\>();
@@ -532,8 +387,7 @@ ros-spin-start() ::= <<
     robot.ros_spin_thread = std::thread([&robot]() { robot.ros_executor->spin(); \});
 >>
 
-// Sized once, from the joints the model drives; the topic and the rate are deployment data,
-// so they are read from the config file at launch rather than baked in.
+// topic and rate are deployment data, read from the config at launch
 
 ros-joint-states-setup(ros) ::= <<
 <if(ros.joint_states)>
@@ -562,8 +416,7 @@ ros-joint-states-setup(ros) ::= <<
 <endif>
 >>
 
-// Walked off the sealed world model, not off a generated list: the forest already knows every
-// segment, its parent and the joint it moves.
+// walked off the sealed world model, which knows every segment, parent and joint
 
 ros-tf-setup(ros, resources) ::= <<
 <if(ros.tf)>
@@ -643,10 +496,7 @@ ros-clock-setup(ros) ::= <<
 <endif>
 >>
 
-// One tick per control cycle, for every publishing monitor whose motion is scheduled. Each
-// state block writes the fields the model authored for it; a cycle whose polarity authored
-// nothing publishes nothing, and an unscheduled monitor says nothing at all -- silence is what
-// a reader takes for "not evaluated".
+// silence means not evaluated: an unscheduled monitor or unauthored polarity publishes nothing
 
 ros-publish-tick(coordination, communication, views) ::= <<
 <if(communication.ros.scenario_context_id)>
@@ -666,10 +516,7 @@ ros-publish-tick(coordination, communication, views) ::= <<
 <ros-standing-tick(communication.ros, views)>
 >>
 
-// A topic the run publishes rather than a motion: it keeps reporting whichever motion is
-// active, so its rate is its own. The authored rate is already the number of cycles between two
-// messages, and the quantity is written whole -- a field the model mapped itself overrides the
-// component that field would otherwise carry.
+// run-level topic, own rate; a field the model mapped overrides the component it would carry
 
 ros-standing-tick(ros, views) ::= <<
 <ros.standing:{s |         if ((_step % <s.divider>) == 0) {
@@ -683,9 +530,7 @@ ros-standing-tick(ros, views) ::= <<
         \}}; separator="\n">
 >>
 
-// What the model already settles stays out of the loop: how many entries there are, which
-// entity each is about, and the frame each states it in are the model's own statements, so they
-// are written once and only the quantity itself is written per cycle.
+// what the model settles (entry count, entity, frame) is written once, not per cycle
 
 ros-standing-setup(s) ::= <<
 <s.resize:{r |     robot.<s.pub_id>_msg.<r.path>.resize(<r.size>);}; separator="\n">
@@ -745,9 +590,7 @@ standing-payload-Transform(s) ::= <<
             \}
 >>
 
-// Taking the goal arms the FSM: the loop produces the goal event once -- only while the FSM
-// sits in a state that reacts to it, since an event lives one tick -- and from then on stamps
-// every message with the scenario the goal names.
+// the goal event is produced once, in a state that reacts to it: an event lives one tick
 
 ros-goal-arm-tick(coordination, server) ::= <<
         if (robot.goal_mutex.try_lock()) {
@@ -765,16 +608,14 @@ ros-goal-arm-tick(coordination, server) ::= <<
         \}
 >>
 
-// The fields the node owns rather than the model: when the run ended, and the scenario it
-// belonged to. Both are answered whether or not the run reached its end.
+// node-owned fields, answered whether or not the run reached its end
 
 ros-goal-result-own(server) ::= <<
 <server.result_auto_time:{p | _result-><p> = robot.stamp_now();}; separator="\n">
 <server.result_auto_context_id:{p | _result-><p>.uuid = _scenario_context_id;}; separator="\n">
 >>
 
-// Stopping early establishes none of what the model authored, so none of it is stated: every
-// field keeps the default its own message type gives it.
+// stopping early states nothing the model authored: fields keep their message defaults
 
 ros-goal-result-unset(server) ::= <<
 auto _result = std::make_shared\<<server.result_cpp_type>\>();
@@ -791,10 +632,7 @@ ros-publish-tick-locals(ros) ::= <<
 <endif>
 >>
 
-// An announced event is the event firing, so it rides the event itself rather than the
-// constraint: one message per event on the cycle the FSM sees it, whatever state the motion is
-// in. The URI comes from the FSM's own table, so what a scenario observes is the IRI the model
-// declared.
+// rides the event, not the constraint: one message per event, carrying the FSM's declared IRI
 
 ros-monitor-announce(monitor, event) ::= <<
         if (robot.fsm_events && consume_event(robot.fsm_events, <monitor.ros.occurrence_namespace>::<event>)) {
@@ -806,19 +644,12 @@ ros-monitor-announce(monitor, event) ::= <<
         \}
 >>
 
-// Reaching this monitor's state is what the model calls the goal finished, so the goal is
-// answered there and once: the handle is dropped, and nothing else in the run still holds it.
-// A goal whose cancel was accepted is reported CANCELED whatever the model states, because that
-// is what the client was told to expect.
-
-// An edge-triggered monitor already decided when its state was reached, debounce and all, and
-// said so as an occurrence. Re-deriving that from the raw constraint here would answer the goal
-// on a graze the coordination rejected -- the client told the run finished while the run carries
-// on. So the answer keys off the occurrence, which reaches this block the tick after it fires.
+// keyed off the edge monitor's occurrence, not the raw constraint: a rejected graze must not answer
 answer-condition(monitor) ::= <<
 <if(monitor.answer.satisfied && monitor.fsm_namespace)>consume_event(robot.fsm_events, <monitor.fsm_namespace>::<monitor.event_name>)<else><if(!monitor.answer.satisfied)>!<endif>(<monitor-satisfied-expr(monitor)>)<endif>
 >>
 
+// answered once on reaching this state; an accepted cancel reports CANCELED whatever the model says
 ros-monitor-answer(motion, monitor) ::= <<
         if (_active_goal && <motion.id>_state_instance.active
                 && <answer-condition(monitor)>) {
@@ -835,8 +666,7 @@ ros-monitor-answer(motion, monitor) ::= <<
         \}
 >>
 
-// What the monitor says while its motion runs, and then the goal it answers: a scenario sees
-// every occurrence the run states before it is told the run is over.
+// occurrences first, then the answer: a scenario sees every occurrence before the end
 
 ros-monitor-publish(motion, monitor) ::= <<
 <if(monitor.ros.occurrence_path)>

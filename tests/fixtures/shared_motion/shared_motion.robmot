@@ -16,6 +16,9 @@ exec-context (ns=app) shared-motion-exec {
 
 context (ns=app) shared {
     world {
+        gravity gravity-field {
+            as-seen-by: <world_tree.world_body.world>
+        } = (0.0, 0.0, -9.81) m/s^2,
         pose pose-ee-base {
             of:         <gripper.g_base.g_pinch>,
             wrt:        <kinova.base_link.base_link_origin>,
@@ -90,8 +93,7 @@ constraint-handler (ns=app) handler-first {
     solvers {
         arm-solver: serial-chain {
             agent: <agents.arm1>,
-            algorithm: achd,
-            gravity: (0.0, 0.0, 9.81) m/s^2
+            algorithm: achd
         }
     }
 }

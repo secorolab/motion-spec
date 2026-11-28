@@ -27,6 +27,7 @@ from motion_spec_dsl.vocab import (
     CSTR_HDL,
     CSTR_HDL_EXT,
     GEOM_COORD,
+    GEOM_EXT,
     GEOM_OP,
     GEOM_OP_EXT,
     KC_OP,
@@ -45,8 +46,9 @@ from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import ModelBase, get_node_types
 from rdf_utils.models.geom_coord import get_coord_vectorxyz
 from rdf_utils.namespace import NS_MM_QUDT_QTY, NS_MM_QUDT_UNIT
-from rdflib import Literal, URIRef
-from rdflib.namespace import PROV, RDF, split_uri
+from rdflib import URIRef
+from rdflib.collection import Collection
+from rdflib.namespace import PROV, RDF
 from scene_dsl.rdf_parser.common import ensure_one_obj_uri, ensure_one_typed_subject_uri
 
 from motion_spec.classes.dynamics import Saturation
@@ -61,18 +63,37 @@ from motion_spec.classes.motion import DataValue
 from motion_spec.classes.qudt import Provenance, Quantity, QuantityKind, Unit
 from motion_spec.classes.solvers import (
     AccelerationConstraint,
+    AxisSaturation,
     CartesianForceSpecification,
     JointForceSpecification,
     MotionDrivers,
+    NormSaturation,
     PoseTarget,
     SolverFamily,
+    VelocityIk,
 )
 from motion_spec.rdf_parser import quantities
-from motion_spec.rdf_parser.model import Model, identifier, kebab, local_name
+from motion_spec.rdf_parser.model import Model, identifier, local_name, reader
 
 MOBILE_PLATFORM_FAMILY = SolverFamily()
+# the runtime's own damped least squares, or the KDL method the solver names
+VELOCITY_IK_FAMILY = SolverFamily(
+    name="IVK",
+    driver_field="cartesian_velocity",
+    payload_field="velocity",
+    payload_kinds={
+        Subspace.Linear: ("LinearVelocity", "M-PER-SEC"),
+        Subspace.Angular: ("AngularVelocity", "RAD-PER-SEC"),
+    },
+    command_mode="position",
+)
+VELOCITY_IK_METHODS = {
+    SLV_EXT.InverseVelocityPseudoInverse: "pinv",
+    SLV_EXT.InverseVelocityGivens: "givens",
+    SLV_EXT.InverseVelocityNullSpaceOptimization: "nso",
+    SLV_EXT.InverseVelocityWeightedDampedLeastSquares: "wdls",
+}
 
-# an unmapped algorithm is unsupported
 SOLVER_FAMILIES = {
     SLV["AccelerationConstrainedHybridDynamicsAlgorithm"]: SolverFamily(
         name="ACHD",
@@ -90,22 +111,14 @@ SOLVER_FAMILIES = {
         driver_field="cartesian_acceleration",
         payload_field="acceleration",
         payload_kinds={
-            Subspace.Linear: ("LinearAcceleration", "M-PER-SEC2"),
-            Subspace.Angular: ("AngularAcceleration", "RAD-PER-SEC2"),
+            Subspace.Linear: ("AccelerationEnergy", "N-M2-PER-SEC2"),
+            Subspace.Angular: ("AccelerationEnergy", "N-M2-PER-SEC2"),
         },
     ),
     KC_OP.ForwardPositionKinematics: SolverFamily(name="FPK", read_only=True),
     KC_OP_EXT.ForwardVelocityKinematics: SolverFamily(name="FVK", read_only=True),
-    KC_OP_EXT.InverseVelocityKinematics: SolverFamily(
-        name="IVK",
-        driver_field="cartesian_velocity",
-        payload_field="velocity",
-        payload_kinds={
-            Subspace.Linear: ("LinearVelocity", "M-PER-SEC"),
-            Subspace.Angular: ("AngularVelocity", "RAD-PER-SEC"),
-        },
-        command_mode="position",
-    ),
+    KC_OP_EXT.InverseVelocityKinematics: VELOCITY_IK_FAMILY,
+    **dict.fromkeys(VELOCITY_IK_METHODS, VELOCITY_IK_FAMILY),
     KC_OP_EXT.InversePositionKinematics: SolverFamily(name="IPK", command_mode="position"),
     SLV_EXT.CommandForwardingSolver: SolverFamily(forwards_commands=True),
     SLV.VelocityCompositionSolver: MOBILE_PLATFORM_FAMILY,
@@ -149,64 +162,14 @@ class SolverIdFactory:
         id_ = f"{self.model.id(self.controller)}_{axis.suffix}"
         types = tuple(get_node_types(self.model.graph, self.controller))
         self.model.register_derived(
-            id_, str(self.controller), kebab(axis.suffix), PROV.specializationOf, types=types
+            id_, str(self.controller), axis.suffix, PROV.specializationOf, types=types
         )
         return id_
 
     def component_error(self, axis: quantities.SpatialAxis) -> str:
         id_ = f"{self.model.id(self.controller)}_err_{axis.suffix}"
         self.model.register_derived(
-            id_, str(self.controller), f"err-{kebab(axis.suffix)}", PROV.wasDerivedFrom
-        )
-        return id_
-
-    def component_energy(self, axis: quantities.SpatialAxis) -> str:
-        id_ = f"eacc_{self.model.id(self.controller)}_{axis.suffix}"
-        self.model.register_derived(
-            id_, str(self.controller), f"eacc-{kebab(axis.suffix)}", PROV.wasDerivedFrom
-        )
-        return id_
-
-    def component_acceleration(self, axis: quantities.SpatialAxis) -> str:
-        id_ = f"acc_{self.model.id(self.controller)}_{axis.suffix}"
-        self.model.register_derived(
-            id_, str(self.controller), f"acc-{kebab(axis.suffix)}", PROV.wasDerivedFrom
-        )
-        return id_
-
-    def component_constraint(self, axis: quantities.SpatialAxis) -> str:
-        id_ = f"acc_cstr_{self.model.id(self.controller)}_{axis.suffix}"
-        self.model.register_derived(
-            id_,
-            str(self.controller),
-            f"acc-cstr-{kebab(axis.suffix)}",
-            PROV.wasDerivedFrom,
-            types=(SLV.AccelerationConstraint,),
-        )
-        return id_
-
-    def component_acceleration_specification(self, axis: quantities.SpatialAxis) -> str:
-        id_ = f"cart_acc_{self.model.id(self.controller)}_{axis.suffix}"
-        self.model.register_derived(
-            id_,
-            str(self.controller),
-            f"cart-acc-{kebab(axis.suffix)}",
-            PROV.wasDerivedFrom,
-            types=(SLV.AccelerationConstraint,),
-        )
-        return id_
-
-    def component_velocity(self, axis: quantities.SpatialAxis) -> str:
-        id_ = f"vel_{self.model.id(self.controller)}_{axis.suffix}"
-        self.model.register_derived(
-            id_, str(self.controller), f"vel-{kebab(axis.suffix)}", PROV.wasDerivedFrom
-        )
-        return id_
-
-    def component_velocity_specification(self, axis: quantities.SpatialAxis) -> str:
-        id_ = f"cart_vel_{self.model.id(self.controller)}_{axis.suffix}"
-        self.model.register_derived(
-            id_, str(self.controller), f"cart-vel-{kebab(axis.suffix)}", PROV.wasDerivedFrom
+            id_, str(self.controller), f"err-{axis.suffix}", PROV.wasDerivedFrom
         )
         return id_
 
@@ -215,7 +178,7 @@ class SolverIdFactory:
         self.model.register_derived(
             id_,
             str(self.controller),
-            f"measured-derivative-{kebab(axis.suffix)}",
+            f"measured-derivative-{axis.suffix}",
             PROV.wasDerivedFrom,
         )
         return id_
@@ -245,15 +208,6 @@ CONTROLLER_TYPES = (
     CSTR_HDL_EXT.FeedForwardController,
 )
 TARGET_TYPES = (GEOM_COORD.PoseCoordinate, KC_STAT.JointPositionCoordinate)
-
-
-def is_moment_plan(model, plan) -> bool:
-    """Whether a controller commands a Cartesian moment: an `f_ext` couple, not a solver row."""
-    graph = model.graph
-    if str(graph.value(plan.controller, APP["command-type"]) or "") != "Torque":
-        return False
-    target = graph.value(plan.view, MAP.superobject) if plan.view is not None else plan.quantity
-    return KC_STAT.JointPositionCoordinate not in get_node_types(graph, target)
 
 
 class ControlDirections(NamedTuple):
@@ -336,8 +290,19 @@ def view_axes(model, controller, constraint, view_node, target_node, *, subspace
     target = target_node
     if view_node is not None:
         target = graph.value(view_node, MAP.superobject)
-        subspace = local_name(graph.value(view_node, MAP.subspace))
-        axis = local_name(graph.value(view_node, MAP.axis))
+        subspace_term = graph.value(view_node, MAP.subspace)
+        # the axis decision reads the map term's local name
+        if subspace_term is not None and subspace_term not in MAP and subspace_term not in MAP_EXT:
+            raise ConstraintViolation(
+                "control", f"view '{model.id(view_node)}' selects '{subspace_term}', no map subspace"
+            )
+        subspace = local_name(subspace_term) if subspace_term is not None else None
+        axis_term = graph.value(view_node, MAP.axis)
+        if axis_term is not None and axis_term not in quantities.AXIS_BY_TERM:
+            raise ConstraintViolation(
+                "control", f"view '{model.id(view_node)}' selects '{axis_term}', no map axis"
+            )
+        axis = local_name(axis_term) if axis_term is not None else None
     command_type = graph.value(controller, APP["command-type"])
     controller_types = get_node_types(graph, controller)
     target_types = get_node_types(graph, target)
@@ -368,9 +333,11 @@ def operator_gradient(model, quantity):
 
     Written by the operator that writes the scalar itself; for a direction pair held off zero,
     whose angle comes from a `PlanarAngleFromDirections` with no gradient output of its own, by the
-    `AngleGradientFromDirections` op paired with it. A controlled expression's top operator names
-    the unit gradient its terms combine to, and the norm that unit was taken from; a geometric
-    operator's gradient is unit already, so it names none.
+    `AngleGradientFromDirections` op paired with it; for a `PoseToLinearDistance`, which writes no
+    gradient either, by the `PoseToDirection` reading the same pose; for a speed along a direction,
+    by the direction its `TwistToLinearVelocityAlong` reads. A controlled expression's top
+    operator names the unit gradient its terms combine to, and the norm that unit was taken from;
+    a geometric operator's gradient is unit already, so it names none.
     """
     graph = model.graph
     written = [
@@ -411,6 +378,41 @@ def operator_gradient(model, quantity):
         return (
             graph.value(op, GEOM_OP_EXT["gradient"]),
             SUBSPACE_BY_GRADIENT_OPERATOR[GEOM_OP["angle"]],
+            None,
+            None,
+        )
+    # the distance a pose's position spans grows along the direction read off the same pose
+    distance_op = ensure_one_typed_subject_uri(
+        graph, quantity, GEOM_OP.distance, GEOM_OP.PoseToLinearDistance
+    )
+    if distance_op is not None:
+        pose = graph.value(distance_op, GEOM_OP.pose)
+        directions = {
+            op
+            for op in graph.subjects(GEOM_OP.pose, pose)
+            if (op, RDF.type, GEOM_OP.PoseToDirection) in graph
+        }
+        if len(directions) > 1:
+            raise ConstraintViolation(
+                "control",
+                f"{len(directions)} 'PoseToDirection' ops read the pose of '{quantity}' -- one "
+                "pairs with its distance",
+            )
+        if directions:
+            return (
+                graph.value(directions.pop(), GEOM_OP.direction),
+                SUBSPACE_BY_GRADIENT_OPERATOR[GEOM_OP["distance"]],
+                None,
+                None,
+            )
+    # a speed along a direction grows along that direction
+    along_op = ensure_one_typed_subject_uri(
+        graph, quantity, GEOM_OP_EXT["along-speed"], GEOM_OP_EXT.TwistToLinearVelocityAlong
+    )
+    if along_op is not None:
+        return (
+            graph.value(along_op, GEOM_OP.direction),
+            SUBSPACE_BY_GRADIENT_OPERATOR[GEOM_OP["distance"]],
             None,
             None,
         )
@@ -464,9 +466,13 @@ def controller_directions(
     if rotation_op is not None:
         reference = graph.value(rotation_op, GEOM_OP.in2)
         components = [graph.value(reference, GEOM_COORD[axis]) for axis in "xyz"]
-        if all(value is not None for value in components):
-            # the reference axis's rotation-vector component is always zero
-            free = max(range(3), key=lambda i: abs(float(components[i])))
+        stated = [
+            index for index, value in enumerate(components)
+            if value is not None and float(value) != 0.0
+        ]
+        # the error is orthogonal to the reference: an axis-aligned one frees exactly its axis
+        if all(value is not None for value in components) and len(stated) == 1:
+            free = stated[0]
             return ControlDirections(
                 tuple(
                     quantities.SpatialAxis(
@@ -477,6 +483,8 @@ def controller_directions(
                 ),
                 view,
             )
+        if all(value is not None for value in components):
+            return ControlDirections(quantities.ANGULAR_AXES, view)
     path = graph.value(constraint, GEOM_OP_EXT.path)
     if path is not None:
         # tangent is timing; the normals hold the frame on the path
@@ -539,6 +547,12 @@ class ControllerDerivation:
     # error = gradient_norm * error along the driven direction
     gradient_norm: URIRef | None = None
     gradient_frame: URIRef | None = None
+    # target: the view's superobject, else the quantity
+    command_type: str = ""
+    target: URIRef | None = None
+    commands_moment: bool = False
+    # line of action and moment axis
+    gradients: tuple[URIRef, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -586,7 +600,7 @@ def check_solver_axes(model, solver, family: SolverFamily, plans: list) -> None:
             f"'{plans[0].controller}' drives it.",
         )
     # moment axes are f_ext directions, not solver rows
-    axes = [axis for plan in plans if not is_moment_plan(model, plan) for axis in plan.axes]
+    axes = [axis for plan in plans if not plan.commands_moment for axis in plan.axes]
     if family.axes_must_be_distinct:
         duplicates = [axis for axis, count in collections.Counter(axes).items() if count > 1]
         if duplicates:
@@ -610,7 +624,7 @@ def check_handler_domains(model, handler, plans: tuple, algorithms: dict) -> Non
     """
     domains = collections.defaultdict(set)
     for plan in plans:
-        command = str(model.graph.value(plan.controller, APP["command-type"]) or "")
+        command = plan.command_type
         subspace = model.graph.value(plan.view, MAP.subspace) if plan.view else None
         domains[algorithms[plan.solver].name].add(
             "force"
@@ -646,7 +660,7 @@ def solver_derivation_context(model) -> SolverDerivationContext:
             )
         authored = sorted(
             set(graph.objects(handler, CSTR_HDL.controllers)),
-            key=lambda node: int(graph.value(node, APP.order, default=Literal(0)).value),
+            key=lambda node: int(graph.value(node, APP.order).value),
         )
         plans = []
         for controller in authored:
@@ -669,6 +683,9 @@ def solver_derivation_context(model) -> SolverDerivationContext:
             directions = axes_by_controller.get(controller) or ControlDirections(
                 (), quantities.view_of(graph, quantity)
             )
+            view = directions.view if isinstance(directions.view, URIRef) else None
+            command_type = str(graph.value(controller, APP["command-type"]) or "")
+            target = graph.value(view, MAP.superobject) if view is not None else quantity
             plan = ControllerDerivation(
                 handler,
                 motion,
@@ -676,10 +693,21 @@ def solver_derivation_context(model) -> SolverDerivationContext:
                 solver,
                 constraint,
                 quantity,
-                directions.view if isinstance(directions.view, URIRef) else None,
+                view,
                 directions.axes,
                 directions.gradient_norm,
                 directions.gradient_frame,
+                command_type=command_type,
+                target=target,
+                # a torque on a Cartesian quantity is an `f_ext` couple, not a solver row
+                commands_moment=command_type == "Torque"
+                and KC_STAT.JointPositionCoordinate not in get_node_types(graph, target),
+                gradients=tuple(
+                    gradient
+                    for op in graph.subjects(ALGO_EXT.out, quantity)
+                    for predicate in (GEOM_OP_EXT.gradient, GEOM_OP_EXT["gradient-moment"])
+                    if (gradient := graph.value(op, predicate)) is not None
+                ),
             )
             plans.append(plan)
             by_solver[solver].append(plan)
@@ -703,14 +731,13 @@ def solver_derivation_context(model) -> SolverDerivationContext:
     )
 
 
-def derived_quantity(id_: str, kind: URIRef, unit: URIRef, *, has_view: bool = False) -> Quantity:
+def derived_quantity(id_: str, kind: URIRef, unit: URIRef) -> Quantity:
     """A runtime scalar the model implies rather than authors, of a QUDT kind and unit."""
     return Quantity(
         id_,
         QuantityKind(identifier(local_name(kind)), str(kind)),
         Unit(identifier(local_name(unit)), str(unit)),
         None,
-        has_view,
         provenance=Provenance(),
     )
 
@@ -728,16 +755,16 @@ def controller_signal_id(model, context, plan) -> tuple[str, bool]:
     graph = model.graph
     controller_id = model.id(plan.controller)
     types = get_node_types(graph, plan.controller)
-    command_type = str(graph.value(plan.controller, APP["command-type"]) or "")
+    command_type = plan.command_type
 
     authored = graph.value(plan.controller, CSTR_HDL["control-signal"])
     if authored is not None:
         return model.id(authored), False
-    target = graph.value(plan.view, MAP.superobject) if plan.view is not None else plan.quantity
+    target = plan.target
     family = context.algorithm_by_solver[plan.solver]
     signal_id = None
     joint_torque = False
-    if is_moment_plan(model, plan):
+    if plan.commands_moment:
         signal_id = f"moment_{controller_id}"
     # only a command straight to a device is named `cmd_`
     elif CSTR_HDL.ImpedanceController in types or command_type == "Force":
@@ -761,10 +788,7 @@ def controller_signal_id(model, context, plan) -> tuple[str, bool]:
             "controller", f"'{plan.controller}' drives no axis for its acceleration to act along"
         )
 
-    return (
-        DRIVER_ID_METHODS[family.name][1](SolverIdFactory(model, plan.controller), plan.axes[0]),
-        False,
-    )
+    return driver_constraint(model, plan.controller, plan.axes[0])[1], False
 
 
 def axis_error(ids: SolverIdFactory, axis: quantities.SpatialAxis) -> Quantity:
@@ -774,7 +798,6 @@ def axis_error(ids: SolverIdFactory, axis: quantities.SpatialAxis) -> Quantity:
         ids.component_error(axis),
         NS_MM_QUDT_QTY["Length" if linear else "Angle"],
         NS_MM_QUDT_UNIT["M" if linear else "RAD"],
-        has_view=True,
     )
 
 
@@ -785,7 +808,6 @@ def axis_derivative(ids: SolverIdFactory, axis: quantities.SpatialAxis) -> Quant
         ids.component_measured_derivative(axis),
         NS_MM_QUDT_QTY["LinearVelocity" if linear else "AngularVelocity"],
         NS_MM_QUDT_UNIT["M-PER-SEC" if linear else "RAD-PER-SEC"],
-        has_view=True,
     )
 
 
@@ -828,24 +850,23 @@ def whole_controller_signal(model, context, plan, types):
     """The control signal a scalar (non-per-axis) controller writes."""
     graph = model.graph
     signal_id, joint_torque = controller_signal_id(model, context, plan)
-    command_type = str(graph.value(plan.controller, APP["command-type"]) or "")
+    command_type = plan.command_type
     if CSTR_HDL_EXT.FeedForwardController in types:
         return replace(
             quantities.quantity(model, plan.quantity),
             id=signal_id,
             value=None,
-            has_view=False,
             provenance=Provenance(),
             reference_value=None,
         )
-    if is_moment_plan(model, plan):
+    if plan.commands_moment:
         return derived_quantity(signal_id, NS_MM_QUDT_QTY["Torque"], NS_MM_QUDT_UNIT["N-M"])
     if CSTR_HDL.ImpedanceController in types or command_type == "Force":
         return derived_quantity(signal_id, NS_MM_QUDT_QTY["Force"], NS_MM_QUDT_UNIT["N"])
-    # only its name marks an authored signal a torque
+    signal = graph.value(plan.controller, CSTR_HDL["control-signal"])
     if joint_torque or (
-        graph.value(plan.controller, CSTR_HDL["control-signal"]) is not None
-        and signal_id.startswith("tau_")
+        signal is not None
+        and graph.value(signal, QUDT_SCHEMA.hasQuantityKind) == NS_MM_QUDT_QTY["Torque"]
     ):
         return derived_quantity(signal_id, NS_MM_QUDT_QTY["Torque"], NS_MM_QUDT_UNIT["N-M"])
     family = context.algorithm_by_solver[plan.solver]
@@ -865,7 +886,7 @@ def derived_controller(model, context, plan, axis: quantities.SpatialAxis | None
     measured_source = graph.value(plan.controller, CSTR_HDL["measured-velocity"])
     if axis is not None:
         controller_id = ids.component_controller(axis)
-        if is_moment_plan(model, plan):
+        if plan.commands_moment:
             unit_vector = tuple(float(axis.axis == name) for name in "xyz")
             moments = [
                 signal
@@ -884,7 +905,7 @@ def derived_controller(model, context, plan, axis: quantities.SpatialAxis | None
             )
         else:
             family = context.algorithm_by_solver[plan.solver]
-            signal = family.payload(DRIVER_ID_METHODS[family.name][1](ids, axis), axis.subspace)
+            signal = family.payload(driver_constraint(model, plan.controller, axis)[1], axis.subspace)
         error = axis_error(ids, axis)
         measured_derivative = axis_derivative(ids, axis) if measured_source is not None else None
     else:
@@ -897,20 +918,60 @@ def derived_controller(model, context, plan, axis: quantities.SpatialAxis | None
         )
 
     limits = set(graph.objects(plan.controller, ALGO_EXT.limits))
-    output_limits = {
+    integral_state = graph.value(plan.controller, CSTR_HDL_EXT["integral-state"])
+    integral_limits = {
         node
         for node in limits
-        if (input_node := graph.value(node, ALGO_EXT["in"])) is not None
-        and (input_node, QUDT_SCHEMA.hasQuantityKind, None) in graph
+        if integral_state is not None and graph.value(node, ALGO_EXT["in"]) == integral_state
     }
-    integral_limits = limits - output_limits
+    control_signals = set(graph.objects(plan.controller, CSTR_HDL["control-signal"]))
+    unbound = {
+        bounded
+        for node in limits - integral_limits
+        for bounded in graph.objects(node, ALGO_EXT["in"])
+        if bounded not in control_signals
+    }
+    if unbound:
+        raise ConstraintViolation(
+            "control",
+            f"controller '{model.id(plan.controller)}' states bounds on "
+            f"{', '.join(model.id(bounded) for bounded in unbound)}, which is neither its control "
+            "signal nor its integral state",
+        )
+    output_limits = {
+        node
+        for node in limits - integral_limits
+        if signal.id in {model.id(bounded) for bounded in graph.objects(node, ALGO_EXT["in"])}
+    }
     if len(output_limits) > 1 or len(integral_limits) > 1:
         raise ConstraintViolation(
             "control",
-            f"controller '{model.id(plan.controller)}' states {len(output_limits)} output and "
-            f"{len(integral_limits)} integral bounds -- it states at most one of each",
+            f"controller '{model.id(plan.controller)}' states {len(output_limits)} output bounds "
+            f"on '{signal.id}' and {len(integral_limits)} integral bounds -- it states at most one "
+            "of each",
         )
-    output_saturation = saturation_for_signal(model, next(iter(output_limits), None), signal)
+    # a bound on several signals is a norm, and bounds on several axes of one subspace share a
+    # scale: the solver's driver applies both to all their signals at once
+    member_subspace = {
+        bounded: graph.value(member, SLV.subspace)
+        for payload in CONSTRAINT_PAYLOADS
+        for member, bounded in graph.subject_objects(payload)
+        if bounded in control_signals
+    }
+    single = {
+        node: bounded[0]
+        for node in limits - integral_limits
+        if len(bounded := list(graph.objects(node, ALGO_EXT["in"]))) == 1
+    }
+    output_limit = next((node for node in output_limits if node in single), None)
+    if output_limit is not None and any(
+        member_subspace.get(bounded) is not None
+        and member_subspace.get(bounded) == member_subspace.get(single[output_limit])
+        for node, bounded in single.items()
+        if node != output_limit
+    ):
+        output_limit = None
+    output_saturation = saturation_for_signal(model, output_limit, signal)
     integral_saturation = saturation_for_signal(model, next(iter(integral_limits), None), signal)
     # the logged verdict must match the monitor's
     band = graph.value(plan.constraint, CSTR_EXT["tolerance"])
@@ -976,14 +1037,47 @@ def derived_controller(model, context, plan, axis: quantities.SpatialAxis | None
     )
 
 
-DRIVER_ID_METHODS = {
-    "ACHD": (SolverIdFactory.component_constraint, SolverIdFactory.component_energy),
-    "RNE": (
-        SolverIdFactory.component_acceleration_specification,
-        SolverIdFactory.component_acceleration,
-    ),
-    "IVK": (SolverIdFactory.component_velocity_specification, SolverIdFactory.component_velocity),
+SUBSPACE_BY_CONSTRAINT_TERM = {
+    SLV["linear-acceleration"]: Subspace.Linear,
+    SLV["angular-acceleration"]: Subspace.Angular,
+    MAP["linear-velocity"]: Subspace.Linear,
+    MAP["angular-velocity"]: Subspace.Angular,
 }
+CONSTRAINT_PAYLOADS = (SLV["acceleration-energy"], SLV.velocity)
+
+
+def driver_constraint(model, controller: URIRef, axis: quantities.SpatialAxis) -> tuple[str, str]:
+    """The ids of the member of CONTROLLER's constraint specification that drives AXIS, and of the
+    control signal it carries: the member aligned with AXIS's frame axis, or acting along the
+    direction AXIS is recomputed from.
+
+    Raises:
+        ConstraintViolation: not exactly one member drives the axis.
+    """
+    graph = model.graph
+    members = [
+        member
+        for specification in graph.subjects(PROV.wasDerivedFrom, controller)
+        for member in graph.objects(specification, SLV.constraints)
+        if SUBSPACE_BY_CONSTRAINT_TERM.get(graph.value(member, SLV.subspace)) == axis.subspace
+        and (
+            graph.value(member, SLV.axis) == SLV[axis.frame_axis]
+            if axis.frame_axis is not None
+            else str(graph.value(member, GEOM_EXT.direction)) == str(axis.direction)
+        )
+    ]
+    if len(members) != 1:
+        raise ConstraintViolation(
+            "solver",
+            f"'{model.id(controller)}' states {len(members)} constraints driving {axis.suffix} -- "
+            "each driven axis is one member of its constraint specification",
+        )
+    signal = next(
+        value
+        for predicate in CONSTRAINT_PAYLOADS
+        if (value := graph.value(members[0], predicate)) is not None
+    )
+    return model.id(members[0]), model.id(signal)
 
 
 def motion_drivers(model, context, solver: URIRef, chain) -> list:
@@ -1002,20 +1096,15 @@ def motion_drivers(model, context, solver: URIRef, chain) -> list:
     # `MotionDrivers.acceleration_constraint` has no default
     driver_slots = {"acceleration_constraint": [], "cartesian_acceleration": [], "cartesian_velocity": []}
     if family.driver_field is not None:
-        spec_method, payload_method = DRIVER_ID_METHODS[family.name]
         for plan in plans:
-            if is_moment_plan(model, plan):
+            if plan.commands_moment:
                 continue
-            target = (
-                model.graph.value(plan.view, MAP.superobject)
-                if plan.view is not None
-                else plan.quantity
+            frame_node = (
+                model.graph.value(plan.target, GEOM_COORD["as-seen-by"]) or plan.gradient_frame
             )
-            frame_node = model.graph.value(target, GEOM_COORD["as-seen-by"]) or plan.gradient_frame
             frame = quantities.frame(model, frame_node) if frame_node is not None else None
-            ids = SolverIdFactory(model, plan.controller)
             for axis in plan.axes:
-                spec_id, payload_id = spec_method(ids, axis), payload_method(ids, axis)
+                spec_id, payload_id = driver_constraint(model, plan.controller, axis)
                 driver_slots[family.driver_field].append(
                     AccelerationConstraint(
                         id=spec_id,
@@ -1036,21 +1125,55 @@ def motion_drivers(model, context, solver: URIRef, chain) -> list:
                     )
                 )
 
+    norm_saturations = {
+        model.id(limit): NormSaturation(
+            model.id(limit),
+            [model.id(signal) for signal in signals],
+            quantities.quantity(model, model.graph.value(limit, ALGO_EXT["maximum-absolute-value"])),
+        )
+        for plan in plans
+        for limit in model.graph.objects(plan.controller, ALGO_EXT.limits)
+        if len(signals := list(model.graph.objects(limit, ALGO_EXT["in"]))) > 1
+    }
+    # bounds of one controller on several axes of one subspace, each its own: one shared scale
+    member_subspace = {
+        signal: model.graph.value(member, SLV.subspace)
+        for payload in CONSTRAINT_PAYLOADS
+        for member, signal in model.graph.subject_objects(payload)
+    }
+    axis_groups: dict[tuple, dict] = {}
+    for plan in plans:
+        for limit in model.graph.objects(plan.controller, ALGO_EXT.limits):
+            bounded = list(model.graph.objects(limit, ALGO_EXT["in"]))
+            if len(bounded) == 1 and (subspace := member_subspace.get(bounded[0])) is not None:
+                axis_groups.setdefault((plan.controller, subspace), {})[bounded[0]] = limit
+    axis_saturations = [
+        AxisSaturation(
+            model.id(next(iter(group.values()))),
+            [model.id(signal) for signal in group],
+            [
+                quantities.quantity(model, model.graph.value(limit, ALGO_EXT["maximum-absolute-value"]))
+                for limit in group.values()
+            ],
+        )
+        for group in axis_groups.values()
+        if len(group) > 1
+    ]
+
     return [
         MotionDrivers(
             id=model.id(node),
+            norm_saturations=list(norm_saturations.values()),
+            axis_saturations=axis_saturations,
             cartesian_force=[
                 cartesian_force_specification(model, force)
                 for force in model.graph.objects(node, SLV["cartesian-force"])
             ],
-            joint_force=[
-                joint_force_specification(model, force)
-                for force in model.graph.objects(node, SLV["joint-force"])
-            ],
+            joint_force=joint_forces(model, context, solver, node, chain),
             has_cartesian_force=(node, SLV["cartesian-force"], None) in model.graph,
             handler=model.id(model.graph.value(node, PROV.wasDerivedFrom)),
             pose_target=(
-                pose_target(model, context, solver, node, chain) if family.name == "IPK" else None
+                pose_target(model, solver, node, chain) if family.name == "IPK" else None
             ),
             acceleration_constraint=driver_slots["acceleration_constraint"],
             cartesian_acceleration=driver_slots["cartesian_acceleration"],
@@ -1060,59 +1183,88 @@ def motion_drivers(model, context, solver: URIRef, chain) -> list:
     ]
 
 
-def pose_target(model, context, solver: URIRef, driver: URIRef, chain) -> PoseTarget:
-    """What an IPK solver solves for in its handler's motion, and the joint impedance toward it.
-
-    The target is a world pose's `.position` and `.orientation` held equal to one reference
-    pose's: the pair its impedance controller drives one of, or, without one, the uncontrolled
-    pair of the motion whose pose is on the chain. Both poses are stated in one frame.
+def velocity_ik(model, solver: URIRef, chain) -> VelocityIk | None:
+    """The KDL method an IVK solver names and its settings; None for the runtime's own solve.
 
     Raises:
-        ConstraintViolation: no single such pair, a pose not of the chain tip, or a joint gain for
-            a joint the chain does not articulate.
+        ConstraintViolation: a per-joint setting that does not name each chain joint once.
+    """
+    graph = model.graph
+    method = VELOCITY_IK_METHODS.get(graph.value(solver, SLV.solver))
+    if method is None:
+        return None
+    stated = {}
+    for key in ("tolerance", "damping", "nullspace-gain"):
+        node = graph.value(solver, SLV_EXT[key])
+        if node is not None:
+            stated[key.replace("-", "_")] = float(graph.value(node, QUDT_SCHEMA.value))
+    iterations = graph.value(solver, SLV_EXT["maximum-iterations"])
+    if iterations is not None:
+        stated["maximum_iterations"] = int(iterations)
+    per_joint = {}
+    chain_joints = {joint.iri for joint in chain.joints}
+    for key in ("joint-weights", "nullspace-target", "nullspace-weights"):
+        nodes = list(graph.objects(solver, SLV_EXT[key]))
+        by_joint = {
+            str(graph.value(node, KC_STAT["of-joint"])): float(graph.value(node, QUDT_SCHEMA.value))
+            for node in nodes
+        }
+        if nodes and (len(nodes) != len(chain.joints) or set(by_joint) != chain_joints):
+            raise ConstraintViolation(
+                "solver",
+                f"solver '{model.id(solver)}' states {key} for {len(nodes)} joints -- chain "
+                f"'{chain.name}' articulates {[joint.name for joint in chain.joints]}, each once",
+            )
+        per_joint[key] = [by_joint[joint.iri] for joint in chain.joints] if nodes else []
+    task_weights = graph.value(solver, SLV_EXT["task-weights"])
+    return VelocityIk(
+        method=method,
+        task_weights=(
+            [float(weight) for weight in Collection(graph, task_weights)] if task_weights is not None else []
+        ),
+        joint_weights=per_joint["joint-weights"],
+        nullspace_target=per_joint["nullspace-target"],
+        nullspace_weights=per_joint["nullspace-weights"],
+        **stated,
+    )
+
+
+def pose_target(model, solver: URIRef, driver: URIRef, chain) -> PoseTarget:
+    """What an IPK solver solves for in its handler's motion.
+
+    The target is the pose its driver's pose constraint specification states; what is solved is
+    the world pose the motion holds equal to it.
+
+    Raises:
+        ConstraintViolation: the driver states no single pose constraint, no world pose is held
+            to its target, or the pose is not of the chain tip.
     """
     graph = model.graph
     handler = graph.value(driver, PROV.wasDerivedFrom)
-    impedance = context.joint_impedance_by_handler.get((handler, solver))
-    parts = collections.defaultdict(dict)
-    for constraint in graph.objects(graph.value(handler, CSTR_HDL.motion), MOT["while"]):
-        view = graph.value(constraint, CSTR.quantity)
-        reference = graph.value(constraint, CSTR["reference-value"])
-        subspace = graph.value(view, MAP.subspace)
-        measured = graph.value(view, MAP.superobject)
-        if (
-            (constraint, RDF.type, CSTR.EqualityConstraint) in graph
-            and subspace in (MAP_EXT.position, MAP_EXT.orientation)
-            and graph.value(view, MAP.axis) is None
-            and measured is not None
-            and GEOM_COORD.PoseCoordinate in get_node_types(graph, measured)
-            and graph.value(reference, MAP.subspace) == subspace
-            and (target := graph.value(reference, MAP.superobject)) is not None
-        ):
-            parts[(measured, target)][subspace] = constraint
-    pairs = {key: set(pair.values()) for key, pair in parts.items() if len(pair) == 2}
-    if impedance is not None:
-        driven = graph.value(impedance, CSTR_HDL.constraint)
-        candidates = [key for key, pair in pairs.items() if driven in pair]
-    else:
-        controlled = {
-            graph.value(controller, CSTR_HDL.constraint)
-            for controller in graph.objects(handler, CSTR_HDL.controllers)
-        }
-        candidates = [
-            key
-            for key, pair in pairs.items()
-            if not pair & controlled
-            and (of := quantities.pose(model, key[0]).of) is not None
-            and of.uri in chain.frames
-        ]
-    if len(candidates) != 1:
+    specifications = [
+        specification
+        for specification in graph.objects(driver, SLV["acceleration-constraint"])
+        if (specification, RDF.type, SLV_EXT.PoseConstraintSpecification) in graph
+    ]
+    if len(specifications) != 1:
         raise ConstraintViolation(
             "solver",
-            f"IPK solver '{model.id(solver)}' finds {len(candidates)} pose targets of its chain tip "
-            f"in handler '{model.id(handler)}' -- it solves for exactly one",
+            f"IPK solver '{model.id(solver)}' has {len(specifications)} pose constraint "
+            f"specifications in handler '{model.id(handler)}' -- it solves for exactly one pose",
         )
-    measured, target = candidates[0]
+    target = graph.value(specifications[0], SLV.constraints)
+    held = {
+        graph.value(graph.value(constraint, CSTR.quantity), MAP.superobject)
+        for constraint in graph.objects(graph.value(handler, CSTR_HDL.motion), MOT["while"])
+        if graph.value(graph.value(constraint, CSTR["reference-value"]), MAP.superobject) == target
+    }
+    if len(held) != 1:
+        raise ConstraintViolation(
+            "solver",
+            f"IPK solver '{model.id(solver)}' solves for '{model.id(target)}', which "
+            f"{len(held)} world poses are held to in handler '{model.id(handler)}' -- exactly one is",
+        )
+    (measured,) = held
     of = quantities.pose(model, measured).of
     placement = chain.frames.get(of.uri) if of is not None else None
     if placement is None or placement["index"] != chain.tip_segment or placement["offset"] is not None:
@@ -1121,32 +1273,8 @@ def pose_target(model, context, solver: URIRef, driver: URIRef, chain) -> PoseTa
             f"IPK solver '{model.id(solver)}' solves for '{model.id(measured)}', which is not the "
             f"pose of its chain tip '{chain.tip}' -- inverse kinematics solves for the tip",
         )
-    gains = {"stiffness": [], "damping": []}
-    for name, predicate in (("stiffness", CSTR_HDL.stiffness), ("damping", CSTR_HDL.damping)):
-        nodes = list(graph.objects(impedance, predicate)) if impedance is not None else []
-        by_joint = {
-            split_uri(joint)[1]: float(graph.value(node, QUDT_SCHEMA.value))
-            for node in nodes
-            if (joint := graph.value(node, KC_STAT["of-joint"])) is not None
-        }
-        unknown = set(by_joint) - set(chain.joints)
-        if unknown or (by_joint and len(by_joint) != len(chain.joints)):
-            raise ConstraintViolation(
-                "controller",
-                f"joint impedance '{model.id(impedance)}' states {name} for joints "
-                f"{sorted(by_joint)} -- chain '{chain.name}' articulates {chain.joints}, each once",
-            )
-        if by_joint:
-            gains[name] = [by_joint[joint] for joint in chain.joints]
-        elif nodes:
-            gains[name] = [float(graph.value(nodes[0], QUDT_SCHEMA.value))] * len(chain.joints)
-
     return PoseTarget(
-        id=f"pose_target_{model.id(driver)}",
-        measured=model.id(measured),
-        reference=model.id(target),
-        stiffness=gains["stiffness"],
-        damping=gains["damping"],
+        id=f"pose_target_{model.id(driver)}", measured=model.id(measured), reference=model.id(target)
     )
 
 
@@ -1211,7 +1339,7 @@ def augment_functions(model, context, functions: dict) -> None:
         if rotation_op is not None:
             set_alignment_band(model, functions.get(model.id(rotation_op)), plan.constraint)
             continue
-        target = graph.value(plan.view, MAP.superobject)
+        target = plan.target
         reference = graph.value(plan.constraint, CSTR["reference-value"])
         reference_view = quantities.view_of(graph, reference)
         if reference_view is not None:
@@ -1249,7 +1377,7 @@ def add_pose_errors_and_control_signals(model, context, data: list, views: dict)
         if rotation_op is not None:
             superobject = quantities.quantity(model, graph.value(rotation_op, GEOM_OP.out))
         else:
-            target = graph.value(plan.view, MAP.superobject)
+            target = plan.target
             superobject = PoseDifference(
                 id=ids.pose_difference(),
                 quantity_kind=[
@@ -1324,11 +1452,8 @@ def annotate_controller_signals(controllers, functions: dict, evaluators=()) -> 
         reference = (
             controller.reference_signal if isinstance(controller, FeedForwardController) else None
         )
-        if isinstance(reference, str):
-            setpoint_id = reference
-        else:
-            reference_id = reference.id if isinstance(reference, Quantity) else None
-            setpoint_id = reference_id or source.get("reference_value")
+        reference_id = reference.id if isinstance(reference, Quantity) else None
+        setpoint_id = reference_id or source.get("reference_value")
         if source.get("quantity"):
             controller.measured_signal = source["quantity"]
         if setpoint_id:
@@ -1436,10 +1561,6 @@ def add_control_parameters(model, functions: dict, algorithm_data: list, motions
         function["gains"] = {}
         for name, source, required in gains:
             value = getattr(controller, source)
-            if value is None and required:
-                raise ConstraintViolation(
-                    "control", f"control parameter: '{owner_id}' authors no '{name}'"
-                )
             member_id = f"{owner_id}_{name}"
             if member_id not in present:
                 present.add(member_id)
@@ -1481,15 +1602,67 @@ def saturation(model, node) -> Saturation:
     )
 
 
-def joint_force_specification(model, node) -> JointForceSpecification:
-    """An authored joint-space force: the wrench id it applies and the joint it acts on."""
-    force = model.graph.value(node, SLV["force"])
-    joint = model.graph.value(node, SLV["attached-to"])
-    return JointForceSpecification(
-        model.id(node),
-        model.id(force) if force is not None else "",
-        model.label(joint) if joint is not None else "",
-    )
+def joint_forces(model, context, solver: URIRef, driver: URIRef, chain) -> list:
+    """A driver's joint-space forces: the signal each applies and the joint it acts on, with the
+    joint impedance commanding it inside an IPK solver.
+
+    Raises:
+        ConstraintViolation: a joint impedance does not command each joint of the chain once, or
+            states no stiffness for one of them.
+    """
+    graph = model.graph
+    impedance = context.joint_impedance_by_handler.get((graph.value(driver, PROV.wasDerivedFrom), solver))
+    gains = {
+        predicate: {
+            graph.value(node, KC_STAT["of-joint"]): float(graph.value(node, QUDT_SCHEMA.value))
+            for node in graph.objects(impedance, predicate)
+        }
+        for predicate in (CSTR_HDL.stiffness, CSTR_HDL.damping)
+    }
+    forces = []
+    for node in graph.objects(driver, SLV["joint-force"]):
+        signal = graph.value(node, SLV.force)
+        joint = graph.value(node, SLV["attached-to"])
+        controller = None
+        if impedance is not None and (impedance, CSTR_HDL["control-signal"], signal) in graph:
+            control_signal = quantities.quantity(model, signal)
+            limit = next(
+                (
+                    limit
+                    for limit in graph.objects(impedance, ALGO_EXT.limits)
+                    if (limit, ALGO_EXT["in"], signal) in graph
+                ),
+                None,
+            )
+            controller = ImpedanceController(
+                id=model.id(impedance),
+                control_signal=control_signal,
+                output_saturation=saturation_for_signal(model, limit, control_signal),
+                stiffness=gains[CSTR_HDL.stiffness].get(joint),
+                damping=gains[CSTR_HDL.damping].get(joint),
+            )
+        forces.append(
+            JointForceSpecification(
+                model.id(node),
+                model.id(signal) if signal is not None else "",
+                graph.compute_qname(joint)[2] if joint is not None else "",
+                joint_iri=str(joint) if joint is not None else "",
+                controller=controller,
+            )
+        )
+    commanded = [force for force in forces if force.controller is not None]
+    if impedance is not None and (
+        len(commanded) != len(chain.joints)
+        or {force.joint_iri for force in commanded} != {joint.iri for joint in chain.joints}
+        or any(force.controller.stiffness is None for force in commanded)
+    ):
+        raise ConstraintViolation(
+            "controller",
+            f"joint impedance '{model.id(impedance)}' commands joints "
+            f"{[force.joint_name for force in commanded]} -- chain '{chain.name}' articulates "
+            f"{[joint.name for joint in chain.joints]}, each commanded once with its own stiffness",
+        )
+    return forces
 
 
 def cartesian_force_specification(model, node) -> CartesianForceSpecification:
@@ -1521,6 +1694,7 @@ def alignment_chain_ops(model, quantity):
     return [*rotate_ops, angle_op]
 
 
+@reader
 def alignment_op(model, type_, quantity):
     """The `type_` op paired with `quantity`'s `PlanarAngleFromDirections` angle op -- the one
     reading the same two rotated/reference directions -- or None when `quantity` is not one.
@@ -1535,15 +1709,17 @@ def alignment_op(model, type_, quantity):
     if angle_op is None:
         return None
     directions = set(graph.objects(angle_op, GEOM_OP["from-directions"]))
-    paired = [
+    paired = {
         op
-        for op in graph.subjects(RDF.type, type_)
-        if {graph.value(op, GEOM_OP.in1), graph.value(op, GEOM_OP.in2)} == directions
-    ]
+        for direction in directions
+        for op in graph.subjects(GEOM_OP.in1, direction)
+        if (op, RDF.type, type_) in graph
+        and {graph.value(op, GEOM_OP.in1), graph.value(op, GEOM_OP.in2)} == directions
+    }
     if len(paired) > 1:
         raise ConstraintViolation(
             "control",
             f"{len(paired)} '{local_name(type_)}' ops read the directions of '{quantity}' -- one "
             "pairs with its angle",
         )
-    return paired[0] if paired else None
+    return next(iter(paired), None)

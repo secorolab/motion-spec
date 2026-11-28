@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de)
 // Author: Vamsi Kalagaturu
-// A serial chain's solver -- Vereshchagin (ACHD) or RNE: state, init, sync, outputs, run stages.
-// What a backend adds rides on rules it states: `solver-state-extra-ACHD`,
-// `solver-init-extra-ACHD`, `solver-run-finalize`, `wrench-raw`, `wrench-gravity`, `estimator-tau`,
-// `joint-effort`.
+// backend rules: solver-state-extra-ACHD, solver-init-extra-ACHD, solver-run-finalize, wrench-raw, wrench-gravity, estimator-tau, joint-effort
 
 import "../computation/values.stg"
 
@@ -39,9 +36,7 @@ struct <solver.id>_solver_state {
 };
 >>
 
-// Forward kinematics never solves, so FPK and FVK carry no algorithm state and fall through to the
-// empty default. This hook is handed the resource solver, which states the algorithm it was
-// resolved to; `read_only` is a motion slice's word for the same thing and is not a field here.
+// FPK/FVK hold no state; handed the resource solver, which has no `read_only`
 solver-state-algorithm-fields ::= [
     "ACHD": "solver-state-algorithm-fields-ACHD",
     "RNE": "solver-state-algorithm-fields-RNE",
@@ -77,8 +72,22 @@ solver-state-algorithm-fields-IVK(solver) ::= <<
     KDL::JntArray q_cmd;
     bool q_cmd_seeded = false;
     motion_spec::runtime::CartesianAccelerationWorkspace accel_work;
-    std::unique_ptr\<KDL::ChainJntToJacSolver\> jac_solver;
+    std::unique_ptr\<KDL::ChainJntToJacSolver\> jac_solver;<if(solver.velocity_ik)>
+    std::unique_ptr\<<velocity-ik-class.(solver.velocity_ik.method)>\> velocity_ik;
+    Eigen::Matrix\<double, 6, 6\> task_weights = Eigen::Matrix\<double, 6, 6\>::Identity();<endif>
 >>
+
+velocity-ik-class ::= [
+    "pinv": "KDL::ChainIkSolverVel_pinv",
+    "givens": "KDL::ChainIkSolverVel_pinv_givens",
+    "nso": "KDL::ChainIkSolverVel_pinv_nso",
+    "wdls": "KDL::ChainIkSolverVel_wdls"
+]
+
+velocity-ik-weighs-task ::= [
+    "wdls": true,
+    default: false
+]
 
 // The posture solved for, the seed of the next solve, and the gravity a joint impedance adds.
 solver-state-algorithm-fields-IPK(solver) ::= <<
@@ -91,8 +100,6 @@ solver-state-algorithm-fields-IPK(solver) ::= <<
     std::unique_ptr\<KDL::ChainDynParam\> dyn_param;
 >>
 
-// What an ACHD solver needs beyond its own fields is the backend's: each states
-// `solver-state-extra-ACHD` and `solver-init-extra-ACHD`.
 solver-state-extra ::= [
     "ACHD": "solver-state-extra-ACHD",
     default: "solver-no-extra"
@@ -102,7 +109,6 @@ solver-init-extra ::= [
     "ACHD": "solver-init-extra-ACHD",
     default: "solver-no-extra"
 ]
-
 solver-init-algorithm ::= [
     "ACHD": "solver-init-algorithm-ACHD",
     "RNE": "solver-init-algorithm-RNE",
@@ -113,12 +119,10 @@ solver-init-algorithm ::= [
 
 solver-no-extra(solver) ::= <<>>
 
-// The frame an alpha direction is taken in comes off the one world model, composed back onto this
-// chain's root. Only that source changes here: the constraint's row and column are untouched.
 alpha-frame(specification, solver_state, column, owner) ::= <<
         const KDL::Frame alpha_frame_<solver_state>_<column> =
             robot.<solver_state>.world_to_root
-            * robot.world->pose(robot.world_<owner>_<specification.as_seen_by.id>, robot.control_cycle);
+            * robot.world->pose(robot.world_<owner>_<chain_solver.world_index_names.(specification.as_seen_by.uri)>, robot.control_cycle);
 >>
 
 assign-spatial-direction(specification, solver_state, column, owner) ::= <<
@@ -160,8 +164,7 @@ assign-cartesian-velocity(specification, solver_state, column, owner) ::= <<
     robot.<solver_state>_state.cartesian_velocity(<column>) = data.<specification.velocity.id>;
 >>
 
-// Once per solver, before the loop, at the widest motion's row count. Zero rows is valid for
-// posture-only handlers: Vereshchagin passes tau_ff through to tau_ctrl unchanged.
+// zero rows is valid: Vereshchagin passes tau_ff through to tau_ctrl unchanged
 solver-init(solver) ::= <<
     robot.<solver.id>_state.num_joints = robot.<solver.id>.chain->getNrOfJoints();
     robot.<solver.id>_state.num_segments = robot.<solver.id>.chain->getNrOfSegments();
@@ -171,9 +174,7 @@ solver-init(solver) ::= <<
     robot.<solver.id>_state.tau_ff = KDL::JntArray(robot.<solver.id>_state.num_joints);
     robot.<solver.id>_state.tau_ctrl = KDL::JntArray(robot.<solver.id>_state.num_joints);
     robot.<solver.id>_state.q_qd = KDL::JntArrayVel(robot.<solver.id>_state.num_joints);
-<if(solver.derived_root_acceleration)>
     robot.<solver.id>_state.root_acc.vel = KDL::Vector(<solver.derived_root_acceleration; separator=", ">);
-<endif>
 <({<solver-init-algorithm.(solver.algorithm_name)>})(solver)>
 <({<solver-init-extra.(solver.algorithm_name)>})(solver)>
 >>
@@ -203,7 +204,7 @@ solver-init-algorithm-RNE(solver) ::= <<
     robot.<solver.id>_state.qdd_des = KDL::JntArray(robot.<solver.id>_state.num_joints);
     robot.<solver.id>_state.task_bias = Eigen::VectorXd::Zero(robot.<solver.id>_state.num_spatial_directions);
     robot.<solver.id>_state.accel_work.resize(robot.<solver.id>_state.num_spatial_directions, robot.<solver.id>_state.num_joints);
-    robot.<solver.id>_state.rnea = std::make_unique\<KDL::ChainIdSolver_RNE\>(*robot.<solver.id>.chain, KDL::Vector(<if(solver.gravity)><solver.gravity; separator=", "><else>0.0, 0.0, 0.0<endif>));
+    robot.<solver.id>_state.rnea = std::make_unique\<KDL::ChainIdSolver_RNE\>(*robot.<solver.id>.chain, KDL::Vector(<solver.gravity; separator=", ">));
     robot.<solver.id>_state.jac_solver = std::make_unique\<KDL::ChainJntToJacSolver\>(*robot.<solver.id>.chain);
     robot.<solver.id>_state.jac_dot_solver = std::make_unique\<KDL::ChainJntToJacDotSolver\>(*robot.<solver.id>.chain);
 >>
@@ -216,7 +217,38 @@ solver-init-algorithm-IVK(solver) ::= <<
     robot.<solver.id>_state.qd_des = KDL::JntArray(robot.<solver.id>_state.num_joints);
     robot.<solver.id>_state.q_cmd = KDL::JntArray(robot.<solver.id>_state.num_joints);
     robot.<solver.id>_state.accel_work.resize(robot.<solver.id>_state.num_spatial_directions, robot.<solver.id>_state.num_joints);
-    robot.<solver.id>_state.jac_solver = std::make_unique\<KDL::ChainJntToJacSolver\>(*robot.<solver.id>.chain);
+    robot.<solver.id>_state.jac_solver = std::make_unique\<KDL::ChainJntToJacSolver\>(*robot.<solver.id>.chain);<if(solver.velocity_ik)>
+<({velocity-ik-init-<solver.velocity_ik.method>})(solver, solver.velocity_ik)><endif>
+>>
+
+velocity-ik-init-pinv(solver, ik) ::= <<
+    robot.<solver.id>_state.velocity_ik = std::make_unique\<KDL::ChainIkSolverVel_pinv\>(*robot.<solver.id>.chain, <ik.tolerance>, <ik.maximum_iterations>);
+>>
+
+velocity-ik-init-givens(solver, ik) ::= <<
+    robot.<solver.id>_state.velocity_ik = std::make_unique\<KDL::ChainIkSolverVel_pinv_givens\>(*robot.<solver.id>.chain);
+>>
+
+velocity-ik-init-nso(solver, ik) ::= <<
+    {
+        KDL::JntArray _target(robot.<solver.id>_state.num_joints);
+        KDL::JntArray _weights(robot.<solver.id>_state.num_joints);
+<ik.nullspace_target:{value |        _target(<i0>) = <value>;}; separator="\n">
+<ik.nullspace_weights:{value |        _weights(<i0>) = <value>;}; separator="\n">
+        robot.<solver.id>_state.velocity_ik = std::make_unique\<KDL::ChainIkSolverVel_pinv_nso\>(
+            *robot.<solver.id>.chain, _target, _weights, <ik.tolerance>, <ik.maximum_iterations>, <ik.nullspace_gain>);
+    }
+>>
+
+velocity-ik-init-wdls(solver, ik) ::= <<
+    robot.<solver.id>_state.velocity_ik = std::make_unique\<KDL::ChainIkSolverVel_wdls\>(*robot.<solver.id>.chain, <ik.tolerance>, <ik.maximum_iterations>);
+    robot.<solver.id>_state.velocity_ik->setLambda(<ik.damping>);<if(ik.joint_weights)>
+    {
+        Eigen::MatrixXd _joint_weights = Eigen::MatrixXd::Zero(robot.<solver.id>_state.num_joints, robot.<solver.id>_state.num_joints);
+<ik.joint_weights:{value |        _joint_weights(<i0>, <i0>) = <value>;}; separator="\n">
+        robot.<solver.id>_state.velocity_ik->setWeightJS(_joint_weights);
+    }<endif><if(ik.task_weights)>
+<ik.task_weights:{value |    robot.<solver.id>_state.task_weights(<i0>, <i0>) = <value>;}; separator="\n"><endif>
 >>
 
 // Levenberg-Marquardt: the scene states no joint limits, so no solver can respect them.
@@ -226,18 +258,15 @@ solver-init-algorithm-IPK(solver) ::= <<
     robot.<solver.id>_state.gravity_torque = KDL::JntArray(robot.<solver.id>_state.num_joints);
     robot.<solver.id>_state.fk_solver = std::make_unique\<KDL::ChainFkSolverPos_recursive\>(*robot.<solver.id>.chain);
     robot.<solver.id>_state.ik_solver = std::make_unique\<KDL::ChainIkSolverPos_LMA\>(*robot.<solver.id>.chain, 1e-5, 100);
-    robot.<solver.id>_state.dyn_param = std::make_unique\<KDL::ChainDynParam\>(*robot.<solver.id>.chain, KDL::Vector(<if(solver.gravity)><solver.gravity; separator=", "><else>0.0, 0.0, 0.0<endif>));
+    robot.<solver.id>_state.dyn_param = std::make_unique\<KDL::ChainDynParam\>(*robot.<solver.id>.chain, KDL::Vector(<solver.gravity; separator=", ">));
 >>
 
-// The turn a measured joint angle is read onto. Applied to the measurement a model names and
-// constraints read -- not to the solver's own joint array, which FK and the dynamics see only
-// through sin/cos and which a joint resting on the interval's edge would make discontinuous.
+// measurement only, never the solver's q: a joint on the interval edge would make it discontinuous
 normalized-joint-read(expression, joint_normalization) ::= <<
 <if(joint_normalization)>motion_spec::runtime::normalize_joint_position(<expression>, <joint_normalization.lower>, <joint_normalization.upper>)<else><expression><endif>
 >>
 
-// The runtime was read once for this cycle before the FSM was dispatched; this mirrors the
-// measured ports into the solver's own joint arrays.
+// the ports were read once this cycle, before the FSM dispatch
 solver-sync-input(solver, chain_solver) ::= <<
 for (int i = 0; i \< robot.<solver.id>_state.num_joints; ++i) {
     robot.<solver.id>_state.q(i) = *robot.ports_<chain_solver.runtime.id>[i].position;
@@ -276,16 +305,19 @@ solver-gravity-hold(solver, chain_solver) ::= <<
 
 solver-hold-mode ::= [
     "position": "solver-position-hold",
-    default: "solver-torque-hold"
+    "torque": "solver-torque-hold",
+    default: "solver-no-hold"
 ]
 
 solver-position-hold(solver, chain_solver) ::= <<>>
 
-// The command that means "stay put": RNE at the measured configuration, at rest, unloaded. Uses
-// the solver's own arrays -- no motion is running, and the next one refills them.
+// A read-only solver commands nothing, so it holds nothing.
+solver-no-hold(solver, chain_solver) ::= <<>>
+
+// reuses the solver's arrays: no motion runs, and the next one refills them
 solver-torque-hold(solver, chain_solver) ::= <<
     {
-        static KDL::ChainIdSolver_RNE _gravity_<solver.id>(*robot.<solver.id>.chain, KDL::Vector(<if(chain_solver.gravity)><chain_solver.gravity; separator=", "><else>0.0, 0.0, 0.0<endif>));
+        static KDL::ChainIdSolver_RNE _gravity_<solver.id>(*robot.<solver.id>.chain, KDL::Vector(<chain_solver.gravity; separator=", ">));
         <solver-sync-input(solver, chain_solver)>
         KDL::SetToZero(robot.<solver.id>_state.qd);
         KDL::SetToZero(robot.<solver.id>_state.qdd);
@@ -310,34 +342,31 @@ solver-output-Pose(solver, chain_solver, out) ::= <<
     // Measured from a frame that moves with the arm, but stated in the chain root's axes: the
     // translation is the base-frame gap between the two, so what the pose carries as its
     // orientation is the subject's own.
-    const KDL::Frame _of_<out.id> = <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<out.of.id>})>;
-    const KDL::Frame _wrt_<out.id> = <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<out.relative_to_frame.id>})>;
+    const KDL::Frame _of_<out.id> = <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.of.uri)>})>;
+    const KDL::Frame _wrt_<out.id> = <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.relative_to_frame.uri)>})>;
     data.<out.id> = KDL::Frame(_of_<out.id>.M, _of_<out.id>.p - _wrt_<out.id>.p);
-}<elseif(out.relative_to_frame)><relative-world-pose(out)><else>data.<out.id> = <world-pose(solver, {<if(out.of.id)>robot.world_<chain_solver.runtime.owner_id>_<out.of.id><else>robot.<solver.id>.world_tip<endif>})>;<endif>
+}<elseif(out.relative_to_frame)><relative-world-pose(out)><else>data.<out.id> = <world-pose(solver, {<if(out.of.id)>robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.of.uri)><else>robot.<solver.id>.world_tip<endif>})>;<endif>
 >>
 
-// One indexed read out of this cycle's world update, composed back onto the chain's own root --
-// the same "target relative to this chain's base" the chain solver reported.
+// relative to this chain's base, as the chain solver reported
 world-pose(solver, index) ::= <<
 robot.<solver.id>.world_to_root * robot.world->pose(<index>, robot.control_cycle)
 >>
 
 // Both ends read off the world model; world_to_root cancels in a relative pose.
 relative-world-pose(out) ::= <<
-data.<out.id> = (robot.world->pose(robot.world_<chain_solver.runtime.owner_id>_<out.relative_to_frame.id>, robot.control_cycle)).Inverse() * robot.world->pose(robot.world_<chain_solver.runtime.owner_id>_<out.of.id>, robot.control_cycle);
+data.<out.id> = (robot.world->pose(robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.relative_to_frame.uri)>, robot.control_cycle)).Inverse() * robot.world->pose(robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.of.uri)>, robot.control_cycle);
 >>
 
-// The outward pass carries the twist beside the pose, so the chain is not walked a second time;
-// what it holds is in the world's axes, and the chain root's rotation states it as the chain does.
+// world->twist is in world axes; world_to_root.M states it in the chain root's
 solver-output-VelocityTwist(solver, chain_solver, out) ::= <<
-<if(out.seen_by_root)>data.<out.id> = robot.<solver.id>.world_to_root.M * robot.world->twist(robot.world_<chain_solver.runtime.owner_id>_<out.of.id>, robot.control_cycle);<else>// Seen by a frame that moves with the arm: the same twist about the same point, turned into
+<if(out.seen_by_root)>data.<out.id> = robot.<solver.id>.world_to_root.M * robot.world->twist(robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.of.uri)>, robot.control_cycle);<else>// Seen by a frame that moves with the arm: the same twist about the same point, turned into
 // that frame's axes, so a rotation the arm carries along reads as a constant.
-data.<out.id> = (<world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<out.as_seen_by.id>})>).M.Inverse()
-    * (robot.<solver.id>.world_to_root.M * robot.world->twist(robot.world_<chain_solver.runtime.owner_id>_<out.of.id>, robot.control_cycle));<endif>
+data.<out.id> = (<world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.as_seen_by.uri)>})>).M.Inverse()
+    * (robot.<solver.id>.world_to_root.M * robot.world->twist(robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.of.uri)>, robot.control_cycle));<endif>
 >>
 
-// A chain joint reads its runtime's own port row; one the chain does not articulate -- a gripper
-// mimic, an object hinge -- reads the world port whichever provider answers it wrote into.
+// an off-chain joint (gripper mimic, object hinge) reads the world port its provider wrote
 solver-output-JointPosition(solver, chain_solver, out) ::= <<
 <if(out.on_chain)>data.<out.id> = <normalized-joint-read({*robot.ports_<chain_solver.runtime.id>[<out.joint_index>].position}, out.normalization)>;  // <out.joint_name><else>data.<out.id> = <normalized-joint-read({*robot.world_joint_<out.world_slot>}, out.normalization)>;  // <out.joint_name><endif>
 >>
@@ -351,8 +380,7 @@ solver-output-JointForce(solver, chain_solver, out) ::= <<
 data.<out.id> = <joint-effort(chain_solver, out.joint_index)>;  // <out.joint_name>
 >>
 
-// A joint a bound device reports rather than the chain: the device wrote its port, so the read
-// is the same one any other off-chain joint takes.
+// a device-reported joint reads its world port, as any off-chain joint
 gripper-joint-output ::= [
     "JointVelocity": "gripper-velocity-output",
     default: "gripper-position-output"
@@ -370,22 +398,19 @@ solver-output-Wrench(solver, chain_solver, out) ::= <<
 <if(out.estimator)><solver-output-Wrench-estimated(solver, chain_solver, out)><else><solver-output-Wrench-measured(solver, chain_solver, out)><endif>
 >>
 
-// Only the raw sample and the gravity vector are the platform's; the three frames the tare needs
-// are read off the one world model, composed back onto this chain's root.
+// only the raw sample and gravity are the platform's; the frames come off the world model
 solver-output-Wrench-measured(solver, chain_solver, out) ::= <<
 {
 <wrench-raw(solver, out)>
-    const KDL::Frame sensor_<out.id> = <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<out.sensor_frame.id>})>;
-    const KDL::Frame reference_<out.id> = <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<out.reference_point.id>})>;
-    const KDL::Frame observer_<out.id> = <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<out.as_seen_by.id>})>;
+    const KDL::Frame sensor_<out.id> = <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.sensor_frame.uri)>})>;
+    const KDL::Frame reference_<out.id> = <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.reference_point.uri)>})>;
+    const KDL::Frame observer_<out.id> = <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.as_seen_by.uri)>})>;
     const KDL::Vector gravity_<out.id> = <wrench-gravity(solver, chain_solver)>;
 <ft-tare(out, {raw_<out.id>}, {sensor_<out.id>}, {reference_<out.id>}, {observer_<out.id>}, {gravity_<out.id>})>
 }
 >>
 
-// Three constants, three frames: the sensor's zero is fixed in the sensor frame, the load's weight
-// in gravity's frame, the payload in the as-seen-by frame. A zero taken in any one frame leaves
-// the other two rotating with the wrist. `raw` is what the load applies to the sensor.
+// zero in the sensor frame, weight in gravity's, payload in as-seen-by; `raw` is the load on the sensor
 ft-tare(out, raw, sensor, reference, observer, gravity) ::= <<
     const KDL::Vector gravity_sensor_<out.id> = (<sensor>).M.Inverse(<gravity>);
     {
@@ -456,8 +481,7 @@ retare-on(out) ::= <<
 <endif>
 >>
 
-// Momentum observer (Haddadin/De Luca/Albu-Schaeffer, T-RO 2017) as KDL ships it: fed the
-// chain's q, qd and joint torque, it returns the environment's wrench on the tip, in the tip frame.
+// momentum observer (Haddadin et al., T-RO 2017): the environment's wrench on the tip, in the tip frame
 solver-output-Wrench-estimated(solver, chain_solver, out) ::= <<
 {
     static KDL::ChainExternalWrenchEstimator est_<out.id>(
@@ -484,8 +508,8 @@ solver-output-Wrench-estimated(solver, chain_solver, out) ::= <<
         throw std::runtime_error(std::string("wrench estimate '<out.id>': ") + est_<out.id>.strError(est_<out.id>.getError()));
     \}
     const KDL::Frame tip_frame_<out.id> = <world-pose(solver, {robot.<solver.id>.world_tip})>;
-    const KDL::Frame reference_<out.id> = <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<out.reference_point.id>})>;
-    const KDL::Frame observer_<out.id> = <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<out.as_seen_by.id>})>;
+    const KDL::Frame reference_<out.id> = <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.reference_point.uri)>})>;
+    const KDL::Frame observer_<out.id> = <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.as_seen_by.uri)>})>;
     const KDL::Frame at_reference_<out.id> = KDL::Frame(observer_<out.id>.M, reference_<out.id>.p).Inverse() * tip_frame_<out.id>;
     if (data.<out.id>_est_settle \< 2 * settle_<out.id>) {
         ++data.<out.id>_est_settle;
@@ -511,8 +535,7 @@ solver-output-Wrench-estimated(solver, chain_solver, out) ::= <<
 \}
 >>
 
-// The observer's zero is the momentum now: the integral and the filtered torque restart from it,
-// and the payload is taken again once it has re-converged.
+// restart from the current momentum; the payload is retaken once re-converged
 retare-on-estimator(out) ::= <<
 <if(out.retare_events)>    if (robot.fsm_events && (<out.retare_events:{e | consume_event(robot.fsm_events, <e>)}; separator=" || ">)) {
         est_<out.id>.setInitialMomentum(q_<out.id>, qd_<out.id>);
@@ -526,13 +549,12 @@ solver-output(solver, chain_solver, out) ::= <<
 <({solver-output-<out.type>})(solver, chain_solver, out)>
 >>
 
-// A read-only solver serves state and FK only: no solve runs and the staged command is zero.
-// The q/qd mirrors still publish so the frame log records the observed arm.
+// read-only: no solve, zero command; the q/qd mirrors still publish for the frame log
 solver-run(solver, chain_solver, motion_driver) ::= <<
 <if(!solver.read_only)>    KDL::SetToZero(robot.<solver.id>_state.spatial_directions);
 <solver-assign-acceleration-input(solver, chain_solver, motion_driver)>
     KDL::SetToZero(robot.<solver.id>_state.tau_ff);
-<motion_driver.joint_force:{jf |     robot.<solver.id>_state.tau_ff(<jf.joint_index>) += data.<jf.force_id>;  // <jf.joint_name>}; separator="\n">
+<motion_driver.joint_force:{jf | <if(!jf.controller)>    robot.<solver.id>_state.tau_ff(<jf.joint_index>) += data.<jf.force_id>;  // <jf.joint_name><endif>}; separator="\n">
 <solver-clear-external-forces(solver, chain_solver, motion_driver)>
 <if(motion_driver.has_cartesian_force)>
 <motion_driver.cartesian_force:{f |     <solver-assign-f-ext-modular(solver, chain_solver, f)>}; separator="\n">
@@ -542,8 +564,7 @@ solver-run(solver, chain_solver, motion_driver) ::= <<
 <solver-log-joint-space(solver, chain_solver)>
 >>
 
-// Mirror the solver's joint-space signals into the algorithm data so the frame log can carry them:
-// the solver state lives in robot_io, which sample_model never sees.
+// sample_model never sees robot_io, so the joint-space signals are mirrored into data
 solver-log-joint-space(solver, chain_solver) ::= <<
 <solver.joint_space_samples:{s |     data.<s.id> = <joint-space-expr(s, solver, chain_solver)>;}; separator="\n">
 >>
@@ -557,13 +578,10 @@ joint-space-expr-qd(s, solver, chain_solver)       ::= "robot.<solver.id>_state.
 joint-space-expr-qdd(s, solver, chain_solver)      ::= "robot.<solver.id>_state.qdd(<s.index>)"
 joint-space-expr-tau_ctrl(s, solver, chain_solver) ::= "robot.<solver.id>_state.tau_ctrl(<s.index>)"
 
-// Only backends that actually measure joint torque get this channel (see _JOINT_SPACE_CHANNELS);
-// under simulated torque control the measured effort mirrors qfrc_actuator, which is zero.
-// Negated: only robif2b emits this, and Kortex feedback torque carries the opposite sign to its command.
+// negated: only robif2b emits this, and Kortex feedback torque has its command's opposite sign
 joint-space-expr-tau_msr(s, solver, chain_solver) ::= "-*robot.ports_<chain_solver.runtime.id>[<s.index>].effort"
 
-// Read back from the port, so what is logged is what was sent -- not a second evaluation of
-// the clamp, which could drift from what the store wrote.
+// read back from the port: what is logged is what was sent
 solver-log-joint-space-cmd(solver, chain_solver) ::= <<
 <solver.joint_space_cmd_samples:{s |     data.<s.id> = *robot.ports_<chain_solver.runtime.id>[<s.index>].effort_cmd;}; separator="\n">
 >>
@@ -589,7 +607,30 @@ solver-clear-external-forces-IVK(solver, motion_driver) ::= <<>>
 solver-clear-external-forces-IPK(solver, motion_driver) ::= <<>>
 
 solver-assign-acceleration-input(solver, chain_solver, motion_driver) ::= <<
+<motion_driver.norm_saturations:{saturation | <norm-saturation(saturation)>}; separator="\n">
+<motion_driver.axis_saturations:{saturation | <axis-saturation(saturation)>}; separator="\n">
 <({solver-assign-acceleration-input-<chain_solver.algorithm_name>})(solver, chain_solver, motion_driver)>
+>>
+
+// One factor for every axis keeps the direction the controller commands, where clamping each
+// axis on its own would bend it and let the norm reach sqrt(n) times the bound.
+norm-saturation(saturation) ::= <<
+    {
+        const double _norm = std::sqrt(<saturation.signals:{signal |data.<signal> * data.<signal>}; separator=" + ">);
+        if (_norm \> <saturation.maximum.value>) {
+            const double _scale = <saturation.maximum.value> / _norm;
+<saturation.signals:{signal |            data.<signal> *= _scale;}; separator="\n">
+        \}
+    \}
+>>
+
+// The largest factor that keeps every axis within its own bound, shared so the direction holds.
+axis-saturation(saturation) ::= <<
+    {
+        double _scale = 1.0;
+<saturation.signals, saturation.maxima:{signal, maximum |        if (std::abs(data.<signal>) \> <maximum.value>) _scale = std::min(_scale, <maximum.value> / std::abs(data.<signal>));}; separator="\n">
+<saturation.signals:{signal |        data.<signal> *= _scale;}; separator="\n">
+    \}
 >>
 
 // The rows this motion leaves are zero, so the resolve decouples them and they add nothing.
@@ -659,12 +700,12 @@ solver-execute-algorithm-RNE(solver, motion_driver) ::= <<
     }
 >>
 
-// RNE's damped resolve on the commanded twist, no bias term, integrated into the commanded position.
 solver-execute-algorithm-IVK(solver, motion_driver) ::= <<
     if (!robot.<solver.id>_state.q_cmd_seeded) {
         robot.<solver.id>_state.q_cmd = robot.<solver.id>_state.q;
         robot.<solver.id>_state.q_cmd_seeded = true;
     }
+<if(solver.velocity_ik)><velocity-ik-solve(solver)><else>
     robot.<solver.id>_state.jac_solver->JntToJac(robot.<solver.id>_state.q, robot.<solver.id>_state.jac);
     motion_spec::runtime::resolve_cartesian_acceleration(
         robot.<solver.id>_state.jac,
@@ -673,8 +714,29 @@ solver-execute-algorithm-IVK(solver, motion_driver) ::= <<
         nullptr,
         robot.<solver.id>_state.accel_work,
         robot.<solver.id>_state.qd_des);
+<endif>
     for (int i = 0; i \< robot.<solver.id>_state.num_joints; ++i) {
         robot.<solver.id>_state.q_cmd(i) += robot.<solver.id>_state.qd_des(i) * data.dt_measured_s;
+    }
+>>
+
+// The constrained directions are orthonormal rows, so their values summed along them are the twist
+// that has those values there and zero on every direction no constraint drives. wdls weighs the
+// task by its stated weights on the constrained directions only, leaving the rest free.
+velocity-ik-solve(solver) ::= <<
+    {
+        const Eigen::Matrix\<double, 6, 1\> _velocity =
+            robot.<solver.id>_state.spatial_directions.data * robot.<solver.id>_state.cartesian_velocity.data;
+        const KDL::Twist _twist(
+            KDL::Vector(_velocity(0), _velocity(1), _velocity(2)),
+            KDL::Vector(_velocity(3), _velocity(4), _velocity(5)));<if(velocity-ik-weighs-task.(solver.velocity_ik.method))>
+        const Eigen::Matrix\<double, 6, 6\> _constrained =
+            robot.<solver.id>_state.spatial_directions.data * robot.<solver.id>_state.spatial_directions.data.transpose();
+        const Eigen::Matrix\<double, 6, 6\> _root_weights = robot.<solver.id>_state.task_weights.cwiseSqrt();
+        robot.<solver.id>_state.velocity_ik->setWeightTS(_root_weights * _constrained * _root_weights);<endif>
+        if (robot.<solver.id>_state.velocity_ik->CartToJnt(robot.<solver.id>_state.q, _twist, robot.<solver.id>_state.qd_des) \< 0) {
+            KDL::SetToZero(robot.<solver.id>_state.qd_des);
+        }
     }
 >>
 
@@ -692,25 +754,23 @@ solver-execute-algorithm-IPK(solver, motion_driver) ::= <<
             robot.<solver.id>_state.q_des = robot.<solver.id>_state.q_solved;
         }
     }
-<if(motion_driver.pose_target.stiffness)>
+<if(motion_driver.joint_force)>
     robot.<solver.id>_state.dyn_param->JntToGravity(robot.<solver.id>_state.q, robot.<solver.id>_state.gravity_torque);
-    {
-        static const double stiffness[] = {<motion_driver.pose_target.stiffness; separator=", ">};
-        static const double damping[] = {<motion_driver.pose_target.damping; separator=", ">};
-        for (int i = 0; i \< robot.<solver.id>_state.num_joints; ++i) {
-            robot.<solver.id>_state.tau_ctrl(i) =
-                stiffness[i] * (robot.<solver.id>_state.q_des(i) - robot.<solver.id>_state.q(i))
-                - damping[i] * robot.<solver.id>_state.qd(i)
-                + robot.<solver.id>_state.gravity_torque(i);
-        }
-    }
+<motion_driver.joint_force:{jf | <ipk-joint-impedance(solver, jf)>}; separator="\n">
 <endif>
 >>
 
-// The modelled wrench is one the arm generates on the segment it is attached to, stated in the
-// chain root's orientation about that segment's origin. What each algorithm wants of it differs
-// on both counts, so the two take separate rules. A sensed wrench is the same wrench read the
-// other way round -- what the environment exerts on the arm -- so it enters with the sign flipped.
+// The saturation bounds the impedance's own torque; gravity compensation is added past it.
+ipk-joint-impedance(solver, jf) ::= <<
+    {
+        const double _tau = <jf.controller.stiffness> * (robot.<solver.id>_state.q_des(<jf.joint_index>) - robot.<solver.id>_state.q(<jf.joint_index>))<if(jf.controller.damping)>
+            - <jf.controller.damping> * robot.<solver.id>_state.qd(<jf.joint_index>)<endif>;
+        robot.<solver.id>_state.tau_ctrl(<jf.joint_index>) = <if(jf.controller.output_saturation)>std::clamp\<double\>(_tau, <saturation-lower(jf.controller.output_saturation)>, <saturation-upper(jf.controller.output_saturation)>)<else>_tau<endif>
+            + robot.<solver.id>_state.gravity_torque(<jf.joint_index>);  // <jf.joint_name>
+    }
+>>
+
+// the model's wrench is arm-generated, in root orientation about the segment's origin
 solver-assign-f-ext-modular(solver, chain_solver, force) ::= <<
 <({solver-assign-f-ext-<chain_solver.algorithm_name>})(solver, chain_solver, force)>
 >>
@@ -718,17 +778,16 @@ solver-assign-f-ext-modular(solver, chain_solver, force) ::= <<
 // From the wrench's own as-seen-by frame and reference point to root orientation at the segment.
 f-ext-on-segment(solver, chain_solver, force) ::= <<
     const KDL::Frame f_ext_seen_<force.force.id> =
-        <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<force.force.as_seen_by.id>})>;
+        <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(force.force.as_seen_by.uri)>})>;
     const KDL::Frame f_ext_ref_<force.force.id> =
-        <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<force.force.reference_point.id>})>;
+        <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(force.force.reference_point.uri)>})>;
     const KDL::Frame f_ext_frame_<force.force.id> =
-        <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<force.attached_to.id>})>;
+        <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(force.attached_to.uri)>})>;
     const KDL::Wrench f_ext_root_<force.force.id> = (f_ext_seen_<force.force.id>.M * data.<force.force.id>)
         .RefPoint(f_ext_frame_<force.force.id>.p - f_ext_ref_<force.force.id>.p);
 >>
 
-// Vereshchagin rotates f_ext onto the segment itself and enters it as a bias force of the sign
-// the model states, so the wrench goes in as authored.
+// Vereshchagin rotates f_ext onto the segment and takes the model's sign: in as authored
 solver-assign-f-ext-ACHD(solver, chain_solver, force) ::= <<
 {
 <f-ext-on-segment(solver, chain_solver, force)>
@@ -736,9 +795,7 @@ solver-assign-f-ext-ACHD(solver, chain_solver, force) ::= <<
 }
 >>
 
-// RNEA does neither: it reads f_ext[i] in segment i's own frame, and enters it as `-J_i^T f_ext`
-// -- the wrench the environment applies to the arm. Rotating onto the segment and negating is
-// what turns that into the force the arm generates there.
+// RNEA reads f_ext[i] in segment i's frame as the environment's wrench (-J_i^T f_ext): rotate, negate
 solver-assign-f-ext-RNE(solver, chain_solver, force) ::= <<
 {
 <f-ext-on-segment(solver, chain_solver, force)>
@@ -747,7 +804,6 @@ solver-assign-f-ext-RNE(solver, chain_solver, force) ::= <<
 }
 >>
 
-// What the runtime is commanded with reaches the platform through its own port.
 solver-stage-output(solver, chain_solver) ::= <<
 <({<solver-stage-mode.(solver.command_mode)>})(solver, chain_solver)>
 <solver-log-joint-space-cmd(solver, chain_solver)>
@@ -758,7 +814,6 @@ solver-stage-mode ::= [
     default: "solver-stage-torque"
 ]
 
-// An undriven solver stages a zero torque command on its runtime.
 solver-stage-torque(solver, chain_solver) ::= <<
     for (int i = 0; i \< robot.<solver.id>_state.num_joints; ++i) {
         *robot.ports_<chain_solver.runtime.id>[i].effort_cmd = <if(solver.read_only)>0.0<else><solver-torque-command(solver, chain_solver)><endif>;
@@ -775,13 +830,11 @@ position-command ::= [
     "IVK": "q_cmd",
     "IPK": "q_des"
 ]
-// The authored torque limit binds on every backend: it protects the joint, so the simulator and
-// the real arm must clamp the same command by the same bound.
+// the torque limit binds on every backend: sim and hardware clamp by the same bound
 solver-torque-command(solver, chain_solver) ::= <<
 motion_spec::runtime::finite_or_stop(<if(chain_solver.torque_saturation)>std::clamp\<double\>(robot.<solver.id>_state.tau_ctrl(i), <saturation-lower(chain_solver.torque_saturation)>, <saturation-upper(chain_solver.torque_saturation)>)<else>robot.<solver.id>_state.tau_ctrl(i)<endif>, i)
 >>
 
-// The runtime helpers the chain solvers call, by algorithm.
 solver-runtime(uses) ::= <<
 // A non-finite command means the controller diverged, and no value is the right one to send: zero
 // drops a simulated arm, the last good value hides the divergence, and throwing from the loop

@@ -25,13 +25,13 @@ from motion_spec.rdf_parser.model import Model
 from motion_spec.rdf_parser.views import views_for_access
 from motion_spec.runs import provenance
 
-COMPONENT = Quantity("home_pose_position_z", QuantityKind("Length"), Unit("M"), None, False)
+COMPONENT = Quantity("home_pose_position_z", QuantityKind("Length"), Unit("M"), None)
 
 # One pose's z read off itself, and the same quantity bound into another pose's z.
 COMPONENT_VIEWS = {
     view_id: View(
         view_id,
-        Quantity(pose_id, QuantityKind("Length"), Unit("M"), None, False),
+        Quantity(pose_id, QuantityKind("Length"), Unit("M"), None),
         COMPONENT,
         Subspace.Linear,
         Axis.Z,

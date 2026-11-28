@@ -50,7 +50,7 @@ def test_each_run_names_its_own_shared_memory_blocks(tmp_path: Path, source_tree
     for run_id in ("run-a", "run-b"):
         run_dir = tmp_path / "runs" / run_id
         assert (
-            run_cataloged(run_dir, source_dir=source_tree, executable=executable, run_id=run_id)
+            run_cataloged(run_dir, source_dir=source_tree, executable=executable)
             == 0
         )
         console = (run_dir / "logs" / "console.log").read_text()
@@ -71,7 +71,7 @@ def test_run_without_a_log_still_catalogs_itself(tmp_path: Path, source_tree: Pa
     run_dir = tmp_path / "runs" / "run-005"
 
     result = run_cataloged(
-        run_dir, source_dir=source_tree, executable=executable, run_id="run-005", record_log=False
+        run_dir, source_dir=source_tree, executable=executable, record_log=False
     )
 
     assert result == 0
@@ -106,7 +106,7 @@ def test_a_run_cancelled_in_progress_stops_and_ends_canceled(
     asker = threading.Timer(3.0, lambda: rec_run(run_dir).cancel())
     asker.start()
 
-    run_cataloged(run_dir, source_dir=source_tree, executable=executable, run_id="run-006")
+    run_cataloged(run_dir, source_dir=source_tree, executable=executable)
     asker.join()
 
     assert rec_run(run_dir).lifecycle()[0] is State.CANCELED
@@ -119,7 +119,7 @@ def test_crashed_run_leaves_its_error_output(tmp_path: Path, source_tree: Path) 
     executable.chmod(0o755)
     run_dir = tmp_path / "runs" / "run-004"
 
-    result = run_cataloged(run_dir, source_dir=source_tree, executable=executable, run_id="run-004")
+    result = run_cataloged(run_dir, source_dir=source_tree, executable=executable)
 
     assert result == 3
     assert run_outputs(run_dir) == []

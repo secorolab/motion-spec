@@ -9,7 +9,7 @@ import pytest
 from motion_spec_dsl.vocab import SLV
 from rdf_utils.constraints import ConstraintViolation
 
-from motion_spec.classes.bindings import ChainBinding, HardwareBinding, RuntimeBinding
+from motion_spec.classes.bindings import ChainBinding, HardwareBinding, Joint, RuntimeBinding
 from motion_spec.classes.dynamics import JointQuantity
 from motion_spec.classes.geometry import Frame, SimplicialComplex
 from motion_spec.classes.solvers import (
@@ -66,22 +66,28 @@ def test_a_frame_the_chain_cannot_index_fails_while_generating(
         place_on_chain(FT_CHAIN, element, "solver", may_be_off_chain, {})
 
 
-# An output names the joint runtime-scoped while the chain stores it bare; and nothing at run
-# time can add a torque to a joint the chain has no slot for.
+ARM = "https://example.test/arm/"
+GRIPPER_JOINT = "https://example.test/gripper/g_left_driver_joint"
+
+
+# A joint is found by which joint it is: another tree's joint of the same name is not the chain's,
+# and nothing at run time can add a torque to a joint the chain has no slot for.
 @pytest.mark.parametrize(
-    ("prefix", "joint_forces", "rejection"),
+    ("read_iri", "joint_forces", "index", "rejection"),
     [
-        ("kinova1_", [], None),
+        (f"{ARM}joint_2", [], 1, None),
+        ("https://example.test/other_arm/joint_2", [], None, None),
         (
-            "",
-            [JointForceSpecification("jf", "f_grip", "g_left_driver_joint")],
+            f"{ARM}joint_2",
+            [JointForceSpecification("jf", "f_grip", "g_left_driver_joint", joint_iri=GRIPPER_JOINT)],
+            None,
             "g_left_driver_joint",
         ),
     ],
-    ids=["scoped-read", "force-off-chain"],
+    ids=["read-by-identity", "same-name-other-tree", "force-off-chain"],
 )
 def test_a_joint_resolves_to_its_chain_index_or_fails_while_generating(
-    prefix: str, joint_forces: list, rejection: str | None
+    read_iri: str, joint_forces: list, index: int | None, rejection: str | None
 ) -> None:
     solver = SolverWithInputAndOutput(
         id="arm_solver",
@@ -94,7 +100,7 @@ def test_a_joint_resolves_to_its_chain_index_or_fails_while_generating(
                 joint_force=joint_forces,
             )
         ],
-        output=[JointQuantity("q_wrist", f"{prefix}joint_2", "JointPosition")],
+        output=[JointQuantity("q_wrist", "joint_2", "JointPosition", joint_uri=read_iri)],
         chain=ChainBinding(
             root="base_link",
             end="tip",
@@ -102,10 +108,10 @@ def test_a_joint_resolves_to_its_chain_index_or_fails_while_generating(
             tree="tree",
             namespace="scene",
             name="chain",
-            joints=["joint_1", "joint_2", "joint_3"],
+            joints=[Joint(name, f"{ARM}{name}") for name in ("joint_1", "joint_2", "joint_3")],
         ),
         hardware=HardwareBinding(urdf="arm.urdf", model="arm", tool_body="", tcp_frame=""),
-        runtime=RuntimeBinding(id="rt", owner=True, prefix=prefix, owned_trees=[], config_key=""),
+        runtime=RuntimeBinding(id="rt", owner=True, prefix="", owned_trees=[], config_key=""),
         algorithm=SOLVER_FAMILIES[SLV["AccelerationConstrainedHybridDynamicsAlgorithm"]],
     )
     if rejection:
@@ -113,4 +119,4 @@ def test_a_joint_resolves_to_its_chain_index_or_fails_while_generating(
             index_chain_joints(solver)
     else:
         index_chain_joints(solver)
-        assert solver.output[0].joint_index == 1
+        assert solver.output[0].joint_index == index

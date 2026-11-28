@@ -35,10 +35,10 @@ def run_dir(tmp_path: Path, source_tree: Path) -> Path:
     run_dir = tmp_path / "runs" / "run-test"
     (run_dir / "logs").mkdir(parents=True)
     schema = build_frame_layout(SCHEMA)
-    run, bundle_id = start_rec_run(run_dir, "run-test", source_tree, tmp_path / "main", schema)
+    run, bundle_id = start_rec_run(run_dir, source_tree, tmp_path / "main", schema)
     shutil.copyfile(source_tree / "frame_log.pb", run_dir / "logs" / "frame_log.pb")
     (run_dir / "logs" / "console.log").write_text("started\n")
-    record_outputs(run_dir, run, bundle_id)
+    record_outputs(run_dir, run, bundle_id, source_tree.parent)
     return run_dir
 
 
@@ -98,10 +98,10 @@ def test_a_logless_run_verifies_and_its_provenance_says_it_kept_no_log(
     run_dir = tmp_path / "runs" / "run-quiet"
     (run_dir / "logs").mkdir(parents=True)
     schema = build_frame_layout(SCHEMA)
-    run, bundle_id = start_rec_run(run_dir, "run-quiet", source_tree, tmp_path / "main", schema)
+    run, bundle_id = start_rec_run(run_dir, source_tree, tmp_path / "main", schema)
     (run_dir / "logs" / "console.log").write_text("started\n")
 
-    record_outputs(run_dir, run, bundle_id, recorded=False)
+    record_outputs(run_dir, run, bundle_id, source_tree.parent, recorded=False)
 
     verify_run(run_dir)
     with pytest.raises(RecordError, match="recorded no frame log"):
@@ -135,7 +135,7 @@ def test_generated_sources_are_kept_as_alternates_of_the_originals_the_dsl_read(
     generation = read_generation_dataset(generated / GENERATION_DOCUMENT)
     for original in originals:
         (copy,) = generation.subjects(PROV.alternateOf, original)
-        assert get_file_path(generation, copy).parent == (generated / "source").resolve()
+        assert get_file_path(generation, copy).is_relative_to((generated / "source").resolve())
         assert generation.value(copy, DCTERMS.identifier) == provenance.value(
             original, DCTERMS.identifier
         )

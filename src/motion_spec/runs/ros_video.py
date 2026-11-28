@@ -28,11 +28,19 @@ def real_camera_recordings(cameras: list, requested: list[str] | None) -> list[C
     """The REQUESTED cameras among CAMERAS, a real platform's as the model declares them, that
     name a ROS image topic to record."""
     by_id = {camera.id: camera for camera in cameras if camera.topic}
-    return [
-        CameraRecording(camera_id, by_id[camera_id].topic, float(by_id[camera_id].rate_hz or 30.0))
-        for camera_id in requested or ()
-        if camera_id in by_id
-    ]
+    recordings = []
+    for camera_id in requested or ():
+        if camera_id not in by_id:
+            continue
+        if not by_id[camera_id].rate_hz:
+            raise ValueError(
+                f"camera '{camera_id}' states no rate, so its recording has no frame rate -- "
+                "state the camera's rate in the scene"
+            )
+        recordings.append(
+            CameraRecording(camera_id, by_id[camera_id].topic, float(by_id[camera_id].rate_hz))
+        )
+    return recordings
 
 
 def rgb_rows(message) -> bytes:

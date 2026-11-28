@@ -15,7 +15,6 @@ from motion_spec_dsl.vocab import (
     GEOM_COORD,
     MAP,
     MAP_EXT,
-    QUDT_QKIND,
     QUDT_SCHEMA,
     RBDYN_COORD,
 )
@@ -43,7 +42,7 @@ from motion_spec.classes.motion import (
     PoseErrorRegroup,
     SnapshotCapture,
 )
-from motion_spec.classes.qudt import FreeVector, Quantity, SetpointQuantity
+from motion_spec.classes.qudt import Quantity, Vector
 from motion_spec.rdf_parser.operations import function_output_ids, recorded_coord_policy
 from motion_spec.rdf_parser.quantities import (
     acceleration_twist,
@@ -55,7 +54,6 @@ from motion_spec.rdf_parser.quantities import (
     pose,
     pose_difference,
     position,
-    position_values,
     quantity,
     snapshot_target_ids,
     subspace,
@@ -109,10 +107,6 @@ def read_views(model) -> dict:
                 quantity,
             )
         superobject = read(model, superobject_node)
-        if superobject is None:
-            raise ConstraintViolation(
-                "geometry", f"MAP view {node} has an unrecognized type; no view reader matched"
-            )
         axis_node = graph.value(node, MAP["axis"])
         subspace_node = graph.value(node, MAP["subspace"])
         views[model.id(node)] = View(
@@ -157,15 +151,6 @@ def read_data_structures(model) -> list:
     return [read(model, node) for node, read in reader_by_node.items()]
 
 
-def views_by_subobject(views: dict) -> dict[str, list]:
-    """Every view onto each subobject id."""
-    indexed: dict[str, list] = {}
-    for view in views.values():
-        if view.subobject.id:
-            indexed.setdefault(view.subobject.id, []).append(view)
-    return indexed
-
-
 def views_for_access(
     views: dict, algorithm_data: list, motions, functions: dict, pose_components: dict
 ) -> dict:
@@ -194,7 +179,7 @@ def views_for_access(
             isinstance(item, (Quantity, DataValue))
             and item.value is not None
             or isinstance(
-                item, (Quantity, FreeVector, SetpointQuantity, Orientation, Pose, SpatialCoordinate)
+                item, (Quantity, Vector, Orientation, Pose, SpatialCoordinate)
             )
             and item.provenance.authored
         )
@@ -240,6 +225,15 @@ def views_for_access(
     return indexed
 
 
+def views_by_subobject(views: dict) -> dict[str, list]:
+    """Every view onto each subobject id."""
+    indexed: dict[str, list] = {}
+    for view in views.values():
+        if view.subobject.id:
+            indexed.setdefault(view.subobject.id, []).append(view)
+    return indexed
+
+
 def expanded_constraints(model, nodes) -> set:
     """A phase's constraints, with any when/until aggregate replaced by its members."""
     return {
@@ -257,7 +251,7 @@ GROUPABLE_SUPEROBJECTS = {"Pose", "VelocityTwist", "AccelerationTwist", "Wrench"
 GROUP_AXIS_BY_SUBSPACE = {Subspace.Linear: ("linear", False), Subspace.Angular: ("angular", True)}
 
 
-def pose_axis_error_groups_for_motion(model, evaluators_by_node: dict, views: dict) -> list:
+def pose_axis_error_groups_for_motion(model, evaluators_by_node: dict, indexes) -> list:
     """A motion's per-axis error evaluators, regrouped into one group per superobject.
 
     Parameters:
@@ -268,7 +262,7 @@ def pose_axis_error_groups_for_motion(model, evaluators_by_node: dict, views: di
         equality-constraint controller drives it
     """
     groups: dict[str, PoseErrorRegroup] = {}
-    indexed = views_by_subobject({key: view for key, view in views.items() if view.axis is not None})
+    indexed = indexes.axis_views_by_subobject
     for node, evaluator in evaluators_by_node.items():
         if (
             CSTR_HDL["ErrorEvaluator"] not in get_node_types(model.graph, node)
@@ -288,18 +282,7 @@ def pose_axis_error_groups_for_motion(model, evaluators_by_node: dict, views: di
             continue
         view = matches[0]
         superobject_type = view.superobject.type
-        mapping = GROUP_AXIS_BY_SUBSPACE.get(view.subspace)
-        if mapping is None and superobject_type == "Pose":
-            kind = (
-                quantity_record.quantity_kind.iri if isinstance(quantity_record, Quantity) else ""
-            )
-            if kind in {str(QUDT_QKIND.Angle), str(QUDT_QKIND.PlaneAngle)} or (
-                "rotation" in quantity_record.id
-            ):
-                mapping = ("angular", True)
-        if mapping is None:
-            continue
-        half, is_angular = mapping
+        half, is_angular = GROUP_AXIS_BY_SUBSPACE[view.subspace]
 
         superobject_id = view.superobject.id
         group = groups.setdefault(
@@ -329,7 +312,7 @@ def pose_axis_error_groups_for_motion(model, evaluators_by_node: dict, views: di
 
 
 def snapshots_for_motion(
-    evaluators, constraints, indexes, views: dict, schedule, functions: dict, token, tokens
+    evaluators, constraints, indexes, schedule, functions: dict, token, tokens
 ) -> list:
     """A motion's sample-and-hold captures, from every reference value it reaches.
 
@@ -349,14 +332,8 @@ def snapshots_for_motion(
         if isinstance(record.parameter, EqualityConstraint)
         and (reference := record.parameter.reference_value.id)
     }
-    subobjects_by_super: dict[str, list[str]] = {}
-    supers_by_subobject: dict[str, list[str]] = {}
-    for view in views.values():
-        super_id = view.superobject.id
-        subobject_id = view.subobject.id
-        if super_id and subobject_id:
-            subobjects_by_super.setdefault(super_id, []).append(subobject_id)
-            supers_by_subobject.setdefault(subobject_id, []).append(super_id)
+    subobjects_by_super = indexes.subobjects_by_super
+    supers_by_subobject = indexes.supers_by_subobject
 
     pending = list(referenced)
     for value in itertools.chain.from_iterable(
@@ -374,9 +351,6 @@ def snapshots_for_motion(
             continue
         seen.add(current)
         referenced.add(current)
-        referred = indexes.data_reference.get(current)
-        if referred:
-            pending.append(referred)
         # both directions: a composite snapshot is referenced only through its components
         pending.extend(subobjects_by_super.get(current, ()))
         pending.extend(supers_by_subobject.get(current, ()))
@@ -399,7 +373,7 @@ def snapshots_for_motion(
 
 
 def snapshot_capture(target_id: str, indexes, tokens, supers_by_subobject: dict) -> SnapshotCapture:
-    """How one snapshot target is captured: on its trigger event, on motion entry, or once per task.
+    """How one snapshot target is captured: on every occurrence of its trigger event.
 
     Raises:
         ConstraintViolation: several functions write the captured source.
@@ -407,7 +381,6 @@ def snapshot_capture(target_id: str, indexes, tokens, supers_by_subobject: dict)
     owner = indexes.snapshot_owner.get(target_id)
     trigger = indexes.snapshot_trigger.get((owner, target_id))
     source_id = indexes.snapshot_source[target_id]
-    scope = "event" if trigger else ("entry" if owner in tokens else "task")
     writers = (
         set() if source_id in supers_by_subobject else indexes.function_output.get(source_id, set())
     )
@@ -420,8 +393,6 @@ def snapshot_capture(target_id: str, indexes, tokens, supers_by_subobject: dict)
     return SnapshotCapture(
         target_id=target_id,
         source_id=source_id,
-        scope=scope,
-        captured_id=f"{target_id}_captured" if scope == "task" else None,
         source_function_id=next(iter(writers), None),
         trigger_event=trigger,
     )
@@ -520,7 +491,7 @@ def coordinate_pose_components(model, item, node) -> PoseComponents | None:
         return None
     representation = item.orientation_representation or "quaternion"
     entry = PoseComponents(representation)
-    for name, value in zip("xyz", position_values(model, coordinate.position_coord) or ()):
+    for name, value in zip("xyz", item.position or ()):
         setattr(entry, f"position_{name}", ComponentRef(value=str(value)))
     if representation == "quaternion":
         rotation = orientation_quaternion(model, coordinate.orientation_coord)
@@ -562,7 +533,11 @@ def check_pose_components(pose_id: str, parts: PoseComponents, pose_record) -> N
         )
     if parts.representation != "euler":
         return
-    sequence = euler_axes_sequence or "xyz"
+    if euler_axes_sequence is None:
+        raise ConstraintViolation(
+            "geometry", f"Euler pose '{pose_id}' states no axes sequence to compose its angles by."
+        )
+    sequence = euler_axes_sequence
     factors = [
         {"axis": name, "component": getattr(parts, f"orientation_{name}")}
         for name in sequence
@@ -624,10 +599,11 @@ def build_pose_components(model, views: dict, data: list) -> dict:
 
 
 def declared_pose_component_entries(
-    model, data: list, pose_components: dict, referenced=None
+    model, indexes, referenced=None
 ) -> list:
     """Authored declared-pose component entries, restricted to the ids a motion references."""
-    data_by_id = {item.id: item for item in data if item.id}
+    data_by_id = indexes.data_by_id
+    pose_components = indexes.pose_components
     snapshot_ids = snapshot_target_ids(model)
 
     # a base pose is reached only through its compose operator, and is built first

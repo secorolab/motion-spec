@@ -9,6 +9,7 @@ object on real hardware, an undriven device, an unbound sensor.
 
 from __future__ import annotations
 
+import itertools
 import tomllib
 from pathlib import Path
 
@@ -57,9 +58,17 @@ def platform_facts(graph) -> dict:
     re-derived from the backend token or from substrings of an id. A reader of a generation reads
     it from the generation's model document; generation checks it with `read_platform`.
     """
+    contexts = set(graph.subjects(RDF.type, EXEC.ExecutionContext))
+    configs = set(graph.subjects(DCTERMS.format, MediaType.TOML.iri))
+    if len(contexts) > 1 or len(configs) > 1:
+        raise ConstraintViolation(
+            "platform",
+            f"the model is deployed by {len(contexts)} exec-contexts with {len(configs)} TOML "
+            "configs -- a deployment is one exec-context and at most one config",
+        )
     simulation = next(graph.subjects(RDF.type, EXEC.Simulation), None)
     context = simulation or next(graph.subjects(RDF.type, EXEC.RealWorld), None)
-    config = next(graph.subjects(DCTERMS.format, MediaType.TOML.iri), None)
+    config = next(iter(configs), None)
     path = get_file_path(graph, config) if config is not None else None
     name = (
         str(graph.value(graph.value(simulation, SSN.deployedOnPlatform), SDO.name) or "")
@@ -91,7 +100,11 @@ def read_platform(model) -> dict:
             )
         return platform
     if platform["uri"] is None:
-        return platform
+        raise ConstraintViolation(
+            "platform",
+            "the model declares no exec-context, so nothing says what it runs on -- declare one "
+            "with its scene, platform and timestep",
+        )
     reject_scene_objects_on_hardware(model)
     bound = {
         str(model.graph.value(device, SDO.model) or "")
@@ -158,7 +171,7 @@ def reject_scene_objects_on_hardware(model) -> None:
             "platform",
             f"real-world execution constrains scene object(s) ({', '.join(objects)}) that nothing "
             "observes: their poses come from a simulator, and nothing measures them on hardware. "
-            "Subscribe to a perception channel that observes them, drop the constraint, or model "
+            "Detect them with a perception action, drop the constraint, or model "
             "the location as an authored frame.",
         )
 
@@ -294,18 +307,11 @@ def ros_joint_states(platform: dict, config: dict, serial_chains) -> dict | None
     read from at runtime, and per joint the data values one message reports.
 
     Raises:
-        ConstraintViolation: the config declares the section but the exec-context declares no
-            config to read it from, or the model drives no serial chain to report.
+        ConstraintViolation: the model drives no serial chain to report.
     """
     # presence is the switch; an empty section means all defaults
     if "joint_states" not in (config.get("ros") or {}):
         return None
-    if not platform.get("config"):
-        raise ConstraintViolation(
-            "platform",
-            f"[{ROS_JOINT_STATES_KEY}] needs the exec-context to declare `config:`; the topic "
-            "and rate are read from that file at run time.",
-        )
     joints = []
     for solver in serial_chains:
         if not solver.runtime.owner:
@@ -317,16 +323,19 @@ def ros_joint_states(platform: dict, config: dict, serial_chains) -> dict | None
         for index, joint in enumerate(solver.chain.joints):
             joints.append(
                 {
-                    "name": f"{solver.runtime.prefix}{joint}",
+                    "name": f"{solver.runtime.prefix}{joint.name}",
                     "position": by_channel["q"][index],
                     "velocity": by_channel["qd"][index],
                     "effort": by_channel["tau_ctrl"][index],
                 }
             )
         # grippers report no joint velocity or effort, so only position is published
-        for out in [*solver.output, *(o for d in solver.devices for o in d.joint_outputs)]:
-            if out.type == "JointPosition" and out.joint_index is None:
-                joints.append({"name": out.joint_name, "position": out.id})
+        device_outputs = (output for device in solver.devices for output in device.joint_outputs)
+        joints.extend(
+            {"name": output.joint_name, "position": output.id}
+            for output in itertools.chain(solver.output, device_outputs)
+            if output.type == "JointPosition" and output.joint_index is None
+        )
     if not joints:
         raise ConstraintViolation(
             "platform",
@@ -345,17 +354,10 @@ def ros_clock(platform: dict, config: dict) -> dict | None:
     are read from at runtime.
 
     Raises:
-        ConstraintViolation: the config declares the section but the exec-context declares no
-            config to read it from, or the platform is not a simulation.
+        ConstraintViolation: the platform is not a simulation.
     """
     if "clock" not in (config.get("ros") or {}):
         return None
-    if not platform.get("config"):
-        raise ConstraintViolation(
-            "platform",
-            f"[{ROS_CLOCK_KEY}] needs the exec-context to declare `config:`; the topic and rate "
-            "are read from that file at run time.",
-        )
     if not platform.get("simulated", False):
         raise ConstraintViolation(
             "platform",
@@ -388,18 +390,11 @@ def ros_tf(
     and so never publishes, and the free roots the program measures itself and so does.
 
     Raises:
-        ConstraintViolation: the section is declared but the exec-context declares no config to
-            read it from; the model drives no serial chain whose tree it could report; a driven
-            chain stands in a tree that is not the anchor's.
+        ConstraintViolation: the model drives no serial chain whose tree it could report; a
+            driven chain stands in a tree that is not the anchor's.
     """
     if "tf" not in (config.get("ros") or {}):
         return None
-    if not platform.get("config"):
-        raise ConstraintViolation(
-            "platform",
-            f"[{ROS_TF_KEY}] needs the exec-context to declare `config:`; the topic and rate are "
-            "read from that file at run time.",
-        )
     owners = [solver for solver in serial_chains if solver.runtime.owner]
     if not owners:
         raise ConstraintViolation(

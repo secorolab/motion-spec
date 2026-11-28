@@ -18,7 +18,6 @@ from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-ROBOT_TOML_REL = "generated/source/robot.toml"
 CONNECT_TIMEOUT_MS = 1000
 
 
@@ -56,9 +55,13 @@ def probe_devices(generation_dir: Path) -> dict:
     All of them at the same time. Every unanswered address costs its own connect timeout, and
     waiting them out one after another is how a refusal takes as long as the robot has ports.
     """
-    toml_path = generation_dir / ROBOT_TOML_REL
-    if not toml_path.is_file():
+    from motion_spec.rdf_parser.deployment import platform_facts
+    from motion_spec.runs.provenance import generation_model
+
+    config = platform_facts(generation_model(Path(generation_dir) / "generated").graph)["config"]
+    if not config:
         return {"devices": [], "config": None}
+    toml_path = Path(config)
     found = list(endpoints(tomllib.loads(toml_path.read_text()), ""))
     # flat: a probe waiting on another in the same pool can deadlock it
     jobs = [

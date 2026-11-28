@@ -20,7 +20,8 @@ from uuid import uuid4
 
 import rdflib
 from rdf_utils.constraints import ConstraintViolation
-from rdf_utils.models.geom_coord import LENGTH_UNITS
+from rdf_utils.models.geom_coord import LENGTH_IN_METRES, LENGTH_UNITS
+from rdf_utils.models.vocab import URI_QUDT_UNIT_M
 from rdf_utils.namespace import NS_MM_QUDT_UNIT
 from rdflib import URIRef
 from rdflib.namespace import split_uri
@@ -39,11 +40,6 @@ def identifier(name) -> str:
     return f"_{text}" if text and text[0].isdigit() else text
 
 
-def kebab(text: str) -> str:
-    """An id fragment as an IRI path segment. rdf_utils.naming has no kebab-case rule."""
-    return text.replace("_", "-").lower()
-
-
 @overload
 def local_name(node: None) -> None: ...
 @overload
@@ -56,8 +52,12 @@ def local_name(node) -> str | None:
 TEMPORAL_UNITS = {NS_MM_QUDT_UNIT["SEC"], NS_MM_QUDT_UNIT["MilliSEC"]}
 # the DSL never rescales; a unit absent here is already SI
 SI_EQUIVALENT = {
-    NS_MM_QUDT_UNIT["CentiM"]: (NS_MM_QUDT_UNIT["M"], 1e-2),
-    NS_MM_QUDT_UNIT["MilliM"]: (NS_MM_QUDT_UNIT["M"], 1e-3),
+    # lengths as rdf-utils converts them
+    **{
+        unit: (URI_QUDT_UNIT_M, scale)
+        for unit, scale in LENGTH_IN_METRES.items()
+        if unit != URI_QUDT_UNIT_M
+    },
     NS_MM_QUDT_UNIT["DEG"]: (NS_MM_QUDT_UNIT["RAD"], math.pi / 180.0),
     NS_MM_QUDT_UNIT["CentiM-PER-SEC"]: (NS_MM_QUDT_UNIT["M-PER-SEC"], 1e-2),
     NS_MM_QUDT_UNIT["DEG-PER-SEC"]: (NS_MM_QUDT_UNIT["RAD-PER-SEC"], math.pi / 180.0),
@@ -162,11 +162,8 @@ class Model:
             default=None,
         )
         if base is None:
-            try:
-                local = identifier(self.graph.compute_qname(node)[2])
-            except (TypeError, ValueError):
-                local = None
-            self._ids[node] = node if local is None else local
+            # a raw IRI would land in a C++ name; one with no local name is not a model node
+            self._ids[node] = identifier(self.graph.compute_qname(node)[2])
             return self._ids[node]
         id_ = identifier(iri[len(base) :])
         claimed = self._app_nodes.setdefault(id_, node)
@@ -178,13 +175,6 @@ class Model:
             )
         self._ids[node] = id_
         return id_
-
-    def label(self, node) -> str:
-        """The node's human-readable local name, or its URI when it has no qname."""
-        try:
-            return self.graph.compute_qname(node)[2]
-        except (TypeError, ValueError):
-            return str(node)
 
     @property
     def node_by_id(self) -> dict:
@@ -235,7 +225,7 @@ class Model:
         authored = self.node_by_id.get(id_)
         if authored is not None:
             return str(authored)
-        uri = f"{str(parent_iri).rstrip('/')}/{kebab(suffix)}"
+        uri = f"{str(parent_iri).rstrip('/')}/{suffix.replace('_', '-').lower()}"
         existing = self._derived.get(id_)
         if existing is not None:
             if existing.uri != uri:

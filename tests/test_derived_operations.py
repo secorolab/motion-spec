@@ -71,14 +71,12 @@ FRAMES = "".join(
     for frame in ("frame-base", "frame-table", "frame-shoulder", "frame-ee")
 )
 
-# A pose quantity of `of` with respect to and as seen by `wrt`.
 POSE = (
     "ex:{name} a qudt:Quantity, geom-rel:Pose, geom-coord:PoseCoordinate ;\n"
     "    geom-rel:of ex:{of} ; geom-rel:with-respect-to ex:{wrt} ; geom-coord:as-seen-by ex:{wrt} .\n"
 )
 
-# The distance between `shoulder wrt base` and `ee wrt base`, with a base<-table connecting pose,
-# sampled by two constrained coordinates the way two motions measure the same two poses.
+# two coordinates of one relation, as two motions measure the same two poses
 TWO_DISTANCE_COORDINATES = (
     PREFIXES
     + FRAMES
@@ -93,9 +91,16 @@ ex:c-dist a cstr:Constraint ; cstr:quantity ex:dist .
 ex:dist-2 a geom-coord:DistanceReference ; geom-coord:of ex:dist-rel .
 ex:c-dist-2 a cstr:Constraint ; cstr:quantity ex:dist-2 .
 """
+    # the DSL records the two poses each distance measures between
+    + "".join(
+        f"ex:{dist} <http://www.w3.org/ns/prov#wasInfluencedBy> ex:{dist}-operand-{index}-selection .\n"
+        f"ex:{dist}-operand-{index}-selection <http://www.w3.org/ns/prov#qualifiedUsage> "
+        f"[ <http://www.w3.org/ns/prov#entity> ex:{pose} ] .\n"
+        for dist in ("dist", "dist-2")
+        for index, pose in enumerate(("pose-shoulder-base", "pose-ee-x"))
+    )
 )
 
-# `pose ee-wrt-base` equal to a reference `ee wrt table`.
 CROSS_FRAME_EQUALITY = (
     PREFIXES
     + FRAMES
@@ -108,8 +113,7 @@ ex:c-eq a cstr:Constraint, cstr:EqualityConstraint ;
 """
 )
 
-# An orientation composing `pose-ee-base` with an Euler delta in canonical rdf-utils form; the
-# operand slots are filled per case.
+# operand slots are filled per case
 RELATIVE_ORIENTATION = (
     PREFIXES
     + FRAMES
@@ -131,8 +135,7 @@ SCENE_FRAMES = "".join(
     for frame in ("frame-ground", "frame-world", "frame-object", "frame-jointed")
 )
 
-# A placement as scene-dsl emits one: a Pose over a position and an orientation. `_position_of`
-# looks a frame up by its origin point, so the position relates the two origins.
+# as scene-dsl emits it; `_position_of` finds a frame by its origin, so positions relate origins
 PLACEMENT = f"""
 ex:position-{{of}} a geom-rel:Position ;
     geom-rel:of ex:{{of}}-origin ; geom-rel:with-respect-to ex:{{wrt}}-origin .
@@ -280,7 +283,7 @@ def test_a_placement_keeps_its_quaternion_composes_to_the_anchor_and_scales_to_m
     assert position == pytest.approx([-0.9, 1.8, 0.77])
     assert orientation == pytest.approx([qx, qy, qz, qw])
     # A body a joint holds is placed by the joint, not by a pose, so it composes to nothing.
-    assert frame_placement(model, URIRef(BASE + "frame-jointed"), anchor) == (None, None)
+    assert frame_placement(model, URIRef(BASE + "frame-jointed"), anchor) is None
 
     g = Dataset(default_union=True)
     g.default_graph.parse(

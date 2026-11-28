@@ -19,7 +19,7 @@ from scene_dsl.rdf.scenex import create_scenex_model_graph
 
 from motion_spec.rdf_parser import agents
 from motion_spec.rdf_parser.model import Model
-from motion_spec.rdf_parser.scene import name_object_attachments, read_scene
+from motion_spec.rdf_parser.scene import read_scene
 
 
 def find_asset(path: str) -> str:
@@ -38,7 +38,18 @@ def view(scenex_path: Path, config: Path | None, headless: bool) -> None:
     graph = rdflib.Dataset(default_union=True)
     graph.add_graph(create_scenex_model_graph(scenex_metamodel().model_from_file(str(scenex_path))))
     model = Model(graph=graph)
-    poses = home_poses(model, config) if config else []
+    # each assembly's chain root, tip, prefix and the `home` its section of the robot config states
+    poses = []
+    robot_config = tomllib.loads(config.read_text()) if config else {}
+    for assembly in agents.agent_assemblies(model) if config else []:
+        section = robot_config
+        for key in assembly.config_key.split("."):
+            section = section.get(key, {}) if isinstance(section, dict) else {}
+        home = section.get("home") if isinstance(section, dict) else None
+        if home:
+            poses.append(
+                (assembly.chain_root, assembly.tip, assembly.prefix, [float(v) for v in home])
+            )
     _setups, trees = agents.robot_setups(model)
     spec = scene_spec(read_scene(model, trees))
     env = mjk.Env.build(spec)
@@ -58,12 +69,16 @@ def view(scenex_path: Path, config: Path | None, headless: bool) -> None:
         describe(spec, env)
         if headless:
             return
-        env.open_viewer(scenex_path.name)
-        while True:
-            env.update()
-            if not env.step():
-                break
-            env.pace()  # step() never sleeps; unpaced, the render thread starves
+        viewer = mjk.Viewer()
+        viewer.open(env, scenex_path.name)
+        try:
+            while True:
+                env.update()
+                if not env.step():
+                    break
+                viewer.pace()  # step() never sleeps; unpaced, the render thread starves
+        finally:
+            viewer.close()
     finally:
         env.close()
 
@@ -85,29 +100,10 @@ def describe(spec: mjk.SceneSpec, env: mjk.Env) -> None:
             print(f"       pos {list(attachment_spec.pos)} quat {list(attachment_spec.quat)}")
     for object_spec in spec.objects:
         print(
-            f"object: {object_spec.name} {object_spec.mjcf_path or object_spec.shape} "
+            f"object: {object_spec.name} {object_spec.mjcf_path} "
             f"at {list(object_spec.pos)}"
         )
     print(f"cameras: {[env.model.camera(i).name for i in range(env.model.ncam)]}")
-
-
-def home_poses(model: Model, config: Path) -> list[tuple[str, str, str, list[float]]]:
-    """Each assembly's chain root, tip, prefix and the `home` its section of the robot CONFIG
-    states; an assembly whose section states none is left out."""
-    robot_config = tomllib.loads(config.read_text())
-    attach_by_body, _root = agents.fixed_attachments(model)
-    name_object_attachments(model, attach_by_body)
-    poses = []
-    for assembly in agents.agent_assemblies(model, attach_by_body):
-        section = robot_config
-        for key in assembly.config_key.split("."):
-            section = section.get(key, {}) if isinstance(section, dict) else {}
-        home = section.get("home") if isinstance(section, dict) else None
-        if home:
-            poses.append(
-                (assembly.chain_root, assembly.tip, assembly.prefix, [float(v) for v in home])
-            )
-    return poses
 
 
 def chain_robot(env: mjk.Env, root: str, tip: str, prefix: str) -> mjk.Robot | None:
@@ -128,8 +124,7 @@ def scene_spec(scene) -> mjk.SceneSpec:
     sites and static cameras, every asset checked to be on this machine."""
     spec = mjk.SceneSpec()
     spec.timestep = scene.timestep_s
-    spec.add_skybox = True
-    spec.add_floor = True
+    spec.use_stage = True
 
     robot_specs = []
     for robot in scene.robots:
@@ -173,17 +168,7 @@ def scene_spec(scene) -> mjk.SceneSpec:
         object_spec.pos = [obj.pos_x, obj.pos_y, obj.pos_z]
         object_spec.quat = [obj.quat_x, obj.quat_y, obj.quat_z, obj.quat_w]
         object_spec.fixed = obj.fixed
-        if obj.has_path:
-            object_spec.mjcf_path = find_asset(obj.path)
-            if obj.color is not None:
-                object_spec.rgba = obj.color
-        else:
-            object_spec.shape = getattr(mjk.Shape, obj.shape)
-            object_spec.size = obj.size
-            object_spec.rgba = obj.color
-            object_spec.mass = obj.mass
-            object_spec.condim = mjk.Condim.Rolling
-            object_spec.friction = obj.friction
+        object_spec.mjcf_path = find_asset(obj.path)
         objects.append(object_spec)
     spec.objects = objects
 

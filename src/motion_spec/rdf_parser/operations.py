@@ -11,7 +11,6 @@ computations the model implies, what each call reads and writes, and in what ord
 
 from __future__ import annotations
 
-import collections
 from collections.abc import Iterator
 from dataclasses import is_dataclass
 from itertools import chain
@@ -37,7 +36,7 @@ from motion_spec_dsl.vocab import (
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import get_node_types
 from rdf_utils.models.geom_coord import PoseCoordModel
-from rdf_utils.models.geom_rel import PoseModel
+from rdf_utils.models.geom_rel import PoseModel, find_relation_path
 from rdf_utils.models.vocab import (
     URI_GEOM_PRED_OF,
     URI_GEOM_PRED_OF_ORIENT,
@@ -58,11 +57,6 @@ from rdf_utils.models.vocab import (
     URI_GEOM_TYPE_POSITION_COORD,
     URI_GEOM_TYPE_POSITION_REF,
     URI_GEOM_TYPE_VECTOR_XYZ,
-    URI_KC_EXT_PRED_OF_JOINT,
-    URI_KC_EXT_TYPE_JOINT_LIMIT,
-    URI_KC_STAT_JNT_POSITION,
-    URI_KC_TYPE_REVOLUTE_JOINT,
-    URI_KC_TYPE_REVOLUTE_JOINT_ORIENTED_AXIS,
     URI_QUDT_QK_LENGTH,
     URI_QUDT_UNIT_M,
     URI_QUDT_UNIT_RAD,
@@ -70,6 +64,7 @@ from rdf_utils.models.vocab import (
 from rdflib import URIRef
 from rdflib.namespace import PROV, RDF, SOSA
 from scene_dsl.rdf_parser.common import ensure_one_typed_subject_uri
+from scene_dsl.rdf_parser.kinematics import RevoluteJointModel
 
 from motion_spec.rdf_parser.model import identifier, local_name, reader
 
@@ -184,35 +179,6 @@ def emit_derived_pose(model, node: URIRef, of_frame: URIRef, wrt_frame: URIRef) 
     model.derived.add((node, QUDT_SCHEMA.unit, URI_QUDT_UNIT_RAD))
 
 
-def pose_edges(model) -> dict:
-    """Frame adjacency over every authored pose, traversable in both directions."""
-    edges = collections.defaultdict(list)
-    for pose in model.graph.subjects(RDF.type, GEOM_REL.Pose):
-        of_frame, wrt_frame = pose_frames(model, pose)
-        edges[wrt_frame].append((of_frame, pose, False))
-        edges[of_frame].append((wrt_frame, pose, True))
-
-    return edges
-
-
-def pose_path(edges, start: URIRef, goal: URIRef) -> tuple:
-    """Shortest `(pose, inverted)` chain from `start` to `goal`; empty when unreachable."""
-    queue: collections.deque[tuple[URIRef, tuple]] = collections.deque([(start, ())])
-    seen = {start}
-    while queue:
-        frame, current_path = queue.popleft()
-        for next_frame, pose, inverted in edges[frame]:
-            if next_frame in seen:
-                continue
-            next_path = (*current_path, (pose, inverted))
-            if next_frame == goal:
-                return next_path
-            seen.add(next_frame)
-            queue.append((next_frame, next_path))
-
-    return ()
-
-
 def compose(model, owner: URIRef, suffix: str, in1: URIRef, in2: URIRef, out: URIRef) -> None:
     operation = model.derived_node(owner, suffix)
     model.derived.add((operation, RDF.type, GEOM_OP.ComposePose))
@@ -228,18 +194,23 @@ def invert(model, owner: URIRef, suffix: str, pose: URIRef, out: URIRef) -> None
     model.derived.add((operation, GEOM_OP.out, out))
 
 
-def compose_path(model, owner: URIRef, path):
-    """Emit the invert/compose operations along `path`; return the composed pose, or None."""
+def compose_path(model, owner: URIRef, start: URIRef, path):
+    """Emit the invert/compose operations that give the pose of PATH's last frame in START, PATH
+    being the poses rdf-utils `find_relation_path` takes from START either way; return the
+    composed pose, or None for an empty path."""
     # (pose composed so far, the first step's wrt frame)
     current = None
-    for index, (pose, inverted) in enumerate(path):
+    frame = start
+    for index, pose in enumerate(path):
         step = pose
         step_of, step_wrt = pose_frames(model, pose)
-        if inverted:
+        # a pose not stated against the frame reached so far is taken inverted
+        if step_wrt != frame:
             step = model.derived_node(owner, f"path-{index}-inverse")
             step_of, step_wrt = step_wrt, step_of
             emit_derived_pose(model, step, step_of, step_wrt)
             invert(model, owner, f"path-{index}-invert", pose, step)
+        frame = step_of
         if current is None:
             current = (step, step_wrt)
             continue
@@ -288,21 +259,22 @@ def materialize_linear_distance_operations(model) -> None:
     value from its own operands.
     """
     graph = model.graph
-    edges = pose_edges(model)
+    # paths first: none may run through a pose this pass derives
+    measured = []
     for distance in list(graph.subjects(RDF.type, GEOM_COORD.DistanceReference)):
         start, end = distance_endpoints(graph, distance)
         start_of, start_wrt = pose_frames(model, start)
         end_of, end_wrt = pose_frames(model, end)
+        path = find_relation_path(start_wrt, end_wrt, URI_GEOM_TYPE_POSE, graph, reverse=True)
+        if path is None:
+            raise ConstraintViolation(
+                "geometry",
+                f"Linear distance {distance} has no pose path from {start_wrt} to {end_wrt}.",
+            )
+        measured.append((distance, start, end, start_of, start_wrt, end_of, path))
 
-        path = ()
-        if start_wrt != end_wrt:
-            path = pose_path(edges, start_wrt, end_wrt)
-            if not path:
-                raise ConstraintViolation(
-                    "geometry",
-                    f"Linear distance {distance} has no pose path from {start_wrt} to {end_wrt}.",
-                )
-        current = compose_path(model, distance, path)
+    for distance, start, end, start_of, start_wrt, end_of, path in measured:
+        current = compose_path(model, distance, start_wrt, path)
 
         end_in_start_reference = end
         if current is not None:
@@ -341,7 +313,8 @@ def materialize_pose_reference_transforms(model) -> None:
     needs the reference re-expressed.
     """
     graph = model.graph
-    edges = pose_edges(model)
+    # paths first: none may run through a pose this pass derives
+    re_expressed = []
     for constraint in list(graph.subjects(RDF.type, CSTR.EqualityConstraint)):
         quantity = graph.value(constraint, CSTR.quantity)
         reference = graph.value(constraint, CSTR["reference-value"])
@@ -363,13 +336,17 @@ def materialize_pose_reference_transforms(model) -> None:
                 f"to a reference of {source_of}.",
             )
 
-        current = compose_path(model, constraint, pose_path(edges, target_wrt, source_wrt))
-        if current is None:
+        path = find_relation_path(target_wrt, source_wrt, URI_GEOM_TYPE_POSE, graph, reverse=True)
+        if path is None:
             raise ConstraintViolation(
                 "geometry",
                 f"Equality constraint {constraint} has no pose path from "
                 f"{target_wrt} to {source_wrt}.",
             )
+        re_expressed.append((constraint, reference, source_of, target_wrt, path))
+
+    for constraint, reference, source_of, target_wrt, path in re_expressed:
+        current = compose_path(model, constraint, target_wrt, path)
 
         reference_in_target = model.derived_node(constraint, "reference-in-target")
         emit_derived_pose(model, reference_in_target, source_of, target_wrt)
@@ -538,21 +515,16 @@ def authored_error_normalization(model, constraint_id) -> dict | None:
 
 @reader
 def continuous_joints(model) -> set[URIRef]:
-    """Revolute joints with no authored position limit: continuous joints, whose
-    position error lives on the circle. Read from absence -- scene-dsl emits a kc-ext:JointLimit
-    per authored bound and nothing for a missing one.
-    """
-    graph = model.graph
-    revolute = set(graph.subjects(RDF.type, URI_KC_TYPE_REVOLUTE_JOINT)) | set(
-        graph.subjects(RDF.type, URI_KC_TYPE_REVOLUTE_JOINT_ORIENTED_AXIS)
-    )
-    position_limited = {
-        graph.value(limit, URI_KC_EXT_PRED_OF_JOINT)
-        for limit in graph.subjects(RDF.type, URI_KC_EXT_TYPE_JOINT_LIMIT)
-        if URI_KC_STAT_JNT_POSITION in get_node_types(graph, limit)
-    }
+    """Revolute joints with no authored position limit: continuous joints, whose position error
+    lives on the circle."""
+    from motion_spec.rdf_parser.scene import scene_kinematics
 
-    return revolute - position_limited
+    return {
+        joint.id
+        for tree in scene_kinematics(model).trees
+        for joint in tree.joints.values()
+        if isinstance(joint, RevoluteJointModel) and joint.continuous
+    }
 
 
 class ErrorEvaluator:

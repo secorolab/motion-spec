@@ -17,9 +17,8 @@ from motion_spec.classes.solvers import (
     MotionDrivers,
     SolverWithInputAndOutput,
 )
-from motion_spec.rdf_parser.agents import place_on_chain
 from motion_spec.rdf_parser.constraint_handler import SOLVER_FAMILIES
-from motion_spec.rdf_parser.runtime import index_chain_joints
+from motion_spec.rdf_parser.runtime import index_chain_joints, resolve_kinematic_read
 
 SITE = "https://example.test/ft_tree/wrist_ft_body/wrist_ft_site"
 BODY = "https://example.test/ft_tree/wrist_ft_body"
@@ -63,7 +62,7 @@ def test_a_frame_the_chain_cannot_index_fails_while_generating(
     element, may_be_off_chain: bool, rejection: str
 ) -> None:
     with pytest.raises(ConstraintViolation, match=rejection):
-        place_on_chain(FT_CHAIN, element, "solver", may_be_off_chain, {})
+        resolve_kinematic_read(FT_CHAIN, element, "solver", may_be_off_chain, {})
 
 
 ARM = "https://example.test/arm/"

@@ -8,6 +8,7 @@ The views onto these values are ``views.py``'s, and who writes and reads each on
 from __future__ import annotations
 
 from dataclasses import dataclass
+from itertools import chain
 from typing import NamedTuple
 
 import rdflib
@@ -42,18 +43,15 @@ from rdf_utils.models.geom_coord import (
     OrientCoordModel,
     PoseCoordModel,
     PositionCoordModel,
-    find_pose_path,
     get_coord_vectorxyz,
     get_euler_angles_params,
     get_orientation_coord_vals,
-    get_pose_coords,
-    get_rotation_between_frames,
     to_metres,
 )
 from rdf_utils.models.geom_rel import OrientationModel, PositionModel
 from rdf_utils.models.vocab import (
     URI_DISTRIB_TYPE_SAMPLED_QUANTITY,
-    URI_EXEC_PRED_MAPS,
+    URI_EXEC_PRED_HAS_MAPPING,
     URI_EXEC_TYPE_SCENE_INST,
     URI_GEOM_PRED_ALPHA,
     URI_GEOM_PRED_AXES_SEQ,
@@ -71,7 +69,7 @@ from rdf_utils.models.vocab import (
     URI_GEOM_TYPE_ANGLES_ABG,
     URI_GEOM_TYPE_DIRECTION_COSINE_XYZ,
     URI_GEOM_TYPE_EULER_ANGLES,
-    URI_GEOM_TYPE_KGRAPH,
+    URI_GEOM_TYPE_KTREE,
     URI_GEOM_TYPE_ORIENT,
     URI_GEOM_TYPE_ORIENT_COORD,
     URI_GEOM_TYPE_POSE,
@@ -85,14 +83,21 @@ from rdf_utils.models.vocab import (
     URI_TIME_PRED_OF_CONSTRAINT,
     URI_TIME_TYPE_AFTER_EVT,
 )
-from rdf_utils.namespace import NS_MM_KC_EXT, NS_MM_QUDT_QTY, NS_MM_QUDT_UNIT
+from rdf_utils.namespace import NS_MM_QUDT_QTY, NS_MM_QUDT_UNIT
 from rdflib import Graph, URIRef
-from rdflib.namespace import PROV, RDF
+from rdflib.namespace import DCTERMS, PROV, RDF
 from rdflib.term import Node
 from scene_dsl.rdf_parser.common import ensure_one_obj_uri, ensure_one_typed_subject_uri
-from scene_dsl.rdf_parser.kinematics import body_of_frame, pose_between, root_frame_of
+from scene_dsl.rdf_parser.kinematics import (
+    KinematicMapping,
+    SampledPose,
+    get_kinematic_mappings,
+    root_frame_of,
+    sampled_pose_of,
+)
 from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 from scene_dsl.rdf_parser.vocab import NS_MM_ROS
+from scipy.spatial.transform import RigidTransform
 
 from motion_spec.classes.constraints import (
     BandConstraint,
@@ -1097,13 +1102,6 @@ def frame(model, node) -> Frame:
     return Frame(model.id(body_or_self(model, node)), uri=str(node))
 
 
-def placement_frame(model, node):
-    """The frame a body is at, or the node itself when it already is one."""
-    if GEOM_ENT.Frame in get_node_types(model.graph, node):
-        return node
-    return root_frame_of(node, model.graph).id
-
-
 def body_or_self(model, node) -> URIRef:
     """The body a frame is the root of, or the node itself.
 
@@ -1111,7 +1109,7 @@ def body_or_self(model, node) -> URIRef:
     frame's name: a root named anything but `<body>_origin` stands for its body just as much.
     """
     body = ensure_one_typed_subject_uri(model.graph, node, GEOM_ENT.simplices, GEOM_ENT.RigidBody)
-    if body is not None and placement_frame(model, body) == node:
+    if body is not None and root_frame_of(body, model.graph).id == node:
         return body
 
     return node
@@ -1154,93 +1152,183 @@ def scene_instance(model) -> SceneInstanceModel:
     return SceneInstanceModel(instances.pop(), model.graph)
 
 
+@dataclass
+class MappedModel:
+    """A kinematic mapping, the model stating it, and the object or agent the model is of;
+    None for a model of the scene instance itself."""
+
+    element: URIRef | None
+    model: ModelBase
+    mapping: KinematicMapping
+
+
 @reader
-def anchor_frame(model):
-    """The frame the scene stands on: its ground, and the origin every placement resolves into.
+def instance_mappings(model) -> list[MappedModel]:
+    """Every kinematic mapping the scene instance's loaded models state, with its model and
+    owner."""
+    instance = scene_instance(model)
+    return [
+        MappedModel(element, mapped, mapping)
+        for element, models in chain(
+            [(None, instance.models)], instance.object_models.items(), instance.agent_models.items()
+        )
+        for mapped in models.values()
+        if mapped.has_attr(URI_EXEC_PRED_HAS_MAPPING)
+        for mapping in get_kinematic_mappings(mapped)
+    ]
 
-    The graph declares it, so nothing here guesses which of its roots the scene hangs from.
-    """
-    graph = model.graph
-    anchors = {
-        anchor
-        for kgraph in graph.subjects(RDF.type, URI_GEOM_TYPE_KGRAPH)
-        for anchor in graph.objects(kgraph, NS_MM_KC_EXT["anchor"])
+
+@reader
+def located_models(model) -> set[URIRef]:
+    """The scene instance's mapping models that state a file: only those describe the bodies
+    they map."""
+    return {
+        each.model.id
+        for each in instance_mappings(model)
+        if (each.model.id, DCTERMS.source, None) in model.graph
     }
-    if len(anchors) != 1:
-        raise ConstraintViolation(
-            "kinematics",
-            f"the scene needs exactly one anchor to stand on, found {len(anchors)}"
-            f"{': ' + ', '.join(map(str, anchors)) if anchors else ''}",
-        )
-    return anchors.pop()
 
 
-def placement_of(model, attachment, anchor):
-    """Where an attached body sits, in the frame of whatever it is bolted to.
-
-    A body the scene places itself resolves against the anchor the runtime is built on. One
-    bolted to another model resolves against the frame its site stands at: a mapped object's
-    site is at the object's root frame, a body inside a mapped tree carries its site at the
-    frame it hosts the mount by. Resolving further would count the site's own offset twice.
-    """
-    kind, _name, frame, parent, host_frame = attachment
-    if kind != "World":
-        site_frame = (
-            placement_frame(model, parent)
-            if (None, URI_EXEC_PRED_MAPS, parent) in model.graph
-            else host_frame
-        )
-        return frame_placement(model, frame, site_frame) or (None, None)
-    # the runtime places the body, not the frame a joint hangs it by
-    is_frame = GEOM_ENT.Frame in get_node_types(model.graph, frame)
-    body = body_of_frame(frame, model.graph) if is_frame else frame
-    return frame_placement(model, body, anchor) or (None, None)
+def mapped_model(model, body, kgraph) -> MappedModel | None:
+    """The mapping of BODY among the scene instance's models, else its composing model's; None
+    when no model describes the body."""
+    own = next(
+        (each for each in instance_mappings(model) if each.mapping.target_id == body), None
+    )
+    return own if own is not None else composing_model(model, body, kgraph)
 
 
-class DrawnPlacement(NamedTuple):
-    """A body placed by a pose whose position the run draws, on a frame placed by numbers."""
-
-    position: URIRef
-    rotation: list[float]
-    base_pos: list[float]
-    base_quat: list[float]
-
-
-def drawn_placement_of(model, attachment, anchor) -> DrawnPlacement | None:
-    """The drawn placement of a body the scene places itself, or None when numbers place it.
-
-    Only the pose placing the body's own root frame may be drawn; the frame it is drawn against
-    must be placed by numbers, which `frame_placement` enforces.
-    """
-    kind, _name, frame, _parent, _host_frame = attachment
-    if kind != "World":
+def composing_model(model, body, kgraph) -> MappedModel | None:
+    """The tree mapping, among models stating a file, of the innermost tree holding BODY: the
+    model BODY is composed from. A mapping of BODY itself names it but composes nothing, and a
+    model with no file describes nothing, so neither hides a tree further out."""
+    tree = next((tree for tree in kgraph.trees if body in tree.bodies), None)
+    if tree is None:
         return None
-    if GEOM_ENT.Frame in get_node_types(model.graph, frame):
-        frame = body_of_frame(frame, model.graph)
-    frame = placement_frame(model, frame)
+    holding = [
+        each
+        for each in instance_mappings(model)
+        if each.mapping.target_type == URI_GEOM_TYPE_KTREE
+        and each.model.id in located_models(model)
+        and tree.holds(each.mapping.target_id, body)
+    ]
+    # trees holding one body nest, so the innermost is held by all the others
+    return next(
+        (
+            inner
+            for inner in holding
+            if all(
+                tree.holds(outer.mapping.target_id, inner.mapping.target_id) for outer in holding
+            )
+        ),
+        None,
+    )
+
+
+def world_segment(segment_by_iri: dict, frame, reader: str) -> str:
+    """The world-model segment SEGMENT_BY_IRI names for FRAME, which READER reads.
+
+    Resolved while generating, so a frame no built tree carries is a model error rather than a
+    read that silently misses at run time.
+    """
+    segment = segment_by_iri.get(str(frame))
+    if segment is None:
+        raise ConstraintViolation(
+            "geometry",
+            f"'{frame}' is absent from every tree the world model holds, so {reader} cannot "
+            "read it",
+        )
+    return segment
+
+
+def spawned_unit(model, body, kgraph) -> URIRef | None:
+    """What the simulator spawns BODY as part of: the scene object whose model maps it, else the
+    tree a model composes it from; None for a body of the scene itself."""
+    mapped = mapped_model(model, body, kgraph)
+    if mapped is not None and mapped.element in scene_instance(model).object_models:
+        return mapped.element
+    composing = composing_model(model, body, kgraph)
+    return composing.mapping.target_id if composing is not None else None
+
+
+def mounted_on(model, body, kgraph) -> tuple[URIRef | None, URIRef, URIRef] | None:
+    """What BODY is mounted on in the simulator: the spawned unit of its mount's host, the host
+    and the host's frame. None when BODY stands in the world, or a joint inside its own unit
+    holds it."""
+    mount = scene_instance(model).mount(body, kgraph)
+    hosted = mount_host(model, mount, kgraph) if mount is not None else None
+    if hosted is None:
+        return None
+    host, host_frame = hosted
+    host_unit = spawned_unit(model, host, kgraph)
+    if host_unit == spawned_unit(model, body, kgraph):
+        return None
+    return host_unit, host, host_frame
+
+
+def mount_host(model, mount, kgraph) -> tuple[URIRef, URIRef] | None:
+    """The body a MOUNT attaches to in the simulator, and the frame on it the mount is hosted
+    by: the nearest body up the fixed joints that a model describes, since only those have a
+    model element to attach to. None where a moving joint or the tree's root comes first.
+    """
+    instance = scene_instance(model)
+    host, host_frame = mount.parent, mount.parent_frame
+    while mapped_model(model, host, kgraph) is None:
+        above = instance.mount(host, kgraph)
+        if above is None:
+            return None
+        host, host_frame = above.parent, above.parent_frame
+    return host, host_frame
+
+
+def placement_of(model, body, mount, kgraph) -> RigidTransform | SampledPose | None:
+    """Where BODY, hanging by MOUNT, sits in the frame of whatever it is bolted to: a transform,
+    or the sampled pose a scene object standing in the world spawns at; None when nothing
+    places it.
+
+    A body standing in the world -- free, or bolted to bodies no model describes -- resolves
+    against the anchor the runtime is built on, and only a scene object standing so may have its
+    position sampled. One bolted to another model resolves against the frame its site stands at: a
+    body a model maps by itself carries its site at its root frame, a body inside a mapped tree
+    at the frame it hosts the mount by. Resolving further would count the site's own offset twice.
+
+    Raises:
+        ConstraintViolation: anything but a scene object standing in the world is placed by a
+            sampled position, or anything by a sampled orientation, which the runtime does not
+            sample.
+    """
     graph = placement_graph(model)
-    placing = (find_pose_path(frame, anchor, graph) or [])[:1]
-    for pose, coords in get_pose_coords(graph=graph, poses=placing):
-        for coord in coords:
-            position = coord.position_coord.id
-            if URI_DISTRIB_TYPE_SAMPLED_QUANTITY not in get_node_types(model.graph, position):
-                continue
-            rotation = get_rotation_between_frames(frame, pose.wrt_id, model.graph)
-            if rotation is None:
-                raise ConstraintViolation(
-                    "geometry",
-                    f"'{pose.id}' draws '{position}' with no orientation of '{frame}' in "
-                    f"'{pose.wrt_id}' -- a drawn placement needs the pose's orientation",
-                )
-            base = frame_placement(model, pose.wrt_id, anchor)
-            if base is None:
-                raise ConstraintViolation(
-                    "geometry",
-                    f"'{pose.id}' draws '{position}' against '{pose.wrt_id}', which no pose "
-                    f"places in '{anchor}' -- a drawn placement needs its frame placed by numbers",
-                )
-            return DrawnPlacement(position, list(rotation.as_quat()), *base)
-    return None
+    instance = scene_instance(model)
+    hosted = mount_host(model, mount, kgraph) if mount is not None else None
+    if hosted is None:
+        frame, wrt = root_frame_of(body, graph).id, kgraph.anchor.id
+        mapped = mapped_model(model, body, kgraph)
+        sampleable = mapped is not None and mapped.element in instance.object_models
+    else:
+        host, host_frame = hosted
+        if mapped_model(model, host, kgraph).mapping.target_id == host:
+            frame, wrt, sampleable = host_frame, root_frame_of(host, graph).id, False
+        else:
+            frame, wrt, sampleable = mount.child_frame, host_frame, False
+    sampled = sampled_pose_of(frame, graph)
+    if sampled is not None:
+        if isinstance(sampled.orientation, URIRef):
+            raise ConstraintViolation(
+                "geometry",
+                f"'{frame}' is oriented in '{wrt}' by the sampled coordinate "
+                f"'{sampled.orientation}': the runtime samples positions only",
+            )
+        if not sampleable:
+            raise ConstraintViolation(
+                "geometry",
+                f"'{frame}' is placed in '{wrt}' by the sampled coordinate '{sampled.position}':"
+                " only a free scene object's position can be sampled",
+            )
+        return sampled
+    if hosted is None:
+        return kgraph.pose_in_anchor(frame, graph)
+    host_tree = next(tree for tree in kgraph.trees if host in tree.bodies)
+    return host_tree.pose_through_fixed_joints(frame, wrt, graph)
 
 
 @reader
@@ -1268,31 +1356,6 @@ def placement_graph(model):
             graph.remove((relation, None, None))
 
     return graph
-
-
-def frame_placement(model, node, wrt) -> tuple[list[float], list[float]] | None:
-    """Where a body or frame sits in `wrt`, in metres and [x, y, z, w].
-
-    Composed by scene-dsl along the poses and fixed joints linking the two, so a scene may
-    author a placement against any frame it likes and still be read against the one it is
-    assembled on. A body only a moving joint links is placed by that joint: None.
-    """
-    graph = placement_graph(model)
-    frame = placement_frame(model, node)
-    for pose, coords in get_pose_coords(graph=graph, poses=find_pose_path(frame, wrt, graph) or []):
-        for coord in coords:
-            for coord_node in (coord.id, coord.position_coord.id, coord.orientation_coord.id):
-                if URI_DISTRIB_TYPE_SAMPLED_QUANTITY in get_node_types(model.graph, coord_node):
-                    raise ConstraintViolation(
-                        "geometry",
-                        f"'{pose.id}' places '{frame}' by the drawn coordinate '{coord_node}': a "
-                        f"placement read as numbers cannot be drawn; only a free scene object's "
-                        f"position can, or a frame on the body",
-                    )
-    transform = pose_between(frame, wrt, graph)
-    if transform is None:
-        return None
-    return transform.translation.tolist(), transform.rotation.as_quat().tolist()
 
 
 @reader

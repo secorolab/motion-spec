@@ -53,7 +53,6 @@ from motion_spec.classes.motion import (
     MotionUnit,
 )
 from motion_spec.rdf_parser import perturbations, quantities
-from motion_spec.rdf_parser.agents import scene_kinematics
 from motion_spec.rdf_parser.constraint_handler import (
     SolverIdFactory,
     alignment_chain_ops,
@@ -70,6 +69,7 @@ from motion_spec.rdf_parser.operations import (
     path_projections_for_motion,
 )
 from motion_spec.rdf_parser.ros_messages import ros_publication
+from motion_spec.rdf_parser.scene import scene_kinematics
 from motion_spec.rdf_parser.views import (
     collect_motion_input_references,
     collect_motion_references,
@@ -506,7 +506,7 @@ def commanded_force_nodes(
 
 
 def forwarded_commands(
-    model, derivation, active_plans, chain_solvers, solvers_by_id: dict, holders: dict
+    model, derivation, active_plans, chain_solvers, solvers_by_id: dict, scene_trees
 ) -> list[ForwardedCommandStep]:
     """The commands passed straight to a joint, one per active plan whose solver forwards them,
     each sent by the runtime owning the joint's tree.
@@ -530,7 +530,8 @@ def forwarded_commands(
                 solvers_by_id[slice_.solver_id]
                 for slice_ in chain_solvers
                 if any(
-                    tree in holders.get(target, ())
+                    scene_tree.holds(tree, target)
+                    for scene_tree in scene_trees
                     for tree in solvers_by_id[slice_.solver_id].runtime.owned_trees or ()
                 )
             ),
@@ -578,7 +579,7 @@ def build_motions(model, robots, computation, derivation, fsm, served_status_id)
             subobjects_by_superobject.setdefault(view.superobject.id, []).append(
                 view.subobject.id
             )
-    _trees, holders = scene_kinematics(model)
+    scene_trees = scene_kinematics(model).trees
     event_index = 0
     for handler_node, plans in derivation.controllers_by_handler.items():
         handler_id = model.id(handler_node)
@@ -732,7 +733,7 @@ def build_motions(model, robots, computation, derivation, fsm, served_status_id)
             pose_axis_error_groups=groups,
             while_pre_schedule=while_pre,
             forwarded_commands=forwarded_commands(
-                model, derivation, active_plans, chain_solvers, solvers_by_id, holders
+                model, derivation, active_plans, chain_solvers, solvers_by_id, scene_trees
             ),
             snapshots=snapshots_for_motion(
                 model,

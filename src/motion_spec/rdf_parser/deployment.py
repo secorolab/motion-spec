@@ -97,6 +97,15 @@ def platform_facts(model) -> dict:
 
 
 @reader
+def device_kinds(model) -> dict[URIRef, list[str]]:
+    """The kind (`sdo:model`) of each device the platform binds, by the element it realizes."""
+    kinds: dict[URIRef, list[str]] = {}
+    for device, element in model.graph.subject_objects(EXEC["realizes"]):
+        kinds.setdefault(element, []).append(str(model.graph.value(device, SDO.model) or ""))
+    return kinds
+
+
+@reader
 def read_platform(model) -> dict:
     """The execution platform the model declares, `platform_facts`, checked for generation.
 
@@ -119,10 +128,8 @@ def read_platform(model) -> dict:
             "with its scene, platform and timestep",
         )
     reject_scene_objects_on_hardware(model)
-    bound = {
-        str(model.graph.value(device, SDO.model) or "")
-        for device in model.graph.subjects(EXEC["realizes"], None)
-    }
+    kinds_by_element = device_kinds(model)
+    bound = {kind for kinds in kinds_by_element.values() for kind in kinds}
     driven = BACKENDS[platform["backend"]].devices
     undriven = [name for name in bound if name not in driven]
     if undriven:
@@ -136,7 +143,7 @@ def read_platform(model) -> dict:
     unbound = [
         local_name(sensor)
         for sensor in set(model.graph.objects(None, SOSA.madeBySensor))
-        if (None, EXEC["realizes"], sensor) not in model.graph
+        if sensor not in kinds_by_element
     ]
     if unbound:
         raise ConstraintViolation(
@@ -422,7 +429,10 @@ def ros_tf(
             f"[{ROS_TF_KEY}] is declared, but the model drives no serial chain whose tree it "
             "could report.",
         )
-    anchor = world_index[str(quantities.anchor_frame(model))]
+    # agents reads the platform through this module
+    from motion_spec.rdf_parser.scene import scene_kinematics
+
+    anchor = world_index[str(scene_kinematics(model).anchor.id)]
     stray = next((solver for solver in owners if solver.chain.tree_root != anchor), None)
     if stray is not None:
         raise ConstraintViolation(
@@ -436,13 +446,11 @@ def ros_tf(
         if not camera.topic:
             continue
         for frame in frames_placed_by_camera(model, URIRef(camera.frame_uri)):
-            segment = world_index.get(str(frame))
-            if segment is None:
-                raise ConstraintViolation(
-                    "platform",
-                    f"[{ROS_TF_KEY}]: camera '{camera.id}' is observed on '{camera.topic}' but "
-                    f"'{frame}' is no segment of a built tree",
-                )
+            segment = quantities.world_segment(
+                world_index,
+                frame,
+                f"[{ROS_TF_KEY}] observing camera '{camera.id}' on '{camera.topic}'",
+            )
             observed.setdefault(segment, None)
     return {
         "config_key": ROS_TF_KEY,

@@ -13,11 +13,11 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from motion_spec_dsl.vocab import GEOM_ENT, SENSORS
+from motion_spec_dsl.vocab import GEOM_ENT
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import get_node_types
 from rdflib import URIRef
-from scene_dsl.rdf_parser.kinematics import body_of_frame, kinematic_graphs, root_frame_of
+from scene_dsl.rdf_parser.kinematics import SampledPose, body_of_frame, root_frame_of
 from scene_dsl.rdf_parser.mapped_inertia import model_path
 
 from motion_spec.classes.bindings import CameraBinding
@@ -128,44 +128,38 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
     from motion_spec.rdf_parser import quantities
     from motion_spec.rdf_parser.agents import (
         agent_assemblies,
-        agent_bindings,
-        fixed_attachments,
+        agent_trees,
         model_name,
-        scene_graph,
-        scene_kinematics,
     )
     from motion_spec.rdf_parser.model import local_name
+    from motion_spec.rdf_parser.scene import scene_kinematics
 
     graph = model.graph
-    scene_trees, holders = scene_kinematics(model)
-    attach_by_body, _root = fixed_attachments(model)
-    anchor = quantities.anchor_frame(model)
-    rows = [row for rows in agent_bindings(model).values() for row in rows]
-    instance_trees = {row["tree"] for row in rows}
+    kgraph = scene_kinematics(model)
+    scene_inst = quantities.scene_instance(model)
     driven = {assembly.tree for assembly in agent_assemblies(model)}
-    # an object's bodies are its instance's: the root it spawns and the others its model maps
-    object_of_body = {obj.body_iri: obj.id for obj in scene.objects} | {
-        secondary: obj.id for obj in scene.objects for secondary in obj.secondary_entities
-    }
 
     def instance_of(body) -> str:
-        """The instance composing BODY: an object's, or the innermost composed tree holding it;
-        none for a body of the scene itself."""
-        if str(body) in object_of_body:
-            return object_of_body[str(body)]
-        return next(
-            (local_name(tree) for tree in holders.get(body, ()) if tree in instance_trees), ""
-        )
+        """The instance composing BODY, its spawned unit; none for a body of the scene itself."""
+        unit = quantities.spawned_unit(model, URIRef(body), kgraph)
+        return local_name(unit) if unit is not None else ""
 
-    def mount(attachment) -> tuple:
-        """The (instance, element, kind) ATTACHMENT mounts by; none when it stands in the world."""
-        kind, name, _frame, parent_body, _host_frame = attachment
-        if kind == "World":
-            return None, None, None
+    def mounted(body) -> tuple:
+        """BODY's mount, and the (instance, element, kind) it mounts by; none for both when it
+        stands in the world or a joint inside its own model holds it."""
+        on = quantities.mounted_on(model, body, kgraph)
+        if on is None:
+            return None, (None, None, None)
+        host_unit, host, host_frame = on
         # an object's site stands at its root frame, a model's at the frame it hosts the mount by
-        if str(parent_body) in object_of_body:
-            name = local_name(quantities.placement_frame(model, parent_body))
-        return instance_of(parent_body), name, kind
+        root_name = local_name(root_frame_of(host, graph).id)
+        if host_unit in scene_inst.object_models:
+            name = root_name
+        elif quantities.mapped_model(model, host, kgraph).mapping.target_id == host:
+            name = f"{local_name(host)}_{root_name}"
+        else:
+            name = local_name(host_frame)
+        return scene_inst.mount(body, kgraph), (instance_of(host), name, "Site")
 
     mjcf = MjcfSceneSpec(timestep_s=scene.timestep_s, gravity=scene.gravity, cameras=scene.cameras)
     for obj in scene.objects:
@@ -177,9 +171,7 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
                 f"on the path: source /opt/ros/$ROS_DISTRO/setup.bash (and the workspace's own "
                 f"setup) in the shell this is running from, then try again"
             ) from missing
-        body = URIRef(obj.body_iri)
-        attachment = attach_by_body.get(body, ("World", "", body, None, None))
-        parent_instance, parent_name, parent_kind = mount(attachment)
+        _mount, (parent_instance, parent_name, parent_kind) = mounted(URIRef(obj.body_iri))
         mjcf.instances.append(
             MjcfInstance(
                 id=obj.id,
@@ -197,23 +189,22 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
             )
         )
     # every tree an agent's models map is one instance, mounted where the scene bolts its root
-    for row in rows:
-        root_frame = root_frame_of(row["tree"], graph).id
-        root_body = body_of_frame(root_frame, graph)
-        attachment = attach_by_body.get(root_body, ("World", "", root_frame, None, None))
-        position, orientation = quantities.placement_of(model, attachment, anchor)
-        parent_instance, parent_name, parent_kind = mount(attachment)
-        instance_id = local_name(row["tree"])
+    for spawned in agent_trees(model):
+        tree = spawned.mapping.target_id
+        root_body = body_of_frame(root_frame_of(tree, graph).id, graph)
+        mount, (parent_instance, parent_name, parent_kind) = mounted(root_body)
+        # an agent's root is not a scene object, so its placement is never sampled
+        placed = quantities.placement_of(model, root_body, mount, kgraph)
         mjcf.instances.append(
             MjcfInstance(
-                id=instance_id,
-                path=row["path"],
+                id=local_name(tree),
+                path=str(model_path(spawned.model.id, graph)),
                 parent_instance=parent_instance,
                 parent_name=parent_name,
                 parent_kind=parent_kind,
-                torque=row["tree"] in driven,
-                pos=position,
-                quat=orientation,
+                torque=tree in driven,
+                pos=placed.translation.tolist() if placed is not None else None,
+                quat=placed.rotation.as_quat().tolist() if placed is not None else None,
             )
         )
 
@@ -232,25 +223,20 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
     if missing:
         raise MissingAssets(missing)
 
-    merged_scene, _documents = scene_graph(model)
     static_bodies = {
         body.id: body
-        for kgraph in kinematic_graphs(merged_scene, scene_trees)
         for body in (
             *kgraph.free_bodies.values(),
             *(body for tree in kgraph.trees for body in tree.bodies.values()),
         )
     }
     mjcf.frames = scene_frames(model, static_bodies, trees, instance_of)
-    mjcf.static_cameras = static_cameras(model, mjcf, static_bodies, anchor)
+    mjcf.static_cameras = static_cameras(model, mjcf, static_bodies, kgraph)
     for instance in mjcf.instances:
         for name, components, default in PLACEMENT_VECTORS:
             expand_vector(instance, name, components, default)
 
     # what the program looks up, by IRI: the instance holding it and its name in that model
-    child_of_joint = {
-        joint: body for tree in scene_trees for body, joint in tree.parent_joint.items()
-    }
     for body in bodies:
         instance = instance_of(body)
         mjcf.elements[str(body)] = {
@@ -259,13 +245,16 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
         }
     for joint in joints:
         mjcf.elements[str(joint)] = {
-            "instance": instance_of(child_of_joint[joint]),
+            "instance": instance_of(
+                next(tree.joint_child[joint] for tree in kgraph.trees if joint in tree.joint_child)
+            ),
             "name": local_name(joint),
         }
     added_cameras = {camera.name for camera in mjcf.static_cameras}
     for assembly in agent_assemblies(model):
         for sensor in assembly.sensors:
-            frame_body = body_of_frame(graph.value(URIRef(sensor.uri), SENSORS.frame), graph)
+            sensor_model = scene_inst.agent_sensors[assembly.agent][URIRef(sensor.uri)]
+            frame_body = body_of_frame(sensor_model.frame, graph)
             mjcf.elements[sensor.uri] = {"instance": instance_of(frame_body), "name": sensor.id}
         for camera in assembly.cameras:
             instance = instance_of(body_of_frame(URIRef(camera.frame_uri), graph))
@@ -283,27 +272,29 @@ def scene_frames(
     model, static_bodies: dict, trees, instance_of
 ) -> list[MjcfSceneFrame]:
     """The marked frames of the static bodies, as the sites the runtime adds: placed on their
-    body, or by the tree segment a drawn frame stands for.
+    body, or by the tree segment a sampled frame stands for.
     """
     from motion_spec.rdf_parser import quantities
     from motion_spec.rdf_parser.agents import model_name
     from motion_spec.rdf_parser.model import local_name
+    from motion_spec.rdf_parser.scene import scene_kinematics
 
     graph = model.graph
+    placement_graph = quantities.placement_graph(model)
     frames = []
     marked = [
-        (body.id, frame)
+        (body.id, frame, pose)
         for body in static_bodies.values()
-        for frame in body.frames
+        for frame, pose in body.pose_by_frame(placement_graph).items()
         if frame != body.root_frame.id and GEOM_ENT.Frame in get_node_types(graph, frame)
     ]
     # a site name carries its body only on a clash
-    counts = Counter(local_name(frame) for _body, frame in marked)
+    counts = Counter(local_name(frame) for _body, frame, _pose in marked)
     drawn_frames = {
         entry["iri"]: (tree["cpp_name"], entry) for tree in trees for entry in tree["unplaced_frames"]
     }
-    anchor_body = body_of_frame(quantities.anchor_frame(model), graph)
-    for body, frame in marked:
+    anchor_body = body_of_frame(scene_kinematics(model).anchor.id, graph)
+    for body, frame, pose in marked:
         name = local_name(frame)
         instance = instance_of(body)
         # the body the scene is anchored at is MuJoCo's worldbody
@@ -313,7 +304,7 @@ def scene_frames(
             else (instance and model_name(model, body)) or local_name(body)
         )
         site = f"{body_name}_{name}" if counts[name] > 1 else name
-        if str(frame) in drawn_frames:
+        if isinstance(pose, SampledPose):
             tree, entry = drawn_frames[str(frame)]
             frames.append(
                 MjcfSceneFrame(
@@ -327,28 +318,26 @@ def scene_frames(
                 )
             )
             continue
-        placement = quantities.frame_placement(
-            model, frame, quantities.placement_frame(model, body)
-        )
-        # left out rather than invent a spot at the body's origin
-        if placement is None:
-            continue
-        position, orientation = placement
         frames.append(
             MjcfSceneFrame(
                 instance=instance,
                 body=body_name,
                 name=site,
                 uri=str(frame),
-                **dict(zip(("pos_x", "pos_y", "pos_z"), position)),
-                **dict(zip(("quat_x", "quat_y", "quat_z", "quat_w"), orientation)),
+                **dict(zip(("pos_x", "pos_y", "pos_z"), pose.translation.tolist())),
+                **dict(
+                    zip(
+                        ("quat_x", "quat_y", "quat_z", "quat_w"),
+                        pose.rotation.as_quat().tolist(),
+                    )
+                ),
             )
         )
 
     return frames
 
 
-def static_cameras(model, scene: MjcfSceneSpec, static_bodies: dict, anchor) -> list:
+def static_cameras(model, scene: MjcfSceneSpec, static_bodies: dict, kgraph) -> list:
     """The cameras the scene mounts rather than a robot: on a marked frame's body, or in the world
     when the camera's frame is posed against the anchor.
     """
@@ -379,18 +368,22 @@ def static_cameras(model, scene: MjcfSceneSpec, static_bodies: dict, anchor) -> 
         camera_frame = URIRef(camera.frame_uri)
         if body_of_frame(camera_frame, model.graph) not in static_bodies:
             continue
-        placement = quantities.frame_placement(model, camera_frame, anchor)
-        if placement is None:
+        camera_in_anchor = kgraph.pose_in_anchor(camera_frame, quantities.placement_graph(model))
+        if camera_in_anchor is None:
             continue
-        position, orientation = placement
         cameras.append(
             MjcfSceneCamera(
                 name=camera.id,
                 instance="",
                 body="",
                 fovy_deg=camera.fovy_deg,
-                **dict(zip(("pos_x", "pos_y", "pos_z"), position)),
-                **dict(zip(("quat_x", "quat_y", "quat_z", "quat_w"), orientation)),
+                **dict(zip(("pos_x", "pos_y", "pos_z"), camera_in_anchor.translation.tolist())),
+                **dict(
+                    zip(
+                        ("quat_x", "quat_y", "quat_z", "quat_w"),
+                        camera_in_anchor.rotation.as_quat().tolist(),
+                    )
+                ),
             )
         )
 
@@ -538,8 +531,7 @@ def mj_kdl_view(model, poses: list, title: str, headless: bool) -> None:
     print what was composed, and open the viewer titled TITLE unless HEADLESS."""
     import mj_kdl_wrapper as mjk
 
-    from motion_spec.rdf_parser.agents import world_trees
-    from motion_spec.rdf_parser.scene import read_scene
+    from motion_spec.rdf_parser.scene import read_scene, world_trees
 
     scene = mjcf_scene(
         model, read_scene(model), world_trees(model), [body for pose in poses for body in pose[:2]]

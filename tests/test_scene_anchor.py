@@ -7,21 +7,13 @@ from __future__ import annotations
 import pytest
 import rdflib
 from rdf_utils.constraints import ConstraintViolation
-from rdf_utils.models.vocab import URI_GEOM_TYPE_KGRAPH
-from rdf_utils.namespace import NS_MM_KC_EXT
-from rdflib.namespace import RDF
 
 from motion_spec.rdf_parser.model import Model
-from motion_spec.rdf_parser.quantities import anchor_frame
-
-NS = rdflib.Namespace("https://example.test/")
+from motion_spec.rdf_parser.scene import scene_kinematics
 
 
-def test_a_graph_declaring_two_anchors_is_an_error() -> None:
-    """Two anchors is not a choice to make silently: each puts the floor somewhere else."""
-    graph = rdflib.Dataset()
-    graph.add((NS["kgraph"], RDF.type, URI_GEOM_TYPE_KGRAPH))
-    for anchor in ("ground", "table_top"):
-        graph.add((NS["kgraph"], NS_MM_KC_EXT["anchor"], NS[anchor]))
+def test_a_scene_declaring_no_anchor_is_an_error() -> None:
+    """Nothing to stand on is not a choice to make silently: any root would put the floor
+    somewhere."""
     with pytest.raises(ConstraintViolation, match="exactly one anchor"):
-        anchor_frame(Model(graph=graph))
+        scene_kinematics(Model(graph=rdflib.Dataset()))

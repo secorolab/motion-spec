@@ -14,10 +14,12 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from rdf_utils.constraints import ConstraintViolation
+from rdflib import URIRef
 
 from motion_spec.classes.geometry import Axis, Subspace
-from motion_spec.rdf_parser.agents import agent_assemblies, scene_kinematics
+from motion_spec.rdf_parser.agents import agent_assemblies
 from motion_spec.rdf_parser.model import local_name
+from motion_spec.rdf_parser.scene import scene_kinematics
 
 
 @dataclass
@@ -125,17 +127,18 @@ def platform_drives(model, world_trees: list[dict], platform_solvers) -> list[Dr
     owned_trees = {
         tree for assembly in agent_assemblies(model) if str(assembly.agent) in agents for tree in assembly.runtime.owned_trees
     }
-    _trees, holders = scene_kinematics(model)
-    platform_bodies = {
-        str(element) for element, holding in holders.items() if owned_trees.intersection(holding)
-    }
+    scene_trees = scene_kinematics(model).trees
     for tree in world_trees:
         children: dict[str, list[dict]] = {}
         for segment in tree["segments"]:
             if (
                 segment["joint"]
                 and segment["joint"]["axis"] is not None
-                and segment["iri"] in platform_bodies
+                and any(
+                    scene_tree.holds(owned, URIRef(segment["iri"]))
+                    for scene_tree in scene_trees
+                    for owned in owned_trees
+                )
             ):
                 children.setdefault(segment["parent"], []).append(segment)
         for body in [tree["root"], *(segment["name"] for segment in tree["segments"])]:

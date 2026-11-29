@@ -28,6 +28,8 @@ class Backend:
         simulated: it owns the world -- knows every body's and joint's state, places the scene's
             bodies, applies perturbations and renders the cameras
         devices: the device kinds it has drivers for; None for a simulator, which drives none
+        tree_entity_is_root: a tree mapping's entity is what its model names the tree's root
+            body, so the root is known by it
         extra_renders: the further (template, file) pairs its program is generated with
         runtime_package: the package its runtime is, recorded as a run's agent
         compose: lowers the common scene to what its templates build, or None to hand them the
@@ -47,6 +49,7 @@ class Backend:
     target: str
     simulated: bool
     devices: frozenset | None
+    tree_entity_is_root: bool
     extra_renders: tuple
     runtime_package: str
     compose: Callable | None
@@ -65,6 +68,7 @@ BACKENDS = {
         target="mujoco",
         simulated=True,
         devices=None,
+        tree_entity_is_root=True,
         extra_renders=(),
         runtime_package="mj_kdl_wrapper",
         compose=mjcf_scene,
@@ -98,6 +102,7 @@ BACKENDS = {
         target="robif2b",
         simulated=False,
         devices=frozenset({"KinovaGen3", "KinovaGen3-2F85", "Robotiq2F85", "RobotiqFT300s"}),
+        tree_entity_is_root=False,
         extra_renders=(("config_check", CONFIG_CHECK),),
         runtime_package="robif2b",
         compose=None,

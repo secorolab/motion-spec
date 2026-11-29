@@ -22,18 +22,10 @@ def chain_for_iri(chains: dict, chain_iri: str) -> dict:
             "kinematics", f"chain '{chain_iri}' is declared by no tree the scene builds"
         )
     tree, chain = chains[chain_iri]
-    # a body's root frame has no segment: resolve it through its chain placement
     world_segments = {
         tree["root_iri"]: tree["root"],
         **{segment["iri"]: segment["name"] for segment in tree["segments"]},
     }
-    name_by_index = {
-        0: chain["root"],
-        **{index: world_segments[body] for body, index in chain["bodies"].items()},
-    }
-    for iri, placement in chain["frames"].items():
-        if iri not in world_segments and placement["index"] in name_by_index:
-            world_segments[iri] = name_by_index[placement["index"]]
     return {
         "name": chain["cpp_name"],
         "tree": tree["cpp_name"],

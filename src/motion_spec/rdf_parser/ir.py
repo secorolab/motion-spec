@@ -44,7 +44,8 @@ from motion_spec.rdf_parser.data_access import (
 )
 from motion_spec.rdf_parser.model import Model
 from motion_spec.rdf_parser.sampling import sampled_quantities
-from motion_spec.rdf_parser.scene import read_scene
+from motion_spec.rdf_parser.scene import read_scene, tree_segments
+from motion_spec.rdf_parser.scene import world_trees as scene_world_trees
 from motion_spec.rdf_parser.views import read_data_structures, read_views, views_for_access
 
 ALL_OPERATORS = operations.OPS_GENERIC + operations.OPS_SOLVER + operations.OPS_HANDLER
@@ -72,8 +73,12 @@ def generate_ir(
     platform = deployment.read_platform(model)
     platform_config = deployment.platform_config(model)
     backend = platform["backend"]
-    setups = agents.robot_setups(model)
-    world_trees = agents.world_trees(model)
+    setups = {
+        assembly.agent: assembly
+        for assembly in agents.agent_assemblies(model)
+        if assembly.chain is not None
+    }
+    world_trees = scene_world_trees(model)
     root_by_segment = {}
     for tree in world_trees:
         root_by_segment[tree["root"]] = tree["root"]
@@ -92,7 +97,7 @@ def generate_ir(
         for row in rows
     }
     robots = agents.build_robots(model, setups, derivation, backend, perceived_pose_ids)
-    world_index = agents.tree_segments(model, setups)
+    world_index = tree_segments(model)
     server = communication.action_server(model, fsm)
     served_status_id = server["status_id"] if server is not None else None
 

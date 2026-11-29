@@ -173,7 +173,7 @@ def ros_standing(model, data_structures, control_period_ns: int, segment_by_iri:
         records = standing_records(model, node, by_id)
         rate_hz = ros_messages.publish_rate(model, rate_node, f"'{model.id(node)}'")
         pub_id = f"{model.id(node)}_pub".replace("-", "_")
-        type_name = str(graph.value(node, NS_MM_ROS["type-name"]) or "")
+        channel, type_name = ros_messages.ros_channels(model).get(node, (None, ""))
         shape = ros_messages.standing_shape(type_name, records[0][1].type)
         entry_shape = shape["entry"]
         entries = standing_payloads(model, node, shape, records, pub_id, segment_by_iri)
@@ -188,7 +188,7 @@ def ros_standing(model, data_structures, control_period_ns: int, segment_by_iri:
         )
         publish = {
             "pub_id": pub_id,
-            "channel": str(graph.value(node, NS_MM_ROS["channel-name"]) or ""),
+            "channel": channel or "",
             # at or above the loop rate, every cycle
             "divider": max(1, round(1.0 / (rate_hz * period_s))),
             "entries": entries,
@@ -288,7 +288,9 @@ def standing_payloads(
         stated_in = entry_shape["frame_path"]
         frame_id = stated_against(record, segment_by_iri, pub_id) if stated_in else None
         if shape["carrier"] == "Transform":
-            subject_id = segment_of(segment_by_iri, record.of.uri, pub_id)
+            subject_id = quantities.world_segment(
+                segment_by_iri, record.of.uri, f"topic '{pub_id}'"
+            )
         else:
             subject = model.graph.value(member, SOSA.hasFeatureOfInterest)
             if subject is None:
@@ -347,7 +349,7 @@ def stated_against(record, segment_by_iri: dict, where: str) -> str | None:
     ):
         return None
 
-    return segment_of(segment_by_iri, record.as_seen_by.uri, where)
+    return quantities.world_segment(segment_by_iri, record.as_seen_by.uri, f"topic '{where}'")
 
 
 def ros_action_clients(model, server) -> list:
@@ -375,7 +377,7 @@ def ros_action_clients(model, server) -> list:
                 "communication",
                 f"action '{model.id(act)}' binds members, so it is neither called nor served",
             )
-        type_name = str(graph.value(act, NS_MM_ROS["type-name"]) or "")
+        channel, type_name = ros_messages.ros_channels(model).get(act, (None, ""))
         shape = ros_messages.action_shape(type_name)
         detect = ros_messages.detect_shape(
             type_name, str(graph.value(act, NS_MM_ROS["field-path"]) or "")
@@ -417,7 +419,7 @@ def ros_action_clients(model, server) -> list:
             {
                 "act_id": model.id(act),
                 "client_id": f"{model.id(act)}_client",
-                "channel": str(graph.value(act, NS_MM_ROS["channel-name"]) or ""),
+                "channel": channel or "",
                 "type_name": type_name,
                 "cpp_type": shape["cpp_type"],
                 "include": shape["include"],
@@ -444,7 +446,6 @@ def ros_subscriptions(model, motions) -> list:
         ConstraintViolation: a monitor names a field the message does not have, names a repeated
             field, or gives a value the field's type does not accept.
     """
-    graph = model.graph
     by_topic: dict[str, dict] = {}
     shapes: dict[str, dict] = {}
     for motion in motions:
@@ -454,13 +455,13 @@ def ros_subscriptions(model, motions) -> list:
                 continue
             if message.topic_id not in by_topic:
                 node = model.node_by_id[message.topic_id]
-                type_name = str(graph.value(node, NS_MM_ROS["type-name"]) or "")
+                channel, type_name = ros_messages.ros_channels(model).get(node, (None, ""))
                 root = ros_messages.message_class(type_name)
                 package, cpp_type, include = ros_messages.cpp_names(root)
                 shapes[message.topic_id] = ros_messages.shape_of(root, type_name, package, include)
                 by_topic[message.topic_id] = {
                     "sub_id": message.topic_id,
-                    "channel": str(graph.value(node, NS_MM_ROS["channel-name"]) or ""),
+                    "channel": channel or "",
                     "cpp_type": cpp_type,
                     "include": include,
                     "pkg": package,
@@ -482,21 +483,6 @@ def ros_subscriptions(model, motions) -> list:
     return list(by_topic.values())
 
 
-def segment_of(segment_by_iri: dict, iri, where: str) -> str:
-    """The world-model segment standing for one frame, as the built tree names it.
-
-    Resolved here rather than at run time: the pose's frame is the model's own statement, so a
-    frame the tree does not carry is a broken model, not a message to drop.
-    """
-    segment = segment_by_iri.get(str(iri))
-    if segment is None:
-        raise ConstraintViolation(
-            "communication",
-            f"topic '{where}' reads a pose against '{iri}', but the built tree carries no "
-            "segment standing for it, so the world model cannot be asked where it is.",
-        )
-
-    return segment
 
 
 def add_goal_status_values(model, algorithm_data: list, action_clients, server) -> None:
@@ -578,10 +564,9 @@ def action_server(model, fsm) -> dict | None:
             "accepted goal would start nothing",
         )
 
-    type_name = str(graph.value(node, NS_MM_ROS["type-name"]) or "")
+    action_name, type_name = ros_messages.ros_channels(model).get(node, (None, ""))
     shape = ros_messages.action_shape(type_name)
     goal, result = shape["goal"], shape["result"]
-    action_name = graph.value(node, NS_MM_ROS["channel-name"])
     if action_name is None:
         raise ConstraintViolation(
             "communication", f"served action '{model.id(node)}' names no channel to advertise on"

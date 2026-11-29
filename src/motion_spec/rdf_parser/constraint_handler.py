@@ -1281,7 +1281,7 @@ def pose_target(model, context, solver: URIRef, driver: URIRef, chain) -> PoseTa
         )
     (measured,) = held
     of = quantities.pose(model, measured).of
-    placement = chain.frames.get(of.uri) if of is not None else None
+    placement = chain.placement(of.uri) if of is not None else None
     if placement is None or placement["index"] != chain.tip_segment or placement["offset"] is not None:
         raise ConstraintViolation(
             "solver",

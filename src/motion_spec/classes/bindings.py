@@ -42,6 +42,15 @@ class ChainBinding:
     world_segments: dict = field(default_factory=dict)
     root_uri: str = ""
 
+    def placement(self, uri: str) -> dict | None:
+        """Where the chain carries a frame or body: its segment `index`, and the `offset` a frame
+        hanging off that segment sits at; None when the chain reaches neither."""
+        if uri in self.frames:
+            return self.frames[uri]
+        if uri in self.bodies:
+            return {"index": self.bodies[uri], "offset": None}
+        return None
+
 
 @dataclass
 class HardwareBinding:

@@ -11,7 +11,6 @@ import collections
 
 from motion_spec_dsl.vocab import KC_OP, SENSORS
 from rdf_utils.constraints import ConstraintViolation
-from rdf_utils.models.vocab import URI_EXEC_PRED_MAPS
 from rdf_utils.namespace import NS_MM_QUDT_QTY, NS_MM_QUDT_UNIT
 from rdf_utils.naming import get_valid_var_name
 from rdflib import URIRef
@@ -21,19 +20,25 @@ from scene_dsl.rdf_parser.kinematics import body_of_frame
 from motion_spec.backends import BACKENDS
 from motion_spec.classes.bindings import JointSpaceChannel, WorldPort
 from motion_spec.classes.dynamics import JointQuantity
-from motion_spec.classes.geometry import Pose, VelocityTwist, Wrench
+from motion_spec.classes.geometry import (
+    Frame,
+    Orientation,
+    Point,
+    Pose,
+    Position,
+    SimplicialComplex,
+    VelocityTwist,
+    Wrench,
+)
 from motion_spec.classes.motion import DataValue
 from motion_spec.classes.qudt import QuantityKind, Unit
+from motion_spec.classes.solvers import AccelerationConstraint, CartesianForceSpecification
 from motion_spec.rdf_parser import quantities
-from motion_spec.rdf_parser.agents import (
-    model_name,
-    place_solver_on_chain,
-    scene_kinematics,
-    segment_index,
-)
+from motion_spec.rdf_parser.agents import model_name
 from motion_spec.rdf_parser.constraint_handler import SOLVER_FAMILIES
 from motion_spec.rdf_parser.devices import DEVICES
 from motion_spec.rdf_parser.model import identifier, local_name
+from motion_spec.rdf_parser.scene import scene_kinematics, segment_index
 
 # the owner of the world-model reads no solver makes
 WORLD_MODEL_OWNER = "world"
@@ -159,34 +164,21 @@ def world_ports(
         ConstraintViolation: a free root nothing places, or a body wrench on a backend that has
             no way to apply one.
     """
-    object_by_body = {obj.body_iri: obj for obj in scene.objects if obj.body_iri}
-
     graph = model.graph
-    _scene_trees, holders = scene_kinematics(model)
-    # only a model mapping a tree holding the root places it
-    mapped_by_root = {
-        tree["root_iri"]: model_name(model, tree["root_iri"])
-        if any(
-            (None, URI_EXEC_PRED_MAPS, holder) in graph
-            for holder in holders.get(URIRef(tree["root_iri"]), ())
-        )
-        else None
-        for tree in world_trees
-    }
+    kgraph = scene_kinematics(model)
     # the scene's own tree at the anchor is the simulator's world; a mapped model there is added free
-    anchor_body = str(body_of_frame(quantities.anchor_frame(model), graph))
+    anchor_body = body_of_frame(kgraph.anchor.id, graph)
     anchored_root = next(
         (
             tree["root"]
             for tree in world_trees
-            if tree["root_iri"] == anchor_body and mapped_by_root[tree["root_iri"]] is None
+            if URIRef(tree["root_iri"]) == anchor_body
+            and quantities.composing_model(model, anchor_body, kgraph) is None
         ),
         None,
     )
     # nothing measures a free body unless something places it
-    free_roots = free_root_ports(
-        world_trees, {anchored_root}, object_by_body, mapped_by_root, backend
-    )
+    free_roots = free_root_ports(model, world_trees, {anchored_root}, scene, backend)
     _segment_by_iri, segment_by_joint = segment_index(model)
     joints = joint_ports(serial_chains, segment_by_joint)
     aux_cmds = []
@@ -236,21 +228,28 @@ def world_ports(
 
 
 def free_root_ports(
-    world_trees, unmeasured_roots: set, object_by_body: dict, mapped_by_root: dict, backend: str
+    model, world_trees, unmeasured_roots: set, scene, backend: str
 ) -> list[WorldPort]:
     """One measured port per free world-tree root outside UNMEASURED_ROOTS, mapped to the scene
-    object's body or else to the agent body its root is mapped to.
+    object's body or else to the body of the model composing it.
 
     Raises:
         ConstraintViolation: a free root nothing places, or one only the scene places on a
             backend that places no free body.
     """
+    kgraph = scene_kinematics(model)
     free_roots = []
     for tree in world_trees:
         if tree["root"] in unmeasured_roots:
             continue
-        obj = object_by_body.get(tree["root_iri"])
-        mapping = local_name(URIRef(obj.body_iri)) if obj is not None else mapped_by_root[tree["root_iri"]]
+        root = URIRef(tree["root_iri"])
+        obj = next((obj for obj in scene.objects if obj.body_iri == tree["root_iri"]), None)
+        if obj is not None:
+            mapping = local_name(root)
+        elif quantities.composing_model(model, root, kgraph) is not None:
+            mapping = model_name(model, root) or local_name(root)
+        else:
+            mapping = None
         if mapping is None:
             raise ConstraintViolation(
                 "kinematics",
@@ -386,7 +385,7 @@ def solver_world_frames(serial_chains, world_index, root_by_segment, force_solve
     reads = [
         frame
         for solver in serial_chains
-        for frame in place_solver_on_chain(solver, world_index, root_by_segment)
+        for frame in resolve_solver_kinematic_reads(solver, world_index, root_by_segment)
     ]
     reads += force_solver_world_frames(force_solvers, world_index, root_by_segment)
 
@@ -441,13 +440,7 @@ def world_model_poses(
                 )
             names = []
             for frame in (pose.of, pose.with_respect_to):
-                segment = world_index.get(frame.uri)
-                if segment is None:
-                    raise ConstraintViolation(
-                        "geometry",
-                        f"'{frame.id}' is in no tree the world model holds, so pose "
-                        f"'{pose.id}' cannot be read off it",
-                    )
+                segment = quantities.world_segment(world_index, frame.uri, f"pose '{pose.id}'")
                 name = get_valid_var_name(segment)
                 reads[name] = {
                     "solver_id": WORLD_MODEL_OWNER,
@@ -478,13 +471,9 @@ def force_solver_world_frames(
     # keyed by segment: two arms carry the same frame name
     for solver in force_solvers:
         for frame in [solver.force.as_seen_by, *(spec.force.as_seen_by for spec in solver.forces)]:
-            segment = world_index.get(frame.uri)
-            if segment is None:
-                raise ConstraintViolation(
-                    "geometry",
-                    f"'{frame.id}' is absent from every tree the world model "
-                    f"holds, so force solver '{solver.id}' cannot read it.",
-                )
+            segment = quantities.world_segment(
+                world_index, frame.uri, f"force solver '{solver.id}'"
+            )
             solver.world_index_names[frame.uri] = f"{solver.id}_{get_valid_var_name(segment)}"
             reads.append(
                 {
@@ -822,3 +811,135 @@ def mirror_runtime(
         for entry in ids_by_channel[channel.name]
     ]
     return samples, ids_by_channel.get(JOINT_SPACE_COMMAND_CHANNEL.name, [])
+
+
+def kinematic_reads(carrier) -> tuple[tuple[object, bool], ...]:
+    """The kinematic reads of one carrier: each frame, point or body its generated code asks
+    forward kinematics for, with whether the world model answers it (True) or the chain's own
+    segment numbering does (False).
+
+    Only these reads reach kinematics, so only these are resolved. A record may name frames it
+    never looks up -- a twist states the point it is taken about -- and resolving those would
+    reject a model over a frame nothing reads.
+    """
+    if isinstance(carrier, Wrench) and carrier.estimator is not None:
+        return ((carrier.reference_point, True), (carrier.as_seen_by, True))
+    if isinstance(carrier, Wrench):
+        return (
+            (carrier.sensor_frame, True),
+            (carrier.reference_point, True),
+            (carrier.as_seen_by, True),
+        )
+    if isinstance(carrier, CartesianForceSpecification):
+        # `f_ext` is indexed chain-relative
+        return ((carrier.attached_to, False), (carrier.attached_to, True))
+    if isinstance(carrier, AccelerationConstraint):
+        return ((carrier.as_seen_by, True),)
+    if isinstance(carrier, VelocityTwist):
+        return ((carrier.of, True), (carrier.as_seen_by, True))
+    if isinstance(carrier, Pose) and carrier.relative_to_frame is not None:
+        return ((carrier.of, True), (carrier.relative_to_frame, True))
+    if isinstance(carrier, (Position, Orientation, Pose)):
+        return ((carrier.of, isinstance(carrier, Pose)),)
+    return ()
+
+
+def resolve_kinematic_read(
+    chain, item: Point | Frame | SimplicialComplex, owner: str, world_fk: bool, world_index: dict
+) -> str | None:
+    """Resolve one kinematic read of ITEM, a frame, point or body, to its segment while
+    generating: the world tree segment for a world-model read, the chain's own segment index,
+    set on ITEM, for a chain-local one.
+
+    The generated code is handed a resolved index, never a name: a name would have to be matched
+    at run time, and a frame that matched nothing would surface as a dead controller on the first
+    tick instead of an error here. A world-model read resolves to the exact tree segment of any
+    tree the world model holds -- a body on a tree of its own included -- so its constant offset
+    needs no run-time math; a chain-local read still resolves to the chain's own segment index,
+    which has no offset to compose onto.
+
+    Returns:
+        the full tree segment name for a world-model read, else None
+    """
+    if world_fk:
+        return chain.world_segments.get(item.uri) or quantities.world_segment(
+            world_index, item.uri, f"solver '{owner}'"
+        )
+    placement = chain.placement(item.uri)
+    if placement is None:
+        raise ConstraintViolation(
+            "geometry",
+            f"'{item.id}' is not on the chain '{chain.name}' that {owner} runs on, so no "
+            f"forward kinematics reaches it. It has to be a frame or body the chain from "
+            f"'{chain.root}' to '{chain.tip}' passes through.",
+        )
+    if placement["offset"] is not None:
+        raise ConstraintViolation(
+            "geometry",
+            f"'{item.id}' sits at a pose on its body that no segment of '{chain.name}' stands "
+            f"for. Composing that offset onto the forward kinematics is not implemented; give "
+            f"the frame a segment of its own, by making it a chain endpoint or its body's root.",
+        )
+    if item.segment is None:
+        item.segment = placement["index"]
+    return None
+
+
+def resolve_solver_kinematic_reads(solver, world_index: dict, root_by_segment: dict) -> list[dict]:
+    """Resolve every kinematic read the solver's generated code makes (see `kinematic_reads`).
+
+    Returns:
+        one `{solver_id, frame_id, segment_name, tree_root}` record per world-model read this
+        solver makes; `tree_root` names the root of the tree carrying the segment when the chain
+        root is not above it, which is where the joints placing it must be required from, and is
+        None otherwise
+    """
+    carriers = [
+        *solver.output,
+        *(
+            constraint
+            for driver in solver.motion_drivers
+            for constraint in (
+                *driver.acceleration_constraint,
+                *driver.cartesian_acceleration,
+                *driver.cartesian_velocity,
+            )
+        ),
+        *(force for driver in solver.motion_drivers for force in driver.cartesian_force),
+    ]
+    reads = [read for carrier in carriers for read in kinematic_reads(carrier)]
+    reads += [
+        read
+        for driver in solver.motion_drivers
+        for force in driver.cartesian_force
+        for read in ((force.force.reference_point, True), (force.force.as_seen_by, True))
+    ]
+    segment_by_frame: dict[str, str] = {}
+    off_branch: set[str] = set()
+    for item, world_fk in reads:
+        if not isinstance(item, (Point, Frame, SimplicialComplex)):
+            continue
+        segment = resolve_kinematic_read(solver.chain, item, solver.id, world_fk, world_index)
+        if segment is None:
+            continue
+        if segment_by_frame.setdefault(item.uri, segment) != segment:
+            raise ConstraintViolation(
+                "geometry",
+                f"'{item.uri}' resolves to two segments of the tree solver '{solver.id}' "
+                f"runs on: '{segment_by_frame[item.uri]}' and '{segment}'.",
+            )
+        solver.world_index_names[item.uri] = get_valid_var_name(segment)
+        if solver.chain.placement(item.uri) is None:
+            off_branch.add(item.uri)
+
+    return [
+        {
+            "solver_id": solver.runtime.owner_id,
+            "frame_id": solver.world_index_names[uri],
+            "segment_name": segment,
+            "tree_root": (
+                root_by_segment.get(segment, solver.chain.tree_root) if uri in off_branch else None
+            ),
+        }
+        for uri, segment in segment_by_frame.items()
+    ]

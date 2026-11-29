@@ -15,32 +15,17 @@ from motion_spec_dsl.vocab import (
 )
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.vocab import (
-    URI_DISTRIB_TYPE_SAMPLED_QUANTITY,
     URI_GEOM_PRED_ALPHA,
     URI_GEOM_PRED_AXES_SEQ,
     URI_GEOM_PRED_BETA,
     URI_GEOM_PRED_GAMMA,
-    URI_GEOM_PRED_OF_ORIENT,
-    URI_GEOM_PRED_OF_POSE,
-    URI_GEOM_PRED_OF_POSITION,
-    URI_GEOM_PRED_SEEN_BY,
-    URI_GEOM_PRED_W,
     URI_GEOM_TYPE_ANGLES_ABG,
     URI_GEOM_TYPE_EULER_ANGLES,
     URI_GEOM_TYPE_EXTRINSIC,
-    URI_GEOM_TYPE_ORIENT_REF,
-    URI_GEOM_TYPE_POSE,
-    URI_GEOM_TYPE_POSE_COORD,
-    URI_GEOM_TYPE_POSE_REF,
-    URI_GEOM_TYPE_POSITION_REF,
-    URI_GEOM_TYPE_VECTOR_XYZ,
-    URI_QUDT_UNIT_CM,
-    URI_QUDT_UNIT_M,
     URI_QUDT_UNIT_RAD,
 )
 from rdflib import Dataset, URIRef
 from rdflib.namespace import RDF
-from scipy.spatial.transform import Rotation
 
 from motion_spec.rdf_parser.model import Model
 from motion_spec.rdf_parser.operations import (
@@ -48,7 +33,7 @@ from motion_spec.rdf_parser.operations import (
     materialize_linear_distance_operations,
     materialize_pose_reference_transforms,
 )
-from motion_spec.rdf_parser.quantities import frame_placement, relative_orientation
+from motion_spec.rdf_parser.quantities import relative_orientation
 
 BASE = "https://example.test/"
 
@@ -126,39 +111,6 @@ ex:relative-orientation-composition a geom-op-ext:ComposeOrientation ;
     geom-op:composite ex:relative-orientation .
 """
 )
-
-SCENE_FRAMES = "".join(
-    f"ex:{frame} a geom-ent:Frame ; geom-ent:origin ex:{frame}-origin .\n"
-    for frame in ("frame-ground", "frame-world", "frame-object", "frame-jointed")
-)
-
-# as scene-dsl emits it; `_position_of` finds a frame by its origin, so positions relate origins
-PLACEMENT = f"""
-ex:position-{{of}} a geom-rel:Position ;
-    geom-rel:of ex:{{of}}-origin ; geom-rel:with-respect-to ex:{{wrt}}-origin .
-ex:position-coord-{{of}} a geom-coord:PositionCoordinate, <{URI_GEOM_TYPE_POSITION_REF}>,
-        <{URI_GEOM_TYPE_VECTOR_XYZ}> ;
-    geom-coord:of-position ex:position-{{of}} ; geom-coord:as-seen-by ex:{{wrt}} ;
-    geom-coord:x {{x:.17e}} ; geom-coord:y {{y:.17e}} ; geom-coord:z {{z:.17e}} ;
-    qudt:unit <{{unit}}> .
-ex:orientation-{{of}} a geom-rel:Orientation ;
-    geom-rel:of ex:{{of}} ; geom-rel:with-respect-to ex:{{wrt}} .
-ex:orientation-coord-{{of}} a geom-coord:OrientationCoordinate, <{URI_GEOM_TYPE_ORIENT_REF}>,
-        geom-coord:Quaternion ;
-    geom-coord:of-orientation ex:orientation-{{of}} ; geom-coord:as-seen-by ex:{{wrt}} ;
-    geom-coord:x {{qx:.17e}} ; geom-coord:y {{qy:.17e}} ; geom-coord:z {{qz:.17e}} ;
-    <{URI_GEOM_PRED_W}> {{qw:.17e}} .
-ex:pose-{{of}} a <{URI_GEOM_TYPE_POSE}>, <{URI_GEOM_TYPE_POSITION_REF}>,
-        <{URI_GEOM_TYPE_ORIENT_REF}> ;
-    geom-rel:of ex:{{of}} ; geom-rel:with-respect-to ex:{{wrt}} ;
-    <{URI_GEOM_PRED_OF_POSITION}> ex:position-{{of}} ;
-    <{URI_GEOM_PRED_OF_ORIENT}> ex:orientation-{{of}} .
-ex:pose-coord-{{of}} a <{URI_GEOM_TYPE_POSE_REF}>, <{URI_GEOM_TYPE_POSE_COORD}> ;
-    <{URI_GEOM_PRED_OF_POSE}> ex:pose-{{of}} ; <{URI_GEOM_PRED_SEEN_BY}> ex:{{wrt}} .
-"""
-
-IDENTITY = {"qx": 0.0, "qy": 0.0, "qz": 0.0, "qw": 1.0}
-
 
 def test_each_coordinate_of_one_relation_computes_its_own_value() -> None:
     """Two motions measuring the same two poses share the relation; sharing the derivation
@@ -245,88 +197,6 @@ def test_relative_orientation_reads_operands_in_slot_order(operands: str, order:
     assert [c["value"] for c in delta["delta"]] == pytest.approx(
         [-0.36627253, 0.0, 0.0, 0.93050762]
     )
-
-
-def test_a_placement_keeps_its_quaternion_composes_to_the_anchor_and_scales_to_metres() -> None:
-    """A wrong frame, unit or quaternion convention gives wrong numbers without breaking a build."""
-    qx, qy, qz, qw = Rotation.from_euler("xyz", (0.3, -0.2, 0.75)).as_quat()
-    g = Dataset(default_union=True)
-    g.default_graph.parse(
-        data=PREFIXES
-        + SCENE_FRAMES
-        + PLACEMENT.format(
-            of="frame-world",
-            wrt="frame-ground",
-            x=0.0,
-            y=0.0,
-            z=0.72,
-            unit=URI_QUDT_UNIT_M,
-            **IDENTITY,
-        )
-        + PLACEMENT.format(
-            of="frame-object",
-            wrt="frame-world",
-            x=-0.9,
-            y=1.8,
-            z=0.05,
-            unit=URI_QUDT_UNIT_M,
-            qx=qx,
-            qy=qy,
-            qz=qz,
-            qw=qw,
-        ),
-        format="turtle",
-    )
-    model = Model(graph=g)
-    anchor = URIRef(BASE + "frame-ground")
-
-    position, orientation = frame_placement(model, URIRef(BASE + "frame-object"), anchor)
-    assert position == pytest.approx([-0.9, 1.8, 0.77])
-    assert orientation == pytest.approx([qx, qy, qz, qw])
-    # A body a joint holds is placed by the joint, not by a pose, so it composes to nothing.
-    assert frame_placement(model, URIRef(BASE + "frame-jointed"), anchor) is None
-
-    g = Dataset(default_union=True)
-    g.default_graph.parse(
-        data=PREFIXES
-        + SCENE_FRAMES
-        + PLACEMENT.format(
-            of="frame-object",
-            wrt="frame-world",
-            x=150.0,
-            y=-50.0,
-            z=720.0,
-            unit=URI_QUDT_UNIT_CM,
-            **IDENTITY,
-        ),
-        format="turtle",
-    )
-    assert frame_placement(
-        Model(graph=g), URIRef(BASE + "frame-object"), URIRef(BASE + "frame-world")
-    )[0] == pytest.approx([1.5, -0.5, 7.2])
-
-
-def test_sampled_scene_placements_are_rejected() -> None:
-    """Only a scene object's own placement may be drawn; any placement read as numbers is not."""
-    g = Dataset(default_union=True)
-    g.default_graph.parse(
-        data=PREFIXES
-        + SCENE_FRAMES
-        + PLACEMENT.format(
-            of="frame-object",
-            wrt="frame-world",
-            x=1.0,
-            y=2.0,
-            z=3.0,
-            unit=URI_QUDT_UNIT_M,
-            **IDENTITY,
-        )
-        + f"ex:position-coord-frame-object a <{URI_DISTRIB_TYPE_SAMPLED_QUANTITY}> .\n",
-        format="turtle",
-    )
-
-    with pytest.raises(ConstraintViolation, match="cannot be drawn"):
-        frame_placement(Model(graph=g), URIRef(BASE + "frame-object"), URIRef(BASE + "frame-world"))
 
 
 def test_a_constraint_no_evaluator_compiles_is_rejected_by_name() -> None:

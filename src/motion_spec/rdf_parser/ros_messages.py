@@ -9,11 +9,13 @@ from __future__ import annotations
 
 from motion_spec_dsl.vocab import CSTR_EXT, CSTR_HDL, SENSORS
 from rdf_utils.constraints import ConstraintViolation
+from rdflib import URIRef
 from rdflib.namespace import RDF, RDFS
 from scene_dsl.rdf_parser.vocab import NS_MM_ROS
 
 from motion_spec.classes.handlers import RosGoalAnswer, RosPublication
 from motion_spec.rdf_parser import quantities
+from motion_spec.rdf_parser.model import reader
 
 # node-owned fields, never authored
 AUTO_TIME_TYPE = "builtin_interfaces/Time"
@@ -28,6 +30,22 @@ PAYLOAD_TYPES = {
     "VelocityTwist": ("geometry_msgs/Twist",),
     "Wrench": ("geometry_msgs/Wrench",),
 }
+
+
+@reader
+def ros_channels(model) -> dict[URIRef, tuple[str | None, str]]:
+    """Every node the model gives a ROS channel -- a topic, an action, a monitor -- with its
+    channel name, None when it states none, and its message type name, empty when it states
+    none."""
+    graph = model.graph
+    channels = {}
+    for node in set(graph.subjects(NS_MM_ROS["channel-name"], None)) | set(
+        graph.subjects(NS_MM_ROS["type-name"], None)
+    ):
+        name = graph.value(node, NS_MM_ROS["channel-name"])
+        type_name = str(graph.value(node, NS_MM_ROS["type-name"]) or "")
+        channels[node] = (str(name) if name is not None else None, type_name)
+    return channels
 
 
 def message_class(type_name: str):
@@ -497,7 +515,7 @@ def goal_answer(model, node, answer_node, watched: set) -> RosGoalAnswer:
     outcomes a run answers with (`STATUS_succeeded`, `STATUS_aborted`).
     """
     graph = model.graph
-    result_shape = action_shape(str(graph.value(answer_node, NS_MM_ROS["type-name"]) or ""))[
+    result_shape = action_shape(ros_channels(model).get(answer_node, (None, ""))[1])[
         "result"
     ]
     outcome, satisfied, result_fields = None, True, []
@@ -542,10 +560,9 @@ def ros_publication(model, node) -> dict:
     answer = {}
     if answer_node is not None:
         answer = {"answer": goal_answer(model, node, answer_node, watched)}
-    channel = graph.value(node, NS_MM_ROS["channel-name"])
+    channel, type_name = ros_channels(model).get(node, (None, ""))
     if channel is None:
         return answer
-    type_name = str(graph.value(node, NS_MM_ROS["type-name"]) or "")
     root = message_class(type_name)
     package, _cpp_type, include = cpp_names(root)
     shape = shape_of(root, type_name, package, include)

@@ -23,9 +23,9 @@ from scene_dsl.langs import scenex_metamodel
 from scene_dsl.rdf.scenex import create_scenex_model_graph
 from support import EXAMPLES
 
-from motion_spec.rdf_parser.agents import segment_index, world_trees
 from motion_spec.rdf_parser.model import Model
 from motion_spec.rdf_parser.sampling import sampled_quantities
+from motion_spec.rdf_parser.scene import segment_index, world_trees
 
 NS = "https://example.test/"
 

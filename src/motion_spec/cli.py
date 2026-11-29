@@ -22,6 +22,7 @@ from typing import ClassVar
 
 import click
 
+from motion_spec.backends import BACKEND_BY_TARGET, BACKENDS
 from motion_spec.health import (
     DETAILS,
     ENVIRONMENT_DEFAULTS,
@@ -657,10 +658,11 @@ def health(
         "ros": "required only for models with ROS communication",
         "build": "required to build generated C++",
         "runtime": "required to run generated controllers",
-        "build[mujoco]": "required to build the MuJoCo target",
-        "runtime[mujoco]": "required to run the MuJoCo target",
-        "build[robif2b]": "required to build the robif2b target",
-        "runtime[robif2b]": "required to run the robif2b target",
+        **{
+            f"{profile}[{backend.target}]": f"required to {verb} the {backend.target} target"
+            for backend in BACKENDS.values()
+            for profile, verb in (("build", "build"), ("runtime", "run"))
+        },
     }
     say("info", click.style("motion-spec health", bold=True, fg="magenta"), err=False)
     values = environment_values(env)
@@ -755,7 +757,7 @@ def gen(resolver, stage_or_model: str, model: Path | None, name: str | None) -> 
     from rdf_utils.constraints import ConstraintViolation
 
     with requirements_reported():
-        from motion_spec.generation.codegen import MissingAssets
+        from motion_spec.classes.scene import MissingAssets
         from motion_spec.generation.pipeline import generate_model
 
     stage, model = stage_and_model(stage_or_model, model)
@@ -771,21 +773,21 @@ def gen(resolver, stage_or_model: str, model: Path | None, name: str | None) -> 
         RuntimeError,
         subprocess.CalledProcessError,
     ) as exc:
-        raise pipeline_failure(exc, "generation failed") from exc
+        raise pipeline_failure(exc, "generation failed", model) from exc
     click.echo(generation)
 
 
-def pipeline_failure(exc: Exception, failure: str) -> click.ClickException:
-    """The CLI error for a failed generation or build: the model rejected, assets missing, or
-    FAILURE for anything else."""
+def pipeline_failure(exc: Exception, failure: str, model: Path) -> click.ClickException:
+    """The CLI error for a failed generation or build of MODEL: the model rejected, assets
+    missing, or FAILURE for anything else."""
     from rdf_utils.constraints import ConstraintViolation
 
-    from motion_spec.generation.codegen import MissingAssets
+    from motion_spec.classes.scene import MissingAssets
 
     if isinstance(exc, ConstraintViolation):
         return model_rejected(exc)
     if isinstance(exc, MissingAssets):
-        return Reported(str(exc))
+        return Reported(f"{model}: {exc}")
     return internal_failure(failure, exc)
 
 
@@ -933,23 +935,26 @@ def replay(log: Path, jsonl: bool, verify: bool) -> None:
         raise click.ClickException(str(exc)) from exc
 
 
-@main.command(short_help="Compose a .scenex in MuJoCo and view it.")
-@click.argument("scenex", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@main.command(short_help="Compose a .robmot's scene in a simulator and view it.")
+@click.argument("model", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option(
-    "--config",
-    type=click.Path(exists=True, dir_okay=False, path_type=Path),
-    help="Robot config whose [<agent>] home puts each driven chain at its start pose.",
+    "--target",
+    type=click.Choice([backend.target for backend in BACKENDS.values() if backend.view]),
+    default=next(backend.target for backend in BACKENDS.values() if backend.view),
+    show_default=True,
+    help="The simulator to compose the scene in.",
 )
 @click.option("--headless", is_flag=True, help="Compose and describe the scene; open no viewer.")
-def view(scenex: Path, config: Path | None, headless: bool) -> None:
-    """Compose a .scenex in MuJoCo and view it, without generating or building anything."""
+def view(model: Path, target: str, headless: bool) -> None:
+    """Compose a .robmot MODEL's scene in a simulator and view it, every driven chain at the
+    home its declared robot config states, without generating or building anything."""
     from rdf_utils.constraints import ConstraintViolation
 
-    with requirements_reported():
-        from motion_spec.view import view as view_scene
+    from motion_spec.view import view as view_scene
 
     try:
-        view_scene(scenex, config, headless)
+        with requirements_reported():
+            view_scene(model, headless, BACKEND_BY_TARGET[target])
     except ConstraintViolation as exc:
         raise model_rejected(exc) from exc
     except FileNotFoundError as exc:
@@ -996,7 +1001,7 @@ def run(
     from rdf_utils.constraints import ConstraintViolation
 
     with requirements_reported():
-        from motion_spec.generation.codegen import MissingAssets
+        from motion_spec.classes.scene import MissingAssets
         from motion_spec.generation.pipeline import build_generation, generate_model, new_id
         from motion_spec.runs.runner import RunnerError, run_cataloged
         from motion_spec.telemetry.frame_log_pb import RecordError
@@ -1018,7 +1023,7 @@ def run(
             RuntimeError,
             subprocess.CalledProcessError,
         ) as exc:
-            raise pipeline_failure(exc, "pipeline failed") from exc
+            raise pipeline_failure(exc, "pipeline failed", input) from exc
     else:
         generation, executable = recorded_build(input, prefixes, jobs, name)
         env, environment_script = environment(env_script, no_env, generation)
@@ -1169,8 +1174,7 @@ def compare(generation_a: Path, generation_b: Path) -> None:
 
     The same input is an isomorphic model graph and the same recorded input files, by hash; the
     same tools are the same recorded package versions and revisions. Then the IR and the code
-    are the same up to order. Exits 1 on any difference. The ROS interface definitions a model
-    reads at generation are not recorded, so they are not compared.
+    are the same up to order. Exits 1 on any difference.
     """
     from rdflib.compare import graph_diff
 

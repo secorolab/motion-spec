@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import collections
 
-from motion_spec_dsl.vocab import KC_OP
+from motion_spec_dsl.vocab import KC_OP, SENSORS
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.vocab import URI_EXEC_PRED_MAPS, URI_EXEC_PRED_MODEL_ENTITY
 from rdf_utils.namespace import NS_MM_QUDT_QTY, NS_MM_QUDT_UNIT
@@ -18,6 +18,7 @@ from rdflib import URIRef
 from rdflib.namespace import PROV
 from scene_dsl.rdf_parser.kinematics import body_of_frame
 
+from motion_spec.backends import BACKENDS
 from motion_spec.classes.bindings import JointSpaceChannel, WorldPort
 from motion_spec.classes.dynamics import JointQuantity
 from motion_spec.classes.geometry import Pose, VelocityTwist, Wrench
@@ -25,11 +26,11 @@ from motion_spec.classes.motion import DataValue
 from motion_spec.classes.qudt import QuantityKind, Unit
 from motion_spec.rdf_parser import quantities
 from motion_spec.rdf_parser.agents import (
-    GRIPPER_DEVICES,
     place_solver_on_chain,
     scene_kinematics,
 )
 from motion_spec.rdf_parser.constraint_handler import SOLVER_FAMILIES
+from motion_spec.rdf_parser.devices import DEVICES
 from motion_spec.rdf_parser.model import identifier, local_name
 
 # the owner of the world-model reads no solver makes
@@ -105,11 +106,6 @@ ESTIMATE_TARE_MEMBERS = (
 )
 
 
-# per backend, read off the joint mirror; the world model answers the rest every tick
-MIRRORED_TYPES_BY_BACKEND = {
-    "mj_kdl": {"VelocityTwist"},
-    "robif2b": {"VelocityTwist", "JointPosition", "JointVelocity"},
-}
 
 
 def world_observations(serial_chains) -> list[dict]:
@@ -206,21 +202,29 @@ def world_ports(
                         mapping=cmd.target,
                         slot=aux_slots[cmd.target],
                         owner_id=cmd.robot_id,
+                        iri=cmd.target_uri,
                     )
                 )
             cmd.world_slot = aux_slots[cmd.target]
 
     wrench_cmds = []
     for slot, group in enumerate(perturbation_bodies):
-        if backend != "mj_kdl":
+        if not BACKENDS[backend].simulated:
             raise ConstraintViolation(
                 "perturbation",
-                f"perturbation on body '{group['body']}': a perturbation has no actuator on "
-                f"{backend}",
+                f"perturbation on body '{group['body']}': only a simulator applies a "
+                f"perturbation, and "
+                f"{backend} drives hardware",
             )
         group["slot"] = slot
         wrench_cmds.append(
-            WorldPort(kind="wrench_cmd", segment="", mapping=group["body"], slot=slot)
+            WorldPort(
+                kind="wrench_cmd",
+                segment="",
+                mapping=group["body"],
+                slot=slot,
+                iri=group["body_uri"],
+            )
         )
 
     return {
@@ -239,21 +243,21 @@ def free_root_ports(
 
     Raises:
         ConstraintViolation: a free root nothing places, or one only the scene places on a
-            backend other than mj_kdl.
+            backend that places no free body.
     """
     free_roots = []
     for tree in world_trees:
         if tree["root"] in unmeasured_roots:
             continue
         obj = object_by_body.get(tree["root_iri"])
-        mapping = obj.body if obj is not None else mapped_by_root[tree["root_iri"]]
+        mapping = local_name(URIRef(obj.body_iri)) if obj is not None else mapped_by_root[tree["root_iri"]]
         if mapping is None:
             raise ConstraintViolation(
                 "kinematics",
                 f"'{tree['name']}' is a free body the scene does not place, so nothing can "
                 "measure it",
             )
-        if obj is not None and backend != "mj_kdl":
+        if obj is not None and not BACKENDS[backend].simulated:
             raise ConstraintViolation(
                 "kinematics",
                 f"'{tree['name']}' is a free body nothing places on {backend}: only the "
@@ -309,7 +313,7 @@ def joint_ports(serial_chains, world_trees) -> list[WorldPort]:
 
 
 def annotate_runtime(
-    serial_chains, motions, backend: str, world_index=None, world_trees=(), force_solvers=()
+    serial_chains, motions, world_index=None, world_trees=(), force_solvers=()
 ) -> list[dict]:
     """Fold onto each solver what running it implies, once every solver is known.
 
@@ -354,7 +358,7 @@ def annotate_runtime(
             modes[solver.runtime.id].add(mode)
     commanding = set(modes)
     for solver in serial_chains:
-        fold_solver_outputs(solver, backend, modes[solver.runtime.id])
+        fold_solver_outputs(solver, modes[solver.runtime.id])
     by_id = {solver.id: solver for solver in serial_chains}
     for motion in motions:
         bind_motion_runtimes(motion, by_id, mode_by_driver, commanding)
@@ -363,7 +367,7 @@ def annotate_runtime(
         for solver in serial_chains
         if solver.runtime.owner
         for device in solver.devices
-        if device.kind == "RobotiqFT300s"
+        if device.realizes == str(SENSORS.ForceTorqueSensor)
     ]
     for health_index, device in enumerate(ft_devices):
         device.health_index = health_index
@@ -496,7 +500,7 @@ def force_solver_world_frames(
     return reads
 
 
-def fold_solver_outputs(solver, backend: str, found_modes: set) -> None:
+def fold_solver_outputs(solver, found_modes: set) -> None:
     """Fold onto SOLVER its runtime's command mode, from the FOUND_MODES its drivers command, and
     its outputs: which the chain or a bound gripper reports, which the state answers rather than
     the world model, and where each joint sits on the chain.
@@ -515,10 +519,10 @@ def fold_solver_outputs(solver, backend: str, found_modes: set) -> None:
             f"solver '{solver.id}' is forward position kinematics, but twist "
             f"'{twist.id}' is read through it; name 'fvk' to read twists.",
         )
-    # robif2b cannot measure a mimic joint; the bound gripper answers it
-    if backend == "robif2b":
+    if solver.devices:
         split_gripper_outputs(solver)
-    from_state = MIRRORED_TYPES_BY_BACKEND.get(backend, {"VelocityTwist"})
+    reported = DEVICES[solver.hardware.model].joint_state if solver.hardware.model else frozenset()
+    from_state = {"VelocityTwist", *reported}
     solver.state_output = [out for out in solver.output if out.type in from_state]
     solver.world_output = [out for out in solver.output if out.type not in from_state]
     index_chain_joints(solver)
@@ -532,7 +536,7 @@ def split_gripper_outputs(solver) -> None:
             has no gripper device to report it.
     """
     chain_joints = {joint.iri for joint in solver.chain.joints}
-    grippers = [device for device in solver.devices if device.kind in GRIPPER_DEVICES]
+    grippers = [device for device in solver.devices if device.realizes == "tool"]
     outputs, gripper_outputs = [], []
     for out in solver.output:
         joint = str(out.joint_name) if isinstance(out, JointQuantity) else ""
@@ -584,7 +588,7 @@ def bind_motion_runtimes(motion, by_id: dict, mode_by_driver: dict, commanding: 
         solver.gripper_joint_outputs = [
             out
             for device in canonical.devices
-            if device.kind in GRIPPER_DEVICES
+            if device.realizes == "tool"
             for out in device.joint_outputs
         ]
         # commanded or held, never both: a torque-streamed arm drops
@@ -627,7 +631,7 @@ def annotate_device_dependencies(serial_chains, motions) -> None:
         if not solver.runtime.owner:
             continue
         for device in solver.devices:
-            if device.kind != "RobotiqFT300s":
+            if device.realizes != str(SENSORS.ForceTorqueSensor):
                 continue
             device.required_by_motion = [
                 motion.index
@@ -698,6 +702,7 @@ def index_chain_joints(solver) -> None:
                 )
 
 
+
 JOINT_SPACE_CHANNELS = (
     JointSpaceChannel("q", "port", NS_MM_QUDT_QTY["Angle"], NS_MM_QUDT_UNIT["RAD"]),
     JointSpaceChannel(
@@ -707,9 +712,8 @@ JOINT_SPACE_CHANNELS = (
         "qdd", "solver", NS_MM_QUDT_QTY["AngularAcceleration"], NS_MM_QUDT_UNIT["RAD-PER-SEC2"]
     ),
     JointSpaceChannel("tau_ctrl", "solver", NS_MM_QUDT_QTY["Torque"], NS_MM_QUDT_UNIT["N-M"]),
-    # under mj_kdl torque control jnt_trq_msr is zero by construction
     JointSpaceChannel(
-        "tau_msr", "sensor", NS_MM_QUDT_QTY["Torque"], NS_MM_QUDT_UNIT["N-M"], ("robif2b",)
+        "tau_msr", "sensor", NS_MM_QUDT_QTY["Torque"], NS_MM_QUDT_UNIT["N-M"], measured_torque=True
     ),
 )
 JOINT_SPACE_COMMAND_CHANNEL = JointSpaceChannel(
@@ -717,7 +721,7 @@ JOINT_SPACE_COMMAND_CHANNEL = JointSpaceChannel(
 )
 
 
-def add_joint_space_mirrors(model, robots, motions, algorithm_data: list, backend: str) -> None:
+def add_joint_space_mirrors(model, robots, motions, algorithm_data: list) -> None:
     """Mirror each runtime's joint-space signals into the algorithm data, as values its chains
     write every tick.
 
@@ -738,7 +742,7 @@ def add_joint_space_mirrors(model, robots, motions, algorithm_data: list, backen
     present = {item.id for item in algorithm_data}
     for runtime_id, solvers in by_runtime.items():
         samples, command_ids = mirror_runtime(
-            model, runtime_id, solvers, algorithm_data, present, backend
+            model, runtime_id, solvers, algorithm_data, present
         )
         for solver in solvers:
             for target in (solver, *copies_by_id.get(solver.id, ())):
@@ -747,7 +751,7 @@ def add_joint_space_mirrors(model, robots, motions, algorithm_data: list, backen
 
 
 def mirror_runtime(
-    model, runtime_id: str, solvers: list, algorithm_data: list, present: set, backend: str
+    model, runtime_id: str, solvers: list, algorithm_data: list, present: set
 ) -> tuple[list, list]:
     """Mirror one runtime's channels per chain joint into ALGORITHM_DATA, minting each id into
     PRESENT.
@@ -769,7 +773,11 @@ def mirror_runtime(
     available = tuple(
         channel
         for channel in JOINT_SPACE_CHANNELS
-        if channel.backends is None or backend in channel.backends
+        if not channel.measured_torque
+        or (
+            bool(solvers[0].hardware.model)
+            and "JointForce" in DEVICES[solvers[0].hardware.model].joint_state
+        )
     )
     channels = available + ((JOINT_SPACE_COMMAND_CHANNEL,) if saturations else ())
     writer_id = {

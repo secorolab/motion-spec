@@ -590,21 +590,16 @@ standing-payload-Transform(s) ::= <<
             \}
 >>
 
-// the goal event is produced once, in a state that reacts to it: an event lives one tick
 
-ros-goal-arm-tick(coordination, server) ::= <<
+ros-goal-take-tick(server) ::= <<
         if (robot.goal_mutex.try_lock()) {
             if (robot.staged_goal) {
                 _active_goal = robot.staged_goal;
                 robot.staged_goal.reset();
+                data.<server.status_id> = action_msgs::msg::GoalStatus::STATUS_EXECUTING;
+<server.goal_context_id:{p |                 _scenario_context_id = _active_goal->get_goal()-><p>.uuid;}; separator="\n">
             \}
             robot.goal_mutex.unlock();
-        \}
-        if (_active_goal && !_goal_armed
-                && (<server.goal_states:{s | fsm->currentStateIndex == <coordination.fsm.cpp_namespace>::<s>}; separator=" || ">)) {
-            _goal_armed = true;
-<server.goal_context_id:{p |             _scenario_context_id = _active_goal->get_goal()-><p>.uuid;}; separator="\n">
-            produce_event(robot.fsm_events, <coordination.fsm.cpp_namespace>::<server.goal_event>);
         \}
 >>
 
@@ -628,7 +623,6 @@ ros-publish-tick-locals(ros) ::= <<
 <endif>
 <if(ros.action_server)>
     std::shared_ptr\<motion_spec::ros::ServedGoalHandle\> _active_goal = nullptr;
-    bool _goal_armed = false;
 <endif>
 >>
 

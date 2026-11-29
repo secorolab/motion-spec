@@ -305,8 +305,8 @@ def parsed_motion_spec(path: str, version: int):
 
 
 def authored_lines(path: Path) -> dict:
-    """(motion, constraint) -> (line number, expression, authored motion name) for every named
-    `while`/`until` constraint of the source at PATH.
+    """Constraint IRI -> (line number, expression, authored motion name, authored name) for every
+    named `while`/`until` constraint of the source at PATH.
 
     Display only: what a constraint is comes off the log header.
     """
@@ -327,9 +327,7 @@ def authored_lines(path: Path) -> dict:
                     continue
                 number = get_location(item)["line"]
                 expression = text[number - 1].strip().rstrip(",").partition(":")[2].strip()
-                # authored with dashes, generated with underscores
-                key = (motion.name.replace("-", "_"), item.name.replace("-", "_"))
-                lines[key] = (number, expression, motion.name)
+                lines[str(item.uri)] = (number, expression, motion.name, item.name)
     return lines
 
 

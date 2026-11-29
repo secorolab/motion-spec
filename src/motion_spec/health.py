@@ -20,6 +20,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 
+from motion_spec.backends import BACKEND_BY_TARGET, BACKENDS
 from motion_spec.setup import BUILD_TYPE
 
 PROFILE_IMPORTS = {
@@ -46,9 +47,7 @@ ROS_BUILD_PACKAGES = ("rclcpp", "realtime_tools", "action_msgs", "rclcpp_action"
 ROS_IMPORTS = ("rosidl_runtime_py", "ament_index_python", "ament_package", "yaml")
 ROS_ALTERNATIVES = (("rosidl_pycommon", "rosidl_cmake"),)
 CODEGEN_EXECUTABLES = ("java", "ant", "protoc")
-ROBIF2B_BUILD_PACKAGES = ("robif2b", "urdfdom_headers", "urdfdom", "serial", "robotiq_driver_noros")
 # built only with that device wrapper enabled
-OPTIONAL_BUILD_PACKAGES = {"serial", "robotiq_driver_noros"}
 # TODO: Check hddc2b only when the generated model selects an HDDC2B base solver.
 
 ROS_ROOT = Path("/opt/ros")
@@ -94,11 +93,6 @@ PROVIDED_AS = {"STSTv4": "stst", "orocos_kinematics_dynamics": "orocos_kdl"}
 SETUP_PROVIDES: dict[str, str] = {}
 DEVICE_PACKAGES: set[str] = set()
 # missing means the flag was off: rebuild, not checkout
-ROBIF2B_DEVICE_FLAGS = {
-    "robif2b::robotiq_gripper": "ENABLE_ROBOTIQ_GRIPPER",
-    "robif2b::robotiq_ft_sensor": "ENABLE_ROBOTIQ_FT",
-    "robif2b::kinova_gen3": "ENABLE_KORTEX",
-}
 PREFIX = "$MOTION_SPEC_PREFIX"
 
 
@@ -285,21 +279,6 @@ DETAILS: dict[str, dict[str, str]] = {
     "orocos_kdl": {
         "why": "chains, solvers and frames: the kinematics the generated control math runs on"
     },
-    "OpenGL": {
-        "why": "mj_kdl_wrapper renders the scene through it, on screen and off",
-        "source": "https://www.khronos.org/opengl",
-    },
-    "EGL": {
-        "why": "the headless context mj_kdl_wrapper's video recorder renders into",
-        "source": "https://www.khronos.org/egl",
-    },
-    "ffmpeg": {
-        "why": "encodes the recorder's frames and the ROS camera recordings into MP4",
-        "source": "https://ffmpeg.org",
-    },
-    "mj_kdl_wrapper": {
-        "why": "the MuJoCo simulation the generated controller drives, and its camera publisher"
-    },
     "rclcpp": {
         "why": "the ROS node a model with a ros block publishes and serves through",
         "source": "https://github.com/ros2/rclcpp",
@@ -320,18 +299,10 @@ DETAILS: dict[str, dict[str, str]] = {
         "why": "reads a ROS message's shape, turning declared types into fields and headers",
         "source": "https://github.com/ros2/rosidl",
     },
-    "robif2b": {"why": "the real-robot hardware drivers the robif2b backend generates against"},
-    "urdfdom": {
-        "why": "parses the robot's URDF for the real-platform chain",
-        "source": "https://github.com/ros/urdfdom",
-    },
-    "urdfdom_headers": {
-        "why": "parses the robot's URDF for the real-platform chain",
-        "source": "https://github.com/ros/urdfdom_headers",
-    },
-    "serial": {"why": "the serial line the Robotiq devices are driven over"},
-    "robotiq_driver_noros": {
-        "why": "drives the Robotiq gripper and force-torque sensor on a real platform"
+    **{
+        package: details
+        for backend in BACKENDS.values()
+        for package, details in backend.package_details.items()
     },
 }
 
@@ -502,7 +473,7 @@ def library_loads(library: str, env: dict[str, str] | None = None) -> bool:
 
 
 VERDICT_PROFILES = ("base", "dsl", "codegen", "build", "runtime")
-VERDICTS = {"mujoco": "sim", "robif2b": "real"}
+VERDICTS = {backend.target: "sim" if backend.simulated else "real" for backend in BACKENDS.values()}
 
 
 def verdicts(checks: list[HealthCheck]) -> dict[str, list[str]]:
@@ -583,9 +554,7 @@ def import_checks(profile: str, checks: list[HealthCheck], targets, env, on_prog
                 module_what(path),
                 path,
                 path is not None,
-                "pip install motion_spec"
-                if profile == "base"
-                else f"motion-spec install {profile}",
+                remedy(module) if module in SETUP_PROVIDES else "pip install motion_spec",
             )
         )
 
@@ -620,7 +589,7 @@ def codegen_checks(profile: str, checks: list[HealthCheck], targets, env, on_pro
             "executable" if runs else "executable, jar missing",
             path,
             runs,
-            "motion-spec setup stst --force" if path else remedy("stst"),
+            f"motion-spec setup --force {SETUP_PROVIDES['stst']}" if path else remedy("stst"),
         )
     )
     for executable in CODEGEN_EXECUTABLES:
@@ -711,70 +680,25 @@ def build_checks(profile: str, checks: list[HealthCheck], targets, env, on_progr
         checks.append(
             HealthCheck("build", name, "CMake package", path, path is not None, remedy(name))
         )
-    if "mujoco" in targets:
-        mujoco_build_checks(checks, env, on_progress)
-    if "robif2b" in targets:
-        for name in ROBIF2B_BUILD_PACKAGES:
+    for target in targets:
+        backend = BACKEND_BY_TARGET[target]
+        for name in backend.build_packages:
             on_progress(len(checks), name)
             path = cmake_package_path(name, env=env)
             checks.append(
                 HealthCheck(
-                    "build[robif2b]",
+                    f"build[{target}]",
                     name,
                     "CMake package",
                     path,
                     path is not None,
                     remedy(name),
-                    optional=name in OPTIONAL_BUILD_PACKAGES,
+                    optional=name in backend.optional_build_packages,
                     name=name,
                 )
             )
-
-
-def mujoco_build_checks(checks: list[HealthCheck], env, on_progress) -> None:
-    """What mj_kdl_wrapper's configure needs, and mj_kdl_wrapper at the pinned version."""
-    from motion_spec.setup import shipped_pin
-
-    for name, library in (("OpenGL", "GL"), ("EGL", "EGL")):
-        on_progress(len(checks), name)
-        path = cmake_library_path(library, env=env)
-        checks.append(
-            HealthCheck(
-                "build[mujoco]", name, "shared library", path, path is not None, remedy(name)
-            )
-        )
-    on_progress(len(checks), "ffmpeg")
-    path = which("ffmpeg", env)
-    checks.append(
-        HealthCheck(
-            "build[mujoco]", "ffmpeg", "executable", path, path is not None, remedy("ffmpeg")
-        )
-    )
-    # the generated CMakeLists requires the pinned version
-    version = shipped_pin("mj_kdl_wrapper").version.lstrip("v")
-    on_progress(len(checks), "mj_kdl_wrapper")
-    path = cmake_package_path("mj_kdl_wrapper", version=version, env=env)
-    checks.append(
-        HealthCheck(
-            "build[mujoco]",
-            f"mj_kdl_wrapper {version}",
-            "CMake package",
-            path,
-            path is not None,
-            remedy("mj_kdl_wrapper"),
-            name="mj_kdl_wrapper",
-        )
-    )
-
-
-RUNTIME_TARGETS = {
-    "mujoco": (("mj_kdl_wrapper", "mj_kdl_wrapper::mj_kdl_wrapper"),),
-    "robif2b": (
-        ("robif2b", "robif2b::kinova_gen3"),
-        ("robif2b", "robif2b::robotiq_gripper"),
-        ("robif2b", "robif2b::robotiq_ft_sensor"),
-    ),
-}
+        if backend.build_checks is not None:
+            backend.build_checks(checks, env, on_progress)
 
 
 def runtime_checks(profile: str, checks: list[HealthCheck], targets, env, on_progress) -> None:
@@ -787,10 +711,9 @@ def runtime_checks(profile: str, checks: list[HealthCheck], targets, env, on_pro
         )
     )
     for target in targets:
-        for package, cmake_target in RUNTIME_TARGETS[target]:
+        for package, cmake_target, flag in BACKEND_BY_TARGET[target].runtime_targets:
             on_progress(len(checks), cmake_target)
             path = cmake_package_path(package, load_target=cmake_target, env=env)
-            flag = ROBIF2B_DEVICE_FLAGS.get(cmake_target)
             checks.append(
                 HealthCheck(
                     f"runtime[{target}]",
@@ -800,8 +723,8 @@ def runtime_checks(profile: str, checks: list[HealthCheck], targets, env, on_pro
                     path is not None,
                     remedy(package)
                     if flag is None
-                    else f'add "-D{flag}=ON" to robif2b in colcon.meta, then '
-                    "motion-spec setup --real --force robif2b",
+                    else f'add "-D{flag}=ON" to {package} in colcon.meta, then '
+                    f"motion-spec setup --real --force {package}",
                 )
             )
 
@@ -823,10 +746,19 @@ def with_details(check: HealthCheck, env: dict[str, str] | None) -> HealthCheck:
     bare = check.name or check.dependency
     name = bare.partition("::")[0]
     spec = DETAILS.get(check.dependency) or DETAILS.get(name) or {}
-    flag = ROBIF2B_DEVICE_FLAGS.get(bare)
+    enabled_by = next(
+        (
+            (package, flag)
+            for backend in BACKENDS.values()
+            for package, target, flag in backend.runtime_targets
+            if target == bare and flag
+        ),
+        None,
+    )
     alternative = ""
-    if flag:
-        alternative = cmake_build("robif2b", *installed_options("robif2b"), f"-D{flag}=ON")
+    if enabled_by:
+        package, flag = enabled_by
+        alternative = cmake_build(package, *installed_options(package), f"-D{flag}=ON")
     elif name in SETUP_PROVIDES:
         alternative = cmake_build(name, *installed_options(name))
     return dataclasses.replace(

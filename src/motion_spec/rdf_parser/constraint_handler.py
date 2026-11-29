@@ -565,6 +565,7 @@ class SolverDerivationContext:
 
     model: Model
     controllers_by_handler: dict
+    solvers_by_handler: dict
     controllers_by_solver: dict
     algorithm_by_solver: dict
     joint_impedance_by_handler: dict = field(default_factory=dict)
@@ -725,6 +726,10 @@ def solver_derivation_context(model) -> SolverDerivationContext:
     return SolverDerivationContext(
         model=model,
         controllers_by_handler=by_handler,
+        solvers_by_handler={
+            handler: tuple(graph.objects(handler, CSTR_HDL_EXT["runs-solver"]))
+            for handler in by_handler
+        },
         controllers_by_solver={node: tuple(plans) for node, plans in by_solver.items()},
         algorithm_by_solver=algorithms,
         joint_impedance_by_handler=joint_impedances,

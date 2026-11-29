@@ -128,6 +128,7 @@ def read(model, node, chains) -> Perturbation:
     return Perturbation(
         id=identifier,
         body=body_name,
+        body_uri=str(body),
         robot_id=robot_id,
         wrench_id=model.id(wrench),
         applied_id=f"{identifier}_applied",

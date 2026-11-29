@@ -12,9 +12,8 @@ from rdf_utils.resolver import install_resolver
 from rdflib import Dataset
 from rdflib.namespace import DCTERMS, PROV, RDF
 from rec.provenance import RUN_BASE
-from support import EXAMPLES, SCHEMA
+from support import EXAMPLES
 
-from motion_spec.generation.artifacts import build_frame_layout
 from motion_spec.generation.pipeline import generate_model
 from motion_spec.runs import replay
 from motion_spec.runs.provenance import (
@@ -34,8 +33,9 @@ def run_dir(tmp_path: Path, source_tree: Path) -> Path:
     `logs/`, and its outputs recorded once it exited."""
     run_dir = tmp_path / "runs" / "run-test"
     (run_dir / "logs").mkdir(parents=True)
-    schema = build_frame_layout(SCHEMA)
-    run, bundle_id = start_rec_run(run_dir, source_tree, tmp_path / "main", schema)
+    run, bundle_id = start_rec_run(
+        run_dir, source_tree, tmp_path / "main", {"simulated": True, "backend": "mj_kdl"}
+    )
     shutil.copyfile(source_tree / "frame_log.pb", run_dir / "logs" / "frame_log.pb")
     (run_dir / "logs" / "console.log").write_text("started\n")
     record_outputs(run_dir, run, bundle_id, source_tree.parent)
@@ -97,8 +97,9 @@ def test_a_logless_run_verifies_and_its_provenance_says_it_kept_no_log(
 ) -> None:
     run_dir = tmp_path / "runs" / "run-quiet"
     (run_dir / "logs").mkdir(parents=True)
-    schema = build_frame_layout(SCHEMA)
-    run, bundle_id = start_rec_run(run_dir, source_tree, tmp_path / "main", schema)
+    run, bundle_id = start_rec_run(
+        run_dir, source_tree, tmp_path / "main", {"simulated": True, "backend": "mj_kdl"}
+    )
     (run_dir / "logs" / "console.log").write_text("started\n")
 
     record_outputs(run_dir, run, bundle_id, source_tree.parent, recorded=False)

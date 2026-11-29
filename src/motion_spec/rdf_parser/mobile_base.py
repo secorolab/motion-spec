@@ -38,6 +38,8 @@ class DriveUnit:
     # local names: a `map tree` matches by the asset's own name
     pivot_joint: str
     wheels: list[str]
+    pivot_uri: str
+    wheel_uris: list[str]
     # (x, y) in the platform root frame [m]
     attachment: list[float]
     # hddc2b's `whl_dst` [m]
@@ -95,6 +97,8 @@ def drive_unit(pivot: dict, wheels: list[dict]) -> DriveUnit:
     return DriveUnit(
         pivot_joint=local_name(pivot["joint"]["iri"]),
         wheels=[local_name(right["joint"]["iri"]), local_name(left["joint"]["iri"])],
+        pivot_uri=str(pivot["joint"]["iri"]),
+        wheel_uris=[str(right["joint"]["iri"]), str(left["joint"]["iri"])],
         attachment=[float(origin[0]), float(origin[1])],
         wheel_distance=separation / 2.0,
         castor_offset=castor_offset,

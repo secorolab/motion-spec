@@ -272,13 +272,14 @@ def build_data_access(
     platform_velocity_solvers=(),
     platform_force_solvers=(),
     world_poses=(),
+    server=None,
 ) -> dict:
     """The data access constraints: for every D-block, the block that writes it and the blocks
     that read it, each through a port.
 
     What the model states, built from its records; when a D-block is written, and the storage that
     follows, is `analyse_data_access`'s. `tare_companions` is `runtime_data`'s: the tare state ids
-    per wrench reading id; `world_poses` is `world_model_poses`'.
+    per wrench reading id; `world_poses` is `world_model_poses`'; `server` is `action_server`'s.
     """
     function_by_output: dict[str, set] = {}
     for function_id, function in functions.items():
@@ -292,7 +293,7 @@ def build_data_access(
         if solver.force.id:
             solver_by_output.setdefault(solver.force.id, set()).add(solver.id)
     _owners, block_ids = owners_by_value(motions, functions, serial_chain_solvers)
-    upstream = upstream_writers(motions, subscriptions, config_poses, world_poses)
+    upstream = upstream_writers(motions, subscriptions, config_poses, world_poses, server)
 
     data_access: dict[str, dict] = {
         item.id: {
@@ -357,10 +358,11 @@ def add_view_writers(data_access: dict, views) -> None:
             }
 
 
-def upstream_writers(motions, subscriptions, config_poses, world_poses=()) -> dict:
+def upstream_writers(motions, subscriptions, config_poses, world_poses=(), server=None) -> dict:
     """Who writes each value from outside the computation, keyed by the value's id.
 
     - An action client writes its goal status and the poses its result reports.
+    - The action server writes its goal status when it takes a goal.
     - A subscription writes the flag of each message monitor that reads its topic.
     - The clock port writes the clock time.
     - The config writes each configured pose.
@@ -377,6 +379,8 @@ def upstream_writers(motions, subscriptions, config_poses, world_poses=()) -> di
                 perceived_by_output[row["pose_id"]] = writer
                 if row.get("observed_at_id"):
                     perceived_by_output[row["observed_at_id"]] = writer
+    if server is not None:
+        perceived_by_output[server["status_id"]] = {"kind": "action", "id": server["act_id"]}
     for subscription in subscriptions:
         writer = {"kind": "subscription", "id": subscription["sub_id"]}
         for match in subscription["matches"]:

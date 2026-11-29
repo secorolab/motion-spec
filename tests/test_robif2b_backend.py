@@ -65,10 +65,10 @@ def test_a_commanded_joint_position_reaches_each_route_as_that_devices_units(tmp
 @pytest.mark.skipif(find_stst() is None, reason="no stst; run `motion-spec setup`")
 @pytest.mark.parametrize(
     ("name", "ft_required_by_motion"),
-    [("real_gripper_cycle_ft_monitoring", [0, 1]), ("real_arm_pose_hold", [])],
+    [("real_gripper_cycle_ft_monitoring", [0, 1]), ("real_arm_pose_hold", None)],
 )
 def test_a_sensor_reading_has_one_writer_and_only_its_readers_need_it(
-    name: str, ft_required_by_motion: list[int], tmp_path: Path
+    name: str, ft_required_by_motion: list[int] | None, tmp_path: Path
 ) -> None:
     """A second writer of a sensor reading neither fails to compile nor fails a run: it silently
     replaces the reading -- one such copy left the external wrench at zero for whole runs. And

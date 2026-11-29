@@ -4,8 +4,7 @@
 
 from __future__ import annotations
 
-from pathlib import Path, PurePosixPath
-from urllib.parse import urlparse
+from pathlib import Path
 
 from rdflib import Dataset
 
@@ -40,22 +39,6 @@ def slot_ids(slots: list, field: str) -> list[str]:
     return ids
 
 
-def authored_key(slot, motion, name: str) -> tuple[str, str]:
-    """The (motion, constraint) a slot was authored as, from the IRI the header carries.
-
-    A constraint IRI reads `<model>/<motion>/<phase>/<constraint>`; a name alone does not say
-    the motion when one constraint is authored in several.
-    """
-    # a generated conjunction is placed by what it watches
-    watched = slot.watched if slot.DESCRIPTOR.name == "Monitor" else ()
-    constraint = (name or "").replace("-", "_")
-    for iri in (slot.constraint_iri, *(member.iri for member in watched)):
-        segments = PurePosixPath(urlparse(iri or "").path).parts
-        if len(segments) >= 3 and segments[-2] in ("while", "until", "when"):
-            return (segments[-3].replace("-", "_"), constraint)
-    return ((motion.id or "").replace("-", "_"), constraint)
-
-
 def source_constraints(run_dir: Path, contract) -> list[dict]:
     """Return one row per constraint this run recorded, read off the log's own header.
 
@@ -81,7 +64,6 @@ def source_constraints(run_dir: Path, contract) -> list[dict]:
         for key in (row.id, row.source_id)
         if key
     }
-    spelled = {(name or "").replace("-", "_"): name for _, _, name in authored.values()}
     rows = []
     for motion in contract.header.motions:
         for kind, slots in (("controlled", motion.controllers), ("monitored", motion.monitors)):
@@ -91,13 +73,17 @@ def source_constraints(run_dir: Path, contract) -> list[dict]:
                 groups.setdefault(slot.constraint_iri or slot.id, []).append(slot)
             for group in groups.values():
                 first = group[0]
-                name = (
-                    first.constraint_id
-                    or str(first.constraint_iri).rsplit("/", 1)[-1].rsplit("#", 1)[-1]
-                    or first.id
+                # a generated conjunction is placed by what it watches
+                watched = first.watched if first.DESCRIPTOR.name == "Monitor" else ()
+                line, expression, authored_motion, authored_name = next(
+                    (
+                        authored[iri]
+                        for iri in (first.constraint_iri, *(member.iri for member in watched))
+                        if iri in authored
+                    ),
+                    (None, None, None, None),
                 )
-                key = authored_key(first, motion, name)
-                line, expression, authored_motion = authored.get(key, (None, None, None))
+                name = first.constraint_id or authored_name or first.id
                 operands = list(
                     dict.fromkeys(value for slot in group for value in slot.operand_ids)
                 )
@@ -109,7 +95,7 @@ def source_constraints(run_dir: Path, contract) -> list[dict]:
                 evaluator = next(iter(slot_ids(group, "evaluator_id")), None)
                 rows.append(
                     {
-                        "motion": authored_motion or spelled.get(key[0]) or key[0] or motion.id,
+                        "motion": authored_motion or motion.id,
                         "handler": motion.id,
                         "line": line,
                         "name": name,

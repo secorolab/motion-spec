@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from motion_spec_dsl.vocab import CSTR, CSTR_EXT, CSTR_HDL, MOT, SENSORS
+from motion_spec_dsl.vocab import CSTR, CSTR_EXT, CSTR_HDL, EXEC, MOT, SENSORS
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import get_node_types
 from rdflib.namespace import PROV, RDF, RDFS, SOSA
@@ -375,20 +375,19 @@ def stated_against(record, segment_by_iri: dict, where: str) -> str | None:
     return segment_of(segment_by_iri, record.as_seen_by.uri, where)
 
 
-def ros_action_clients(model) -> list:
+def ros_action_clients(model, server) -> list:
     """The ROS action clients the detect acts ask for, one per act.
 
     An act is its own client: it names the channel the goal goes out on, the scene objects the
     goal asks for, and -- per object -- the world pose the result writes and the frame a
-    detection has to arrive in to be that pose.
+    detection has to arrive in to be that pose. `server` is `action_server`'s; the served action
+    is no client.
     """
     graph = model.graph
     written = quantities.perceived_written_poses(model)
     clients = []
     for act in graph.subjects(RDF["type"], NS_MM_ROS["Action"]):
-        members = list(graph.objects(act, RDFS.member))
-        # a served action names the event an accepted goal raises: a member with no value
-        if any(graph.value(member, RDF.value) is None for member in members):
+        if server is not None and model.id(act) == server["act_id"]:
             continue
         # a monitor's answer to a served goal holds its outcome and result rows
         if any(
@@ -396,11 +395,10 @@ def ros_action_clients(model) -> list:
             for holder in graph.subjects(RDFS.member, act)
         ):
             continue
-        if members:
+        if (act, RDFS.member, None) in graph:
             raise ConstraintViolation(
                 "communication",
-                f"action '{model.id(act)}' binds members but names no goal event, so it is "
-                "neither called nor served",
+                f"action '{model.id(act)}' binds members, so it is neither called nor served",
             )
         type_name = str(graph.value(act, NS_MM_ROS["type-name"]) or "")
         shape = ros_messages.action_shape(type_name)
@@ -526,15 +524,18 @@ def segment_of(segment_by_iri: dict, iri, where: str) -> str:
     return segment
 
 
-def add_goal_status_values(model, algorithm_data: list, action_clients) -> None:
-    """Give each act's goal status a D-block the client writes and the until reads.
+def add_goal_status_values(model, algorithm_data: list, action_clients, server) -> None:
+    """Give each act's goal status a D-block the client writes and the until reads, and the
+    served action's one the server writes and its goal monitor reads.
 
     Without one the status is nowhere: the monitor has nothing to compare and the run nothing to
     record.
     """
     present = {item.id for item in algorithm_data}
-    for client in action_clients:
-        status_id = client["status_id"]
+    status_ids = [client["status_id"] for client in action_clients]
+    if server is not None:
+        status_ids.append(server["status_id"])
+    for status_id in status_ids:
         parent = model.iri_of(status_id)
         if parent is None:
             raise RuntimeError(f"goal status: '{status_id}' has no IRI to derive from")
@@ -549,20 +550,21 @@ def action_server(model, fsm) -> dict | None:
 
     Everything the generated server needs comes off the action the model named: the C++ type it
     instantiates, its header, the goal field carrying the scenario a run belongs to, and the
-    result fields the node owns rather than the model. What the goal is answered with comes off
-    the monitor that answers it, which is where the run reaches that point.
+    result fields the node owns rather than the model. The served action is the exec-context's
+    member; taking a goal sets its goal status, which a goal monitor watches to start the run.
+    What the goal is answered with comes off the monitor that answers it, which is where the run
+    reaches that point.
 
     Raises:
-        ConstraintViolation: the model serves goals without importing an FSM, or names an event
-            that FSM does not declare or react to -- either way nothing could start
+        ConstraintViolation: the model serves goals without importing an FSM, or no monitor
+            watches the served action's goal status -- either way nothing could start
     """
     graph = model.graph
     served = [
         node
-        for node in graph.subjects(RDF["type"], NS_MM_ROS["Action"])
-        if any(
-            graph.value(member, RDF.value) is None for member in graph.objects(node, RDFS.member)
-        )
+        for context in graph.subjects(RDF["type"], EXEC.ExecutionContext)
+        for node in graph.objects(context, RDFS.member)
+        if NS_MM_ROS["Action"] in get_node_types(graph, node)
     ]
     if len(served) > 1:
         raise ConstraintViolation(
@@ -580,37 +582,26 @@ def action_server(model, fsm) -> dict | None:
             "accepted goal has nothing to start",
         )
 
-    goal_events = [
-        row for row in graph.objects(node, RDFS.member) if graph.value(row, RDF.value) is None
+    slots = [
+        slot
+        for slot in graph.subjects(PROV.wasDerivedFrom, node)
+        if quantities.goal_status_act(model, slot) == node
     ]
-    if len(goal_events) != 1:
+    if len(slots) != 1:
         raise ConstraintViolation(
             "communication",
-            f"'{model.id(node)}' names {len(goal_events)} events for an accepted goal to "
-            "produce; it needs exactly one",
+            f"served action '{model.id(node)}' declares {len(slots) or 'no'} goal-status slots "
+            "-- it declares one",
         )
-    (goal_event,) = goal_events
-    # tokens, never indices: coord-dsl numbers the events
-    token_by_uri = {uri: token for token, uri in fsm["event_uris"].items()}
-    goal_token = token_by_uri.get(str(goal_event))
-    if goal_token is None:
+    status_slot = slots[0]
+    if not any(
+        (None, CSTR_HDL["constraint"], condition) in graph
+        for condition in graph.subjects(CSTR["quantity"], status_slot)
+    ):
         raise ConstraintViolation(
             "communication",
-            f"'{model.id(node)}' names event '{goal_event}', which FSM '{fsm['name']}' does "
-            "not declare",
-        )
-    # an FSM event lives one tick: fire only in a state that reacts to it
-    transitions = {row["id"]: row for row in fsm["transitions_table"]}
-    armed_states = [
-        transitions[row["do_transition"]]["from_state"]
-        for row in fsm["reactions_table"]
-        if row["when_event"] == goal_token
-    ]
-    if not armed_states:
-        raise ConstraintViolation(
-            "communication",
-            f"'{model.id(node)}' produces '{goal_token}' on a goal, but no FSM reaction "
-            "consumes it, so an accepted goal could never start anything",
+            f"no monitor watches the goal status of served action '{model.id(node)}', so an "
+            "accepted goal would start nothing",
         )
 
     type_name = str(graph.value(node, NS_MM_ROS["type-name"]) or "")
@@ -629,8 +620,8 @@ def action_server(model, fsm) -> dict | None:
         "result_cpp_type": result["cpp_type"],
         "include": shape["include"],
         "pkg": shape["package"],
-        "goal_event": goal_token,
-        "goal_states": armed_states,
+        "act_id": model.id(node),
+        "status_id": model.id(status_slot),
         "goal_context_id": [path for path, kind in goal["auto"].items() if kind == "context_id"],
         "ignored_goal_fields": goal["repeated"],
         "result_auto_time": [path for path, kind in result["auto"].items() if kind == "time"],

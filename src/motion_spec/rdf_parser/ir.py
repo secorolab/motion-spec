@@ -11,8 +11,10 @@ from __future__ import annotations
 
 import itertools
 
+from rdflib import URIRef
 from rdflib.namespace import PROV
 
+from motion_spec.backends import BACKENDS
 from motion_spec.classes.geometry import Orientation, Position
 from motion_spec.classes.motion import DataValue
 from motion_spec.classes.qudt import Quantity, Vector
@@ -41,7 +43,7 @@ from motion_spec.rdf_parser.views import read_data_structures, read_views, views
 ALL_OPERATORS = operations.OPS_GENERIC + operations.OPS_SOLVER + operations.OPS_HANDLER
 
 
-def generate_ir(model: Model, fsm: dict | None = None) -> dict:
+def generate_ir(model: Model, fsm: dict | None = None) -> tuple[dict, bytes | None, list]:
     """Lower a loaded model to the IR codegen renders from.
 
     Parameters:
@@ -49,8 +51,10 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
             None when the model imports no `.fsm`
 
     Returns:
-        the IR, sectioned by the 5Cs plus the resources the program commands; complete by
-        construction, so codegen loads it and renders with no derivation pass of its own
+        `(ir, header_record, derivations)`: the IR, sectioned by the 5Cs plus the resources the
+        program commands, complete by construction so codegen renders with no derivation pass
+        of its own; the serialized frame-log header record, None without an FSM; and each
+        derived entity the derivation document declares
     """
     operations.normalize(model)
 
@@ -58,7 +62,7 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
     platform_config = deployment.platform_config(platform)
     backend = platform["backend"]
     setups, world_trees = agents.robot_setups(model)
-    scene = read_scene(model, world_trees)
+    scene = read_scene(model)
     derivation = constraint_handler.solver_derivation_context(model)
     sampling = sampled_quantities(
         model, world_trees, {obj.draw_uri for obj in scene.objects if obj.draw_uri}
@@ -73,7 +77,11 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
     }
     robots = agents.build_robots(model, schedule, setups, derivation, backend, perceived_pose_ids)
     world_index = agents.tree_segments(model, setups, world_trees)
-    handlers, handler_steps = coordination.build_constraint_handlers(model, schedule, derivation)
+    server = communication.action_server(model, fsm)
+    served_status_id = server["status_id"] if server is not None else None
+    handlers, handler_steps = coordination.build_constraint_handlers(
+        model, schedule, derivation, served_status_id
+    )
     coordination.assign_event_indexes(handlers)
 
     functions = operations.build_functions(model, ALL_OPERATORS)
@@ -87,10 +95,10 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
     operations.resolve_function_operands(functions, computation.indexes)
 
     motions, fsm_meta = coordination.build_motions(
-        model, handlers, robots, computation, derivation, fsm
+        model, handlers, robots, computation, derivation, fsm, served_status_id
     )
     world_frames = runtime.annotate_runtime(
-        robots.serial_chains, motions, backend, world_index, world_trees, robots.platform_force
+        robots.serial_chains, motions, world_index, world_trees, robots.platform_force
     )
     coordination.annotate_sensor_dependencies(motions, computation)
     runtime.annotate_device_dependencies(robots.serial_chains, motions)
@@ -101,7 +109,7 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
 
     communication.annotate_publish_rates(motions, control_period_ns)
 
-    action_clients = communication.ros_action_clients(model)
+    action_clients = communication.ros_action_clients(model, server)
     subscriptions = communication.ros_subscriptions(model, motions)
     standing_publishes = communication.ros_standing(
         model, data_structures, control_period_ns, world_index
@@ -157,8 +165,8 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
         algorithm_data.append(DataValue(id=perturbation.active_id, type="Bool", value=False))
     constraint_handler.add_controller_state(model, functions, algorithm_data, motions)
     constraint_handler.add_control_parameters(model, functions, algorithm_data, motions)
-    runtime.add_joint_space_mirrors(model, robots, motions, algorithm_data, backend)
-    communication.add_goal_status_values(model, algorithm_data, action_clients)
+    runtime.add_joint_space_mirrors(model, robots, motions, algorithm_data)
+    communication.add_goal_status_values(model, algorithm_data, action_clients, server)
     # starts false and stays true after the first match, even if the monitor's state is not active yet
     algorithm_data.extend(
         DataValue(id=match["slot_id"], type="Bool", value=False)
@@ -170,7 +178,12 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
     for perturbation in run_perturbations:
         group = perturbation_groups.setdefault(
             perturbation.body,
-            {"body": perturbation.body, "robot_id": perturbation.robot_id, "members": []},
+            {
+                "body": perturbation.body,
+                "body_uri": perturbation.body_uri,
+                "robot_id": perturbation.robot_id,
+                "members": [],
+            },
         )
         group["members"].append(perturbation)
     perturbation_bodies = list(perturbation_groups.values())
@@ -198,6 +211,7 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
         robots.platform_velocity,
         robots.platform_force,
         world_poses,
+        server,
     )
     analysis = analyse_data_access(
         data_access, algorithm_data, motions, functions, robots.serial_chains, views
@@ -215,14 +229,34 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
                 platform, robots.serial_chains, platform_config
             ),
             "config_poses": config_poses,
-            "trace": deployment.TRACE_DISABLED,
         },
     }
 
     ir["resources"] = resources(
         model, robots, motions, views, world_trees, world_frames, world_poses, sampling, ports
     )
-    ir["composition"] = {"scene": scene, "sampling": sampling}
+    compose = BACKENDS[backend].compose
+    if compose is not None:
+        drives = ir["resources"]["by_kind"].get("mobile_base", {}).get("drives", [])
+        looked_up_bodies = {
+            *(solver.chain.root_uri for solver in robots.serial_chains),
+            *(port.iri for port in (*ports["free_roots"], *ports["wrench_cmds"])),
+        }
+        looked_up_joints = {
+            *(joint.iri for solver in robots.serial_chains for joint in solver.chain.joints),
+            *(port.iri for port in (*ports["joints"], *ports["aux_cmds"])),
+            *(uri for drive in drives for uri in (drive.pivot_uri, *drive.wheel_uris)),
+        }
+        composed = compose(
+            model,
+            scene,
+            world_trees,
+            [URIRef(iri) for iri in looked_up_bodies],
+            [URIRef(iri) for iri in looked_up_joints],
+        )
+    else:
+        composed = scene
+    ir["composition"] = {"scene": composed, "sampling": sampling}
 
     ir["computation"] = {
         "data": algorithm_data,
@@ -248,7 +282,6 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
     tf = deployment.ros_tf(
         model, platform, platform_config, robots.serial_chains, scene.cameras, world_index, ports
     )
-    server = communication.action_server(model, fsm)
     ir["communication"] = {"telemetry": telemetry}
     publishers = communication.ros_publishers(motions, standing_publishes)
     ros = communication.ros_interface(
@@ -264,9 +297,25 @@ def generate_ir(model: Model, fsm: dict | None = None) -> dict:
     if ros is not None:
         ir["communication"]["ros"] = ros
 
-    ir["provenance"] = provenance(model, functions, algorithm_data, data_access, telemetry)
+    derivations = provenance(model, functions, algorithm_data, data_access, telemetry)
+    header_record = None
+    if fsm:
+        from motion_spec.generation.artifacts import telemetry_artifacts
 
-    return ir
+        ir["communication"]["telemetry_artifacts"], header_record = telemetry_artifacts(
+            telemetry=telemetry,
+            functions=functions,
+            motions=motions,
+            data_access=data_access,
+            algorithm_data=algorithm_data,
+            serial_chains=robots.serial_chains,
+            cameras=composed.cameras,
+            platform=platform,
+            iri_of=model.iri_of,
+            fsm_ir=fsm,
+        )
+
+    return ir, header_record, derivations
 
 
 def resources(
@@ -294,9 +343,8 @@ def resources(
             "force_by_motion": mobile_base.force_solvers_by_motion(motions, robots.platform_force),
         }
 
-    device_kinds = {device.kind for robot in robots.serial_chains for device in robot.devices} | {
-        sensor.type for robot in robots.serial_chains for sensor in robot.sensors
-    }
+    device_kinds = {device.kind for robot in robots.serial_chains for device in robot.devices}
+    sensor_kinds = {sensor.type for robot in robots.serial_chains for sensor in robot.sensors}
 
     section = {
         "robots": [*robots.serial_chains, *robots.platform_velocity, *robots.platform_force],
@@ -306,7 +354,8 @@ def resources(
             "mobile_base" in robots_by_kind and not robots.serial_chains
         ) or None,
         "by_id": robots.by_id,
-        "device_kinds": dict.fromkeys(device_kinds, True),
+        "device_kinds": dict.fromkeys(device_kinds, True) or None,
+        "sensor_kinds": dict.fromkeys(sensor_kinds, True) or None,
         "world_observations": runtime.world_observations(robots.serial_chains),
     }
     if world_trees:
@@ -337,16 +386,14 @@ def resources(
     return section
 
 
-def provenance(model: Model, functions, algorithm_data, data_access: dict, telemetry: dict) -> dict:
-    """The provenance section: every IRI the IR names, and each derived entity with its kind, unit
-    and the entities it is computed from. Built last, since every section may mint a derived id.
+def provenance(model: Model, functions, algorithm_data, data_access: dict, telemetry: dict) -> list:
+    """Each derived entity with its kind, unit and the entities it is computed from. Built last,
+    since every section may mint a derived id.
 
     Raises:
         RuntimeError: a published id has no IRI, so a derived entity was minted without
             registering the node it came from.
     """
-    uris = model.uri_rows()
-    uri_by_id = {row["id"]: row["uri"] for row in uris if row.get("uri")}
     published = {
         "data_access": data_access,
         "data_access.write": [entry["write"].get("id") for entry in data_access.values()],
@@ -362,7 +409,7 @@ def provenance(model: Model, functions, algorithm_data, data_access: dict, telem
     unresolved: dict[str, set] = {}
     for origin, value_ids in published.items():
         for value_id in value_ids:
-            if isinstance(value_id, str) and value_id and value_id not in uri_by_id:
+            if isinstance(value_id, str) and value_id and not model.iri_of(value_id):
                 unresolved.setdefault(value_id, set()).add(origin)
     if unresolved:
         details = "\n".join(
@@ -388,8 +435,8 @@ def provenance(model: Model, functions, algorithm_data, data_access: dict, telem
             row["unit"] = member.unit.iri
         writer = (data_access.get(row["id"]) or {}).get("write") or {}
         written_from = [writer["id"]] if writer.get("kind") == "view" else reads.get(row["id"], ())
-        sources = [uri_by_id[read] for read in written_from if read in uri_by_id]
+        sources = [iri for read in written_from if (iri := model.iri_of(read))]
         if sources:
             row["sources"] = sources
 
-    return {"uris": uris, "derivations": derivations}
+    return derivations

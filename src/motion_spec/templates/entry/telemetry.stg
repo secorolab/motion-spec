@@ -498,12 +498,10 @@ public:
     // health record -- and the run's recoverable tail -- with it. Closing twice is a no-op.
     void close() { logger_.close(); \}
 
-    void begin_tick(double t, std::uint64_t step, std::int64_t active_motion) {
-        begin_tick(t, step, active_motion, active_motion);
-    \}
-
-    void begin_tick(double t, std::uint64_t step, std::int64_t active_motion, std::int64_t fsm_state) {
-        tick_start_ns_ = steady_time_ns();
+    // TICK_START_NS is when the loop began this tick, so compute_ns spans its whole computation
+    void begin_tick(double t, std::uint64_t step, std::int64_t active_motion, std::int64_t fsm_state,
+                    std::int64_t tick_start_ns) {
+        tick_start_ns_ = tick_start_ns;
         const std::int64_t now = wall_time_ns();
         scratch_ = Frame{};
         scratch_.t = t;

@@ -115,6 +115,7 @@ class Monitor:
     ros: RosPublication | None = None
     answer: RosGoalAnswer | None = None
     message: MessageCondition | None = None
+    goal: dict | None = None
 
 
 @dataclass(kw_only=True)
@@ -225,7 +226,7 @@ class Perturbation:
     """A disturbance the simulator applies to one body while a state is active.
 
     `wrench_id` is what the authored magnitude and direction compose to, stated in the frame the
-    direction is seen by; `applied_id` is that wrench rotated into the world frame MuJoCo's
+    direction is seen by; `applied_id` is that wrench rotated into the world frame the simulator's
     applied-force slots are read in, and is what the frame log records. `active_id` says whether
     the window was open on the cycle the log recorded.
     """
@@ -241,6 +242,7 @@ class Perturbation:
     has_gate: bool = False
     terms: list = field(default_factory=list)
     gate_any: bool = False
+    body_uri: str = ""
     type: str = field(default="Perturbation")
 
 

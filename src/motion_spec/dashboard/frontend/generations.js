@@ -361,8 +361,8 @@ function bindGenerationConsole(page, path) {
 function factsMarkup(generation) {
   return [
     fact("Runtime", generation.simulated ? "Simulated" : "Real world", "fact-key"),
-    fact("Platform", generation.platform, "fact-key", generation.toolchain?.mujoco),
-    fact("Backend", generation.backend, "", generation.toolchain?.wrapper),
+    fact("Platform", generation.platform, "fact-key", generation.toolchain?.platform),
+    fact("Backend", generation.backend, "", generation.toolchain?.backend),
     fact("Motions", generation.motions),
     fact("Constraints", generation.authored_constraints),
     fact("Generated", stampText(generation.created)),

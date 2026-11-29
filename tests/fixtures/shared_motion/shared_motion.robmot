@@ -20,12 +20,12 @@ context (ns=app) shared {
             as-seen-by: <world_tree.world_body.world>
         } = (0.0, 0.0, -9.81) m/s^2,
         pose pose-ee-base {
-            of:         <gripper.g_base.g_pinch>,
+            of:         <gripper.base.pinch>,
             wrt:        <kinova.base_link.base_link_origin>,
             as-seen-by: <kinova.base_link.base_link_origin>
         },
         velocity-twist twist-ee-base {
-            of:         <gripper.g_base.g_pinch>,
+            of:         <gripper.base.pinch>,
             wrt:        <kinova.base_link.base_link_origin>,
             as-seen-by: <kinova.base_link.base_link_origin>
         },

@@ -265,6 +265,7 @@ def missing_prerequisites(
     Only what setup cannot supply itself. Everything it does install carries a
     `motion-spec setup <name>` remedy instead, and is absent here by construction.
     """
+    from motion_spec.backends import BACKENDS
     from motion_spec.health import (
         apt_packages,
         check_health,
@@ -288,7 +289,9 @@ def missing_prerequisites(
         apt_packages(
             check_health(
                 profiles,
-                ("mujoco",) if "build" in profiles else (),
+                tuple(backend.target for backend in BACKENDS.values() if backend.simulated)
+                if "build" in profiles
+                else (),
                 on_progress=lambda done, dependency: None,
             )
         )

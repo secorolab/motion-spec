@@ -233,14 +233,15 @@ def record_ir_generation(
     generation: Path,
     inputs: dict[URIRef, URIRef],
     activity: URIRef,
-    ir: dict,
+    model,
     ir_path: Path,
     derived_path: Path,
     *,
     started: datetime,
     ended: datetime,
 ) -> URIRef:
-    """The IR's transformation from the files INPUTS maps to the agents that wrote them.
+    """The IR's transformation from the files INPUTS maps to the agents that wrote them, and
+    MODEL's agents as the modelled agents a run of it is associated with.
 
     Returns:
         URI of the IR
@@ -260,8 +261,11 @@ def record_ir_generation(
     for source, agent in inputs.items():
         bundle.add((source, PROV.wasAttributedTo, agent))
 
-    for robot in (ir["composition"]["scene"] or {}).get("robots") or ():
-        add_agent(bundle, URIRef(robot["agent"]), (URI_AGN_TYPE_MOD_AGN,), robot["id"])
+    from motion_spec.rdf_parser.agents import agent_assemblies
+    from motion_spec.rdf_parser.model import local_name
+
+    for assembly in agent_assemblies(model):
+        add_agent(bundle, assembly.agent, (URI_AGN_TYPE_MOD_AGN,), local_name(assembly.agent))
     return targets[0]
 
 
@@ -311,20 +315,18 @@ def record_build(
 
 
 def build_derivation_document(
-    ir: dict, derived: Graph, authored: list[Graph], activity: URIRef
+    derivations: list, derived: Graph, authored: list[Graph], activity: URIRef
 ) -> Graph:
-    """Declare what IR generation added: every derived entity the IR uses, with what it is and
+    """Declare what IR generation added: every derived entity of DERIVATIONS, with what it is and
     what it is computed from, and every node it materialized in DERIVED.
 
     A frame-log slot names its value by IRI, and most of those values have no node in the
     authored model; without this graph a run graph could make no statement about them. ACTIVITY
     is the IR's generation, as the generation document names it.
     """
-    used = ir_strings(ir)
     graph = Graph()
-    for entry in ir["provenance"]["derivations"]:
-        if entry["id"] in used:
-            add_derivation(graph, entry, activity)
+    for entry in derivations:
+        add_derivation(graph, entry, activity)
     graph += derived
     for subject in set(derived.subjects()):
         if isinstance(subject, URIRef) and not any(
@@ -333,24 +335,6 @@ def build_derivation_document(
             add_entity(graph, subject)
             graph.add((subject, PROV.wasGeneratedBy, activity))
     return graph
-
-
-def ir_strings(ir: dict) -> set[str]:
-    """Every string IR holds outside its provenance section, which itself is not a use."""
-    provenance = ir["provenance"]
-    used: set[str] = set()
-    pending = [ir]
-    while pending:
-        value = pending.pop()
-        if value is provenance:
-            continue
-        if isinstance(value, dict):
-            pending.extend(value.values())
-        elif isinstance(value, list):
-            pending.extend(value)
-        elif isinstance(value, str):
-            used.add(value)
-    return used
 
 
 def add_derivation(graph: Graph, entry: dict, activity: URIRef) -> None:
@@ -417,18 +401,20 @@ def record_execution(
     the executable the generation's build generated -- which has its provenance in GENERATED's
     generation document -- and the platform IRI PLATFORM_FACTS names. It is associated with the
     process EXECUTABLE ran as and with every robot that document models. The process acted, in this run, on behalf of motion-spec, which launched it, and of
-    the runtime it drove (mj_kdl_wrapper in simulation, else the named backend): a qualified
-    `prov:Delegation` each, as the generation's tools acted for motion-spec in the generation.
+    the runtime package its backend is: a qualified `prov:Delegation` each, as the generation's
+    tools acted for motion-spec in the generation.
     """
+    from motion_spec.backends import BACKENDS
+
     generation_document = generated / GENERATION_DOCUMENT
     generation = read_generation_dataset(generation_document)
     motion_spec = add_package(bundle, "motion_spec")
+    package = BACKENDS[platform_facts["backend"]].runtime_package
     if platform_facts.get("simulated"):
-        runtime = add_package(bundle, "mj_kdl_wrapper")
+        runtime = add_package(bundle, package)
     else:
-        backend = platform_facts.get("backend") or "runtime"
-        runtime = URIRef(PackageURL(type="generic", name=backend).to_string())
-        load_pkg_prov(bundle, PackageInfo(name=backend, purl=runtime))
+        runtime = URIRef(PackageURL(type="generic", name=package).to_string())
+        load_pkg_prov(bundle, PackageInfo(name=package, purl=runtime))
     process = URIRef(uuid4().urn)
     add_agent(bundle, process, (PROV.SoftwareAgent,), executable.name)
     add_delegation(bundle, process, motion_spec, run)

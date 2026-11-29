@@ -67,7 +67,7 @@ def test_a_frame_the_chain_cannot_index_fails_while_generating(
 
 
 ARM = "https://example.test/arm/"
-GRIPPER_JOINT = "https://example.test/gripper/g_left_driver_joint"
+GRIPPER_JOINT = "https://example.test/gripper/left_driver_joint"
 
 
 # A joint is found by which joint it is: another tree's joint of the same name is not the chain's,
@@ -79,9 +79,9 @@ GRIPPER_JOINT = "https://example.test/gripper/g_left_driver_joint"
         ("https://example.test/other_arm/joint_2", [], None, None),
         (
             f"{ARM}joint_2",
-            [JointForceSpecification("jf", "f_grip", "g_left_driver_joint", joint_iri=GRIPPER_JOINT)],
+            [JointForceSpecification("jf", "f_grip", "left_driver_joint", joint_iri=GRIPPER_JOINT)],
             None,
-            "g_left_driver_joint",
+            "left_driver_joint",
         ),
     ],
     ids=["read-by-identity", "same-name-other-tree", "force-off-chain"],

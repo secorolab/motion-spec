@@ -186,7 +186,7 @@ ex:wrist-ft.e0 rdf:value ex:pose-ee .
     )
     record = Pose(
         "pose_ee",
-        Frame("g_pinch", uri=f"{NS}scene/g_pinch"),
+        Frame("pinch", uri=f"{NS}scene/pinch"),
         None,
         [],
         Frame("base_link", uri=f"{NS}scene/base_link_origin"),
@@ -199,7 +199,7 @@ ex:wrist-ft.e0 rdf:value ex:pose-ee .
         1_000_000,
         {
             f"{NS}scene/base_link_origin": "kinova/base_link",
-            f"{NS}scene/g_pinch": "gripper/g_base/g_pinch",
+            f"{NS}scene/pinch": "gripper/base/pinch",
         },
     )
     (entry,) = publish["entries"]
@@ -207,7 +207,7 @@ ex:wrist-ft.e0 rdf:value ex:pose-ee .
     assert entry["payload_path"] == "transforms[0].transform."
     assert (entry["id_path"], entry["id_value"]) == (
         "transforms[0].child_frame_id",
-        "gripper/g_base/g_pinch",
+        "gripper/base/pinch",
     )
     assert (entry["frame_path"], entry["frame_id"]) == (
         "transforms[0].header.frame_id",

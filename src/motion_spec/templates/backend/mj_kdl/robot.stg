@@ -45,6 +45,8 @@ mobile-base-robot-struct() ::= <<
 struct mobile_base_robot {
     mjModel *model = nullptr;
     mjData *data = nullptr;
+    std::vector\<std::string\> pivot_names;
+    std::vector\<std::string\> wheel_names;
 };
 >>
 
@@ -110,17 +112,18 @@ world-port-joint-velocity(port) ::= "&mj_scene_joint_<port.slot>->velocity"
 world-port-aux-cmd(port)        ::= "&mj_actuator_<port.slot>->command"
 world-port-wrench-cmd(port)     ::= "&mj_body_wrench_<port.slot>->wrench"
 
-scene-state-setup(world_ports) ::= <<
-<world_ports.free_roots:{port | <scene-port-bind(port, "SceneFreeBodySlot", "mj_free_root", "bind_scene_free_body")>}; separator="\n">
-<world_ports.joints:{port | <scene-port-bind(port, "SceneJointSlot", "mj_scene_joint", "bind_scene_joint")>}; separator="\n">
-<world_ports.aux_cmds:{port | <scene-port-bind(port, "SceneActuatorSlot", "mj_actuator", "bind_scene_actuator")>}; separator="\n">
-<world_ports.wrench_cmds:{port | <scene-port-bind(port, "SceneWrenchSlot", "mj_body_wrench", "bind_scene_wrench")>}; separator="\n">
+scene-state-setup(world_ports, scene) ::= <<
+<world_ports.free_roots:{port | <scene-port-bind(port, scene, "Body", "SceneFreeBodySlot", "mj_free_root", "bind_scene_free_body")>}; separator="\n">
+<world_ports.joints:{port | <scene-port-bind(port, scene, "Joint", "SceneJointSlot", "mj_scene_joint", "bind_scene_joint")>}; separator="\n">
+<world_ports.aux_cmds:{port | <scene-port-bind(port, scene, "Joint", "SceneActuatorSlot", "mj_actuator", "bind_scene_actuator")>}; separator="\n">
+<world_ports.wrench_cmds:{port | <scene-port-bind(port, scene, "Body", "SceneWrenchSlot", "mj_body_wrench", "bind_scene_wrench")>}; separator="\n">
 >>
 
-scene-port-bind(port, slot_type, name, bind) ::= <<
-    mj_kdl::<slot_type> *<name>_<port.slot> = mj_kdl::<bind>(&mj_env.scene, "<port.mapping>");
+scene-port-bind(port, scene, kind, slot_type, name, bind) ::= <<
+    const std::string <name>_<port.slot>_name = mj_ref({"<scene.elements.(port.iri).instance>", "<scene.elements.(port.iri).name>", mj_kdl::ElementKind::<kind>\});
+    mj_kdl::<slot_type> *<name>_<port.slot> = mj_kdl::<bind>(&mj_env.scene, <name>_<port.slot>_name.c_str());
     if (!<name>_<port.slot>) {
-        std::cerr \<\< "<bind>() failed for '<port.mapping>'\\n";
+        std::cerr \<\< "<bind>() failed for '" \<\< <name>_<port.slot>_name \<\< "'\\n";
         mj_kdl::cleanup(&mj_env);
         return 1;
     \}
@@ -159,29 +162,29 @@ mj-sensor-member-ForceTorque(solver, sensor) ::= <<
 robot-state-init(solver) ::= <<
 >>
 
-// The wrapper prefixes the MuJoCo names itself; `name` is only what the chain looks it up by.
-mj-sensor-ForceTorque(solver, sensor) ::= <<
+mj-sensor-ForceTorque(solver, sensor, scene) ::= <<
     {
-        mj_kdl::ForceTorqueSensorSpec ft_spec{\};
-        ft_spec.name = "<sensor.id>";
-        ft_spec.force_sensor = "<sensor.model_entities.Force>";
-        ft_spec.torque_sensor = "<sensor.model_entities.Torque>";
-        ft_spec.frame_site = "<sensor.local_frame>";
-        mj_tool_<solver.runtime.id>.ft_sensors.push_back(ft_spec);
+        const std::string ft_instance = "<scene.elements.(sensor.uri).instance>";
+        mj_kdl::ForceTorqueSensorRef ft_ref{\};
+        ft_ref.name = "<sensor.id>";
+        ft_ref.force_sensor = {ft_instance, "<sensor.model_entities.Force>", mj_kdl::ElementKind::Sensor\};
+        ft_ref.torque_sensor = {ft_instance, "<sensor.model_entities.Torque>", mj_kdl::ElementKind::Sensor\};
+        ft_ref.frame_site = mj_kdl::ElementRef{ft_instance, "<sensor.local_frame>", mj_kdl::ElementKind::Site\};
+        mj_tool_<solver.runtime.id>.ft_sensors.push_back(ft_ref);
     \}
 >>
 
-robot-init(solver) ::= <<
+robot-init(solver, scene) ::= <<
 <if(solver.runtime.owner)>    mj_kdl::Robot mj_<solver.runtime.id>{};
-<if(solver.hardware.tool_body)>    mj_kdl::ToolFrameSpec mj_tool_<solver.runtime.id>{};
-<solver.sensors:{s |<({mj-sensor-<s.type>})(solver, s)>
+<if(solver.hardware.tool_body)>    mj_kdl::ToolFrameRef mj_tool_<solver.runtime.id>{};
+<solver.sensors:{s |<({mj-sensor-<s.type>})(solver, s, scene)>
 }><endif>    KDL::Chain built_chain_<solver.runtime.id>{};
     if (!<solver.chain.namespace>::make_chain_<solver.chain.name>(world_tree_<solver.chain.tree>, &built_chain_<solver.runtime.id>)) {
         std::cerr \<\< "make_chain_<solver.chain.name>() failed for runtime <solver.runtime.id>\n";
         mj_kdl::cleanup(&mj_env);
         return 1;
     \}
-    if (const auto _s = mj_kdl::init_robot_from_chain(&mj_<solver.runtime.id>, &mj_env, built_chain_<solver.runtime.id>, {<solver.chain.joints:{j |"<j.name>"}; separator=", ">\}, "<solver.runtime.prefix>"<if(solver.hardware.tool_body)>, &mj_tool_<solver.runtime.id><endif>); !_s) {
+    if (const auto _s = mj_kdl::init_robot_from_chain(&mj_<solver.runtime.id>, &mj_env, built_chain_<solver.runtime.id>, {<solver.chain.joints:{j |mj_kdl::ElementRef{"<scene.elements.(j.iri).instance>", "<scene.elements.(j.iri).name>", mj_kdl::ElementKind::Joint\}}; separator=", ">\}, <if(solver.hardware.tool_body)>&mj_tool_<solver.runtime.id><else>nullptr<endif>); !_s) {
         std::cerr \<\< "init_robot_from_chain() failed for runtime <solver.runtime.id>: " \<\< _s.error \<\< "\n";
         mj_kdl::cleanup(&mj_env);
         return 1;
@@ -281,89 +284,43 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
     mj_scene.timestep = <scene.timestep_s>;
     mj_scene.gravity = {<scene.gravity; separator=", ">};
     mj_scene.use_stage = true;
-<scene.robots:{robot |
+<scene.instances:{instance |
     {
-        const std::filesystem::path robot_mjcf_path = "<robot.path>";
-        if (!std::filesystem::is_regular_file(robot_mjcf_path)) {
-            std::cerr \<\< "MJCF model not found: <robot.path>\\n";
-            return 1;
-        \}
-        mj_kdl::RobotSpec mj_robot_spec{\};
-        mj_robot_spec.path = robot_mjcf_path.string();
-        mj_robot_spec.prefix = "<robot.prefix>";
-        mj_robot_spec.attach_to.kind = mj_kdl::AttachKind::<robot.attach_kind>;
-        mj_robot_spec.attach_to.name = "<robot.attach_name>";
-        mj_robot_spec.pos[0] = <robot.pos_x>;
-        mj_robot_spec.pos[1] = <robot.pos_y>;
-        mj_robot_spec.pos[2] = <robot.pos_z>;
-        mj_robot_spec.quat[0] = <robot.quat_x>;
-        mj_robot_spec.quat[1] = <robot.quat_y>;
-        mj_robot_spec.quat[2] = <robot.quat_z>;
-        mj_robot_spec.quat[3] = <robot.quat_w>;
-<robot.attachments:{attachment |
-        {
-            const std::filesystem::path attachment_path = "<attachment.path>";
-            if (!std::filesystem::is_regular_file(attachment_path)) {
-                std::cerr \<\< "MJCF attachment not found: <attachment.path>\\n";
-                return 1;
-            \}
-            mj_kdl::AttachmentSpec attachment_spec{\};
-            attachment_spec.mjcf_path = attachment_path.string();
-            attachment_spec.attach_to.kind = mj_kdl::AttachKind::<attachment.attach_kind>;
-            attachment_spec.attach_to.name = "<attachment.attach_to>";
-            attachment_spec.prefix = "<attachment.prefix>";
-            attachment_spec.pos[0] = <attachment.pos_x>;
-            attachment_spec.pos[1] = <attachment.pos_y>;
-            attachment_spec.pos[2] = <attachment.pos_z>;
-            attachment_spec.quat[0] = <attachment.quat_x>;
-            attachment_spec.quat[1] = <attachment.quat_y>;
-            attachment_spec.quat[2] = <attachment.quat_z>;
-            attachment_spec.quat[3] = <attachment.quat_w>;
-            mj_robot_spec.attachments.push_back(attachment_spec);
-        \}
-}; separator="\n">
-        mj_scene.robots.push_back(mj_robot_spec);
-    \}
-}; separator="\n">
-<scene.objects:{object |
-    {
-        mj_kdl::SceneObject object_spec{\};
-        object_spec.name = "<object.body>";
-        // 0.4 keeps an asset's element names as authored; the scene's mappings name them as 0.3 did.
-        object_spec.prefix = "<object.body>_";
-        object_spec.attach_to.kind = mj_kdl::AttachKind::<object.attach_kind>;
-        object_spec.attach_to.name = "<object.attach_name>";
-        const std::filesystem::path object_path = "<object.path>";
-        if (!std::filesystem::is_regular_file(object_path)) {
-            std::cerr \<\< "MJCF object not found: <object.path>\\n";
-            return 1;
-        \}
-        object_spec.mjcf_path = object_path.string();
-<if(object.draw)>
-        // Drawn this run: the drawn position, on the frame the pose states it against.
-        const KDL::Frame object_frame =
-            KDL::Frame(KDL::Rotation::Quaternion(<object.draw_base_quat; separator=", ">),
-                       KDL::Vector(<object.draw_base_pos; separator=", ">)) *
-            KDL::Frame(KDL::Rotation::Quaternion(<object.draw_rotation; separator=", ">),
-                       KDL::Vector(<object.draw>_draw[0], <object.draw>_draw[1], <object.draw>_draw[2]));
-        object_frame.M.GetQuaternion(object_spec.quat[0], object_spec.quat[1], object_spec.quat[2], object_spec.quat[3]);
-        for (int i = 0; i \< 3; ++i) object_spec.pos[i] = object_frame.p[i];
-<else>
-        object_spec.pos[0] = <object.pos_x>;
-        object_spec.pos[1] = <object.pos_y>;
-        object_spec.pos[2] = <object.pos_z>;
-        object_spec.quat[0] = <object.quat_x>;
-        object_spec.quat[1] = <object.quat_y>;
-        object_spec.quat[2] = <object.quat_z>;
-        object_spec.quat[3] = <object.quat_w>;
+        mj_kdl::ModelInstance model_instance{\};
+        model_instance.id = "<instance.id>";
+        model_instance.mjcf_path = "<instance.path>";
+<if(instance.parent_kind)>
+        model_instance.parent = mj_kdl::ElementRef{"<instance.parent_instance>", "<instance.parent_name>", mj_kdl::ElementKind::<instance.parent_kind>\};
 <endif>
-        object_spec.fixed = <object.fixed>;
-        mj_scene.objects.push_back(object_spec);
+<if(instance.torque)>
+        model_instance.modes = {mj_kdl::CtrlModeSpec{\}\};
+<endif>
+        model_instance.free = <instance.free>;
+<if(instance.draw)>
+        // Drawn this run: the drawn position, on the frame the pose states it against.
+        const KDL::Frame instance_frame =
+            KDL::Frame(KDL::Rotation::Quaternion(<instance.draw_base_quat; separator=", ">),
+                       KDL::Vector(<instance.draw_base_pos; separator=", ">)) *
+            KDL::Frame(KDL::Rotation::Quaternion(<instance.draw_rotation; separator=", ">),
+                       KDL::Vector(<instance.draw>_draw[0], <instance.draw>_draw[1], <instance.draw>_draw[2]));
+        instance_frame.M.GetQuaternion(model_instance.quat[0], model_instance.quat[1], model_instance.quat[2], model_instance.quat[3]);
+        for (int i = 0; i \< 3; ++i) model_instance.pos[i] = instance_frame.p[i];
+<else>
+        model_instance.pos[0] = <instance.pos_x>;
+        model_instance.pos[1] = <instance.pos_y>;
+        model_instance.pos[2] = <instance.pos_z>;
+        model_instance.quat[0] = <instance.quat_x>;
+        model_instance.quat[1] = <instance.quat_y>;
+        model_instance.quat[2] = <instance.quat_z>;
+        model_instance.quat[3] = <instance.quat_w>;
+<endif>
+        mj_scene.instances.push_back(model_instance);
     \}
 }; separator="\n">
 <scene.frames:{frame |
     {
         mj_kdl::SiteSpec site_spec{\};
+        site_spec.instance = "<frame.instance>";
         site_spec.body = "<frame.body>";
         site_spec.name = "<frame.name>";
 <if(frame.segment)>
@@ -390,6 +347,7 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
     {
         mj_kdl::CameraSpec camera_spec{\};
         camera_spec.name = "<camera.name>";
+        camera_spec.instance = "<camera.instance>";
         camera_spec.body = "<camera.body>";
         camera_spec.pos[0] = <camera.pos_x>;
         camera_spec.pos[1] = <camera.pos_y>;
@@ -406,6 +364,14 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
         std::cerr \<\< "mj_kdl::init_env() failed: " \<\< _s.error \<\< "\\n";
         return 1;
     }
+    const auto mj_ref = [&mj_env](const mj_kdl::ElementRef &ref) {
+        std::string name;
+        if (const auto _s = mj_kdl::resolve(&mj_env.resolver, ref, &name); !_s) {
+            std::cerr \<\< _s.error \<\< "\\n";
+            std::exit(1);
+        }
+        return name;
+    };
 
     // Contact-solver policy: accuracy and grip fidelity bought with sim time per step.
     constexpr int kMjSolverIterations = 100;
@@ -416,9 +382,9 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
     mj_env.model->opt.impratio   = kMjImpratio;
     mj_env.model->opt.cone       = mjCONE_ELLIPTIC;
 
-<scene-state-setup(world_ports)>
+<scene-state-setup(world_ports, scene)>
 <serial_chain_solvers:{solver |<robot-state-init(solver)>
-<robot-init(solver)>
+<robot-init(solver, scene)>
 <robot-chain(solver)>
 <robot-assign(solver)><mj-sensor-io-assign(solver)>}; separator="\n">
 
@@ -498,7 +464,8 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
 <else>
         if (!_video.empty()) {
 <endif>
-            const std::string _name = mj_name2id(mj_env.model, mjOBJ_CAMERA, "<camera.id>") \>= 0 ? "<camera.id>" : "";
+            std::string _name;
+            if (!mj_kdl::resolve(&mj_env.resolver, {"<scene.elements.(camera.uri).instance>", "<scene.elements.(camera.uri).name>", mj_kdl::ElementKind::Camera\}, &_name)) _name.clear();
             if (_name.empty()) {
 <if(ros)>
                 std::cerr \<\< "camera '<camera.id>' names no camera in the compiled scene; not rendered\\n";
@@ -632,7 +599,7 @@ app-chain-control-paused-step(serial_chain_solvers) ::= <<
 >>
 
 // arrows at the CoM, where MuJoCo applies xfrc_applied; length is the magnitude
-perturbation-arrows(perturbations, trace) ::= <<
+perturbation-arrows(perturbations, scene) ::= <<
         if (!headless) {
             static constexpr float  kPerturbForceRGBA[4]  = {0.95f, 0.15f, 0.15f, 1.0f};
             static constexpr float  kPerturbTorqueRGBA[4] = {0.15f, 0.45f, 0.95f, 1.0f};
@@ -640,12 +607,12 @@ perturbation-arrows(perturbations, trace) ::= <<
             static constexpr double kPerturbArrowMax      = 0.6;  // m
             static constexpr float  kPerturbGuideRGBA[4]  = {0.95f, 0.45f, 0.45f, 0.35f};
             static constexpr double kPerturbGuideDash     = 0.05; // m drawn, then as much skipped
-<if(!trace.enabled)>            // Nothing else draws an overlay in this model, so the per-frame clear belongs here.
             mj_kdl::clear_trace(&mj_env);
-<endif><perturbations:{p |            if (data.<p.active_id>) {
+<perturbations:{p |            if (data.<p.active_id>) {
                 const mjModel *_pmodel<i0> = robot.<p.robot_id>.robot->model;
                 const mjData  *_pdata<i0>  = robot.<p.robot_id>.robot->data;
-                const int      _pbody<i0>  = mj_name2id(_pmodel<i0>, mjOBJ_BODY, "<p.body>");
+                static const std::string _pbody_name<i0> = mj_ref({"<scene.elements.(p.body_uri).instance>", "<scene.elements.(p.body_uri).name>", mj_kdl::ElementKind::Body\});
+                const int      _pbody<i0>  = mj_name2id(_pmodel<i0>, mjOBJ_BODY, _pbody_name<i0>.c_str());
                 if (_pbody<i0> >= 0) {
                     const KDL::Vector _pat<i0>(_pdata<i0>->xipos[3 * _pbody<i0> + 0],
                                                _pdata<i0>->xipos[3 * _pbody<i0> + 1],
@@ -687,52 +654,6 @@ perturbation-arrows(perturbations, trace) ::= <<
 }>        \}
 >>
 
-app-chain-trace-update(serial_chain_solvers, trace) ::= <<
-<if(trace.enabled)>
-<if(trace.has_targets)>
-        if (!headless) {
-            // Live EE trajectory trace: one bounded polyline per referenced link,
-            // each link's world frame read straight from MuJoCo. Length and colour
-            // come from the ENVIRONMENT TRACE block in the .robmot model.
-            static constexpr size_t kTraceMax = <trace.length>; // bounded by user_scn maxgeom (open_viewer)
-            static constexpr float kTraceRGBA[4] = {
-                <trace.color_r>f, <trace.color_g>f, <trace.color_b>f, <trace.color_a>f};
-            mj_kdl::clear_trace(&mj_env);
-<trace.targets:{target |            static std::deque\<KDL::Vector> _trace<i0>;
-            KDL::Frame _f<i0>;
-            if (mj_kdl::get_site_frame(&mj_env, "<target.link>", &_f<i0>) || mj_kdl::get_body_frame(&mj_env, "<target.link>", &_f<i0>)) _trace<i0>.push_back(_f<i0>.p);
-            if (_trace<i0>.size() > kTraceMax) _trace<i0>.pop_front();
-            for (size_t _i = 1; _i \< _trace<i0>.size(); ++_i)
-                mj_kdl::add_trace_segment(&mj_env, _trace<i0>[_i - 1], _trace<i0>[_i], kTraceRGBA);
-}>        }
-<else>
-        if (!headless) {
-            // Live EE trajectory trace: bounded ring of recent EE positions in
-            // world frame, redrawn each frame as a polyline overlay. pose_ee_base
-            // is FK output in the chain-root frame, so lift it into world via the
-            // base body pose (cached once; base is fixed). Length and colour come
-            // from the ENVIRONMENT TRACE block in the .robmot model.
-            static std::deque\<KDL::Vector> _trace;
-            static constexpr size_t kTraceMax = <trace.length>; // bounded by user_scn maxgeom (open_viewer)
-            static constexpr float kTraceRGBA[4] = {
-                <trace.color_r>f, <trace.color_g>f, <trace.color_b>f, <trace.color_a>f};
-            static bool _trace_base_ok = false;
-            static KDL::Frame _trace_world_T_base;
-            if (!_trace_base_ok) {
-                _trace_base_ok = mj_kdl::get_body_frame(
-                    &mj_env, "<first(serial_chain_solvers).chain.root>", &_trace_world_T_base);
-            }
-            _trace.push_back(_trace_world_T_base * data.pose_ee_base.p);
-            if (_trace.size() > kTraceMax) _trace.pop_front();
-            mj_kdl::clear_trace(&mj_env);
-            for (size_t _i = 1; _i \< _trace.size(); ++_i) {
-                mj_kdl::add_trace_segment(&mj_env, _trace[_i - 1], _trace[_i], kTraceRGBA);
-            }
-        }
-<endif>
-<endif>
->>
-
 // mobile platform: the read and write ends resources/mobile_base.stg leaves to a backend
 
 base-state-members() ::= <<
@@ -749,22 +670,20 @@ base-state-members() ::= <<
 base-resolve(resources) ::= <<
     {
         const mjModel *_m = robot.mobile_base.model;
-        static const char *_pivot_names[NUM_DRIVES] = {<resources.by_kind.mobile_base.drives:{drive |"<drive.pivot_joint>"}; separator=", ">};
-        static const char *_wheel_names[NUM_DRIVES * NUM_WHL_COORD] = {<resources.by_kind.mobile_base.drives:{drive |<drive.wheels:{wheel |"<wheel>"}; separator=", ">}; separator=", ">};
         for (int i = 0; i \< NUM_DRIVES; ++i) {
-            const int _pivot = mj_name2id(_m, mjOBJ_JOINT, _pivot_names[i]);
+            const int _pivot = mj_name2id(_m, mjOBJ_JOINT, robot.mobile_base.pivot_names[i].c_str());
             if (_pivot \< 0) {
-                std::cerr \<\< "model has no joint '" \<\< _pivot_names[i] \<\< "'\\n";
+                std::cerr \<\< "model has no joint '" \<\< robot.mobile_base.pivot_names[i].c_str() \<\< "'\\n";
                 std::exit(1);
             \}
             state.pivot_qpos[i] = _m->jnt_qposadr[_pivot];
             state.pivot_dof[i] = _m->jnt_dofadr[_pivot];
             for (int w = 0; w \< NUM_WHL_COORD; ++w) {
                 const int _channel = i * NUM_WHL_COORD + w;
-                const int _joint = mj_name2id(_m, mjOBJ_JOINT, _wheel_names[_channel]);
-                const int _act = mj_name2id(_m, mjOBJ_ACTUATOR, _wheel_names[_channel]);
+                const int _joint = mj_name2id(_m, mjOBJ_JOINT, robot.mobile_base.wheel_names[_channel].c_str());
+                const int _act = mj_name2id(_m, mjOBJ_ACTUATOR, robot.mobile_base.wheel_names[_channel].c_str());
                 if (_joint \< 0 || _act \< 0) {
-                    std::cerr \<\< "model has no joint/actuator '" \<\< _wheel_names[_channel] \<\< "'\\n";
+                    std::cerr \<\< "model has no joint/actuator '" \<\< robot.mobile_base.wheel_names[_channel].c_str() \<\< "'\\n";
                     std::exit(1);
                 \}
                 state.wheel_dof[_channel] = _m->jnt_dofadr[_joint];
@@ -814,9 +733,13 @@ base-write(resources) ::= <<
     \}
 >>
 
-app-main-base-setup() ::= <<
+app-main-base-setup(resources, scene) ::= <<
     robot.mobile_base.model = mj_env.model;
     robot.mobile_base.data = mj_env.data;
+<resources.by_kind.mobile_base.drives:{drive |
+    robot.mobile_base.pivot_names.push_back(mj_ref({"<scene.elements.(drive.pivot_uri).instance>", "<scene.elements.(drive.pivot_uri).name>", mj_kdl::ElementKind::Joint\}));
+<drive.wheel_uris:{wheel |
+    robot.mobile_base.wheel_names.push_back(mj_ref({"<scene.elements.(wheel).instance>", "<scene.elements.(wheel).name>", mj_kdl::ElementKind::Joint\}));}; separator="">}; separator="">
 >>
 
 backend-runtime(resources) ::= ""

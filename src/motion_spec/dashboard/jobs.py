@@ -216,6 +216,7 @@ def health_report(refresh: bool = False) -> dict:
     thread = HEALTH["thread"]
     running = thread is not None and thread.is_alive()
     if not running and (refresh or HEALTH["checks"] is None):
+        from motion_spec.backends import BACKEND_BY_TARGET
         from motion_spec.health import check_health
 
         def collect() -> None:
@@ -224,7 +225,7 @@ def health_report(refresh: bool = False) -> dict:
 
             checks = check_health(
                 ("all",),
-                ("mujoco", "robif2b"),
+                tuple(BACKEND_BY_TARGET),
                 env=ENVIRONMENT.get("captured"),
                 on_progress=progress,
             )

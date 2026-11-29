@@ -248,17 +248,10 @@ class Model:
 
         The other half of the derived-IRI rule: `register_derived` names an entity that has no
         node, this names one that will have triples of its own, so it needs no registration --
-        it becomes a graph subject and so an authored IRI in `uri_rows`. The pattern is
+        it becomes a graph subject and so an authored IRI `iri_of` resolves. The pattern is
         behaviour: these IRIs surface in the telemetry artifact and in the run graph.
         """
         return URIRef(f"{parent}.derived-{suffix}")
-
-    def uri_rows(self) -> list[dict]:
-        """``[{id, uri}]`` for every one of the model's own nodes, then every derived entity: one
-        row per id, since an id names one entity."""
-        authored = [{"id": id_, "uri": str(node)} for id_, node in self.node_by_id.items()]
-        derived = [{"id": id_, "uri": entry.uri} for id_, entry in self._derived.items()]
-        return authored + derived
 
     def derivation_nodes(self) -> list[dict]:
         """Derivation-graph nodes: what each derived entity is, and what it came from."""

@@ -207,8 +207,12 @@ def constraint_evaluator(model, node) -> ConstraintEvaluator:
 
 
 @reader
-def monitor_record(model, node) -> Monitor:
-    """A monitor: a level flag its constraint sets continuously, or an edge event it fires once."""
+def monitor_record(model, node, served_status_id) -> Monitor:
+    """A monitor: a level flag its constraint sets continuously, or an edge event it fires once.
+
+    `served_status_id` is the served action's goal status (`action_server`'s), None when the
+    model serves none; a monitor comparing it is a goal monitor.
+    """
     graph = model.graph
     handler = ensure_one_typed_subject_uri(
         graph, node, CSTR_HDL.monitors, CSTR_HDL.ConstraintHandler
@@ -272,6 +276,18 @@ def monitor_record(model, node) -> Monitor:
             str(graph.value(field_node, NS_MM_ROS["field-path"]) or ""),
             str(graph.value(graph.value(condition, CSTR["reference-value"]), RDF.value)),
         )
+    goal_statuses = [
+        (condition, status_node)
+        for condition in monitored
+        if (status_node := graph.value(condition, CSTR["quantity"])) is not None
+        and model.id(status_node) == served_status_id
+    ]
+    if goal_statuses:
+        ((condition, status_node),) = goal_statuses
+        shared["goal"] = {
+            "status_id": model.id(status_node),
+            "value": str(graph.value(graph.value(condition, CSTR["reference-value"]), RDF.value)),
+        }
     publication = ros_publication(model, node)
     if CSTR_HDL["EdgeTriggeredMonitor"] not in get_node_types(graph, node):
         flag_node = graph.value(node, CSTR_HDL["flag"])
@@ -302,11 +318,12 @@ def monitor_record(model, node) -> Monitor:
     )
 
 
-def build_constraint_handlers(model, schedule, derivation):
+def build_constraint_handlers(model, schedule, derivation, served_status_id):
     """The constraint handlers, and the calls their evaluators and controllers imply.
 
     The controllers are attached here rather than read: an authored controller becomes one record
     per axis, and `constraint_handler.py` is the only module that decides how many.
+    `served_status_id` is `monitor_record`'s.
 
     Returns:
         `(handlers, steps)`: the handler records in declaration order, and every call the
@@ -324,7 +341,10 @@ def build_constraint_handlers(model, schedule, derivation):
             guarded_motion(model, graph.value(node, CSTR_HDL["motion"])),
             [constraint_evaluator(model, item) for item in graph[node : CSTR_HDL["evaluators"]]],
             [],
-            [monitor_record(model, item) for item in graph[node : CSTR_HDL["monitors"]]],
+            [
+                monitor_record(model, item, served_status_id)
+                for item in graph[node : CSTR_HDL["monitors"]]
+            ],
             order_by_node[node],
         )
         plans = derivation.controllers_by_handler.get(node, ())
@@ -389,7 +409,7 @@ class PhaseNodes:
     signal it reads instead, which is the only other thing tying it to a phase.
     """
 
-    def __init__(self, model, handler_node, motion_node):
+    def __init__(self, model, handler_node, motion_node, served_status_id):
         graph = model.graph
         self.raw = {phase: set(graph[motion_node : MOT[phase]]) for phase in MOTION_PHASES}
         self.constraints = {
@@ -411,10 +431,10 @@ class PhaseNodes:
                 self.errors[phase].add(error)
         self.monitors = {phase: [] for phase in MOTION_PHASES}
         for node in graph[handler_node : CSTR_HDL["monitors"]]:
-            # a message monitor watches no constraint of the motion; it runs with the until monitors
+            record = monitor_record(model, node, served_status_id)
             phase = (
                 "until"
-                if monitor_record(model, node).message is not None
+                if record.message is not None or record.goal is not None
                 else self.monitor_phase(graph, node)
             )
             if phase is not None:
@@ -532,10 +552,12 @@ def append_alignment_steps(model, active: list, constraints, active_plans, scope
 
 
 def commanded_force_nodes(
-    model, handler, handler_node, chain_solvers, function_input: dict
+    model, handler, run_solvers, chain_solvers, function_input: dict
 ) -> list:
     """The cartesian-force rows of the handler's motion drivers whose force a control law of the
     handler computes, directly or through any chain of functions.
+
+    `run_solvers` are the solver nodes the handler runs.
     """
     graph = model.graph
     control_outputs = {controller.control_signal.id for controller in handler.controllers}
@@ -547,7 +569,7 @@ def commanded_force_nodes(
     ]
     driver_nodes.extend(
         driver
-        for solver_node in graph.objects(handler_node, CSTR_HDL_EXT["runs-solver"])
+        for solver_node in run_solvers
         if (solver_node, RDF.type, SLV["ForceDistributionSolver"]) in graph
         for driver in graph[solver_node : SLV["motion-drivers"]]
     )
@@ -612,14 +634,17 @@ def forwarded_commands(
                 derivation.controllers_for(plan)[0].control_signal,
                 f"{runtime.runtime.prefix}{model.graph.compute_qname(target)[2]}",
                 runtime.id,
+                target_uri=str(target),
             )
         )
 
     return commands
 
 
-def build_motions(model, handlers, robots, computation, derivation, fsm):
+def build_motions(model, handlers, robots, computation, derivation, fsm, served_status_id):
     """Build one motion unit per handler, then fold on what only the whole set decides.
+
+    `served_status_id` is `monitor_record`'s.
 
     Returns:
         `(motions, fsm_meta)`: the motions in the order the handlers declare them, and the FSM
@@ -634,14 +659,17 @@ def build_motions(model, handlers, robots, computation, derivation, fsm):
     for handler in handlers:
         handler_node = model.node_by_id[handler.id]
         token = handler.motion.id
-        phase = PhaseNodes(model, handler_node, graph.value(handler_node, CSTR_HDL["motion"]))
+        phase = PhaseNodes(
+            model, handler_node, graph.value(handler_node, CSTR_HDL["motion"]), served_status_id
+        )
         plans = derivation.controllers_by_handler.get(handler_node, ())
         active_plans = [plan for plan in plans if plan.constraint in phase.constraints["while"]]
         active_controllers = [
             controller for plan in active_plans for controller in derivation.controllers_for(plan)
         ]
+        run_solvers = derivation.solvers_by_handler.get(handler_node, ())
         solver_ids = {model.id(plan.solver) for plan in plans} | {
-            model.id(solver) for solver in graph.objects(handler_node, CSTR_HDL_EXT["runs-solver"])
+            model.id(solver) for solver in run_solvers
         }
         chain_solvers = chain_solver_slices(handler, robots.serial_chains, solver_ids)
         evaluators = {
@@ -702,7 +730,7 @@ def build_motions(model, handlers, robots, computation, derivation, fsm):
         )
         append_new(active, [model.id(node) for node in leading])
         force_nodes = commanded_force_nodes(
-            model, handler, handler_node, chain_solvers, function_input
+            model, handler, run_solvers, chain_solvers, function_input
         )
         # claimed here, emitted after the control laws it reads
         commanded_force = scope.of(force_nodes, OPS_GENERIC + OPS_SOLVER + OPS_HANDLER)
@@ -742,7 +770,7 @@ def build_motions(model, handlers, robots, computation, derivation, fsm):
         when_ages = observation_ages(evaluators["when"])
         active_ages = observation_ages(evaluators["while"] + evaluators["until"])
         monitors = {
-            name: [monitor_record(model, node) for node in phase.monitors[name]]
+            name: [monitor_record(model, node, served_status_id) for node in phase.monitors[name]]
             for name in MOTION_PHASES
         }
         runs_in = graph.value(handler_node, CSTR_HDL_EXT["runs-in-state"])
@@ -949,6 +977,7 @@ def set_motion_conditions(motion) -> None:
     Per phase, the terms go onto the aggregate monitor, and onto any monitor whose one constraint
     is read directly rather than through a solver error -- an elapsed clock or an action goal's
     status. A message monitor has no evaluator: its one term reads the flag its subscription sets.
+    A goal monitor has none either: its one term compares the status the action server sets.
     """
     for phase, evaluators, monitors in (
         ("until", motion.until_evaluators, motion.until_monitors),
@@ -969,6 +998,14 @@ def set_motion_conditions(motion) -> None:
                 stamp_terms(
                     monitor,
                     [{"kind": "message", "slot_id": monitor.message.slot_id}],
+                    False,
+                    f"the '{phase}' phase of '{motion.id}'",
+                )
+                continue
+            if monitor.goal is not None:
+                stamp_terms(
+                    monitor,
+                    [{"kind": "goal-status", **monitor.goal}],
                     False,
                     f"the '{phase}' phase of '{motion.id}'",
                 )

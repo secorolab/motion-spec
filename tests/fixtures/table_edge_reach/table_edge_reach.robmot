@@ -17,7 +17,7 @@ context (ns=app) shared {
             as-seen-by: <world_tree.world_body.world>
         } = (0.0, 0.0, -9.81) m/s^2,
         pose pose-ee-base {
-            of:         <gripper.g_base.g_pinch>,
+            of:         <gripper.base.pinch>,
             wrt:        <kinova.base_link.base_link_origin>,
             as-seen-by: <kinova.base_link.base_link_origin>
         },
@@ -28,15 +28,15 @@ context (ns=app) shared {
         }
     },
     spec {
-        direction approach-axis { as-seen-by: <gripper.g_base.g_pinch> } = (0, 0, 1),
-        direction closing-axis { as-seen-by: <gripper.g_base.g_pinch> } = (0, 1, 0),
+        direction approach-axis { as-seen-by: <gripper.base.pinch> } = (0, 0, 1),
+        direction closing-axis { as-seen-by: <gripper.base.pinch> } = (0, 1, 0),
         direction down { as-seen-by: <kinova.base_link.base_link_origin> } = (0, 0, -1),
         direction up { as-seen-by: <kinova.base_link.base_link_origin> } = (0, 0, 1),
         direction edge-x { as-seen-by: <kinova.base_link.base_link_origin> } = (1, 0, 0),
         plane table-top { of: <world_tree.table.table_top>, normal: <shared.spec.up> },
         line table-edge { of: <world_tree.table.table_top>, along: <shared.spec.edge-x> },
         // Riding the tool, square to the edge: parallel lines have no unique common normal.
-        line tool-line { of: <gripper.g_base.g_pinch>, along: <shared.spec.down> },
+        line tool-line { of: <gripper.base.pinch>, along: <shared.spec.down> },
         length clearance = 0.10 m,
         length on-edge = 0.0 m,
         length reach-band = 0.01 m,

@@ -5,13 +5,11 @@ analysis: when each is written, and where it is therefore stored."""
 from __future__ import annotations
 
 import dataclasses
-import json
 from pathlib import Path
 
 import pytest
 from motion_spec_dsl.vocab import SLV
 
-from motion_spec.classes.base import DataclassJSONEncoder
 from motion_spec.classes.bindings import ChainBinding, HardwareBinding, RuntimeBinding
 from motion_spec.classes.geometry import Direction, Pose, Position, Wrench, WrenchEstimator
 from motion_spec.classes.motion import DataValue, MotionSolverSlice, MotionUnit
@@ -149,16 +147,6 @@ def schema(two_motions) -> dict:
         {**row, "cadence": analysis[row["id"]]["cadence"]}
         for row in introspection["spatial_samples"]["poses"]
     ]
-    ir = {
-        "configuration": {"platform": {"name": "MuJoCo", "simulated": True, "backend": "mj_kdl"}},
-        "communication": {"telemetry": introspection},
-        "provenance": {"uris": []},
-        # build_schema reads the published IR, so the motions cross as the JSON they serialize to.
-        "coordination": {"motions": json.loads(json.dumps(motions, cls=DataclassJSONEncoder))},
-        "computation": {"data": [], "functions": {}, "data_access": data_access},
-        "resources": {"by_kind": {}},
-        "composition": {"scene": {"cameras": []}},
-    }
     fsm_ir = {
         "namespace_uri": "https://example.test/",
         "states": ["S_HOME", "S_ARC"],
@@ -170,7 +158,18 @@ def schema(two_motions) -> dict:
         "reactions_table": [],
         "transitions_table": [],
     }
-    return build_schema(ir, ir_path=Path("ir.json"), fsm_ir=fsm_ir)
+    return build_schema(
+        telemetry=introspection,
+        functions={},
+        motions=motions,
+        data_access=data_access,
+        algorithm_data=[],
+        serial_chains=[],
+        cameras=[],
+        platform={"name": "MuJoCo", "simulated": True, "backend": "mj_kdl"},
+        iri_of=lambda _id: None,
+        fsm_ir=fsm_ir,
+    )
 
 
 def test_every_member_has_a_writer_and_a_cadence_its_storage_follows(two_motions) -> None:
@@ -318,7 +317,7 @@ def test_a_gated_slot_belongs_to_its_own_motions_case(schema: dict) -> None:
     assert schema["by_motion"]["motion_arc"]["quantities"] == [index_of["arc_only_error"]]
     assert schema["by_motion"]["motion_home"]["quantities"] == [index_of["home_only_error"]]
 
-    model = build_telemetry_model(schema, {"computation": {"data": []}})
+    model = build_telemetry_model(schema, [])
     # Gated slots move out of the unconditional block into their motion's case.
     assert model["quantities"] == []
     by_index = {

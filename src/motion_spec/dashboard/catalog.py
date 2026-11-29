@@ -21,6 +21,7 @@ from rdflib.namespace import PROV, TIME
 from rdflib.term import Node
 from rec import Verdict
 
+from motion_spec.backends import BACKENDS
 from motion_spec.dashboard import roots
 from motion_spec.dashboard.graph import deployed_devices
 from motion_spec.dashboard.metadata import annotations, model_folder
@@ -83,30 +84,33 @@ def generation_summary(path: Path) -> dict:
     }
 
 
-def build_toolchain(generation_dir: Path) -> dict:
-    """What this generation was actually built against, read out of its own CMake cache.
+def build_toolchain(generation_dir: Path, backend) -> dict:
+    """What this generation was actually built against, read out of its own CMake cache: the
+    `backend` runtime package's version, and the `platform` version the backend reports.
 
     A generation never built reports nothing.
     """
     cache = generation_dir / "build" / "CMakeCache.txt"
     if not cache.is_file():
         return {}
-    found = re.search(r"^mj_kdl_wrapper_DIR:PATH=(.+)$", cache.read_text(), re.MULTILINE)
+    package = backend.runtime_package
+    found = re.search(rf"^{package}_DIR:PATH=(.+)$", cache.read_text(), re.MULTILINE)
     if not found:
         return {}
     config_dir = Path(found.group(1).strip())
     toolchain = {}
-    version_file = config_dir / "mj_kdl_wrapperConfigVersion.cmake"
-    if version_file.is_file():
-        version = re.search(r'set\(PACKAGE_VERSION\s+"([^"]+)"', version_file.read_text())
-        if version:
-            toolchain["wrapper"] = version.group(1)
-    # the linked MuJoCo's version is in the wrapper config's paths
-    for exported in config_dir.glob("*.cmake"):
-        mujoco = re.search(r"mujoco-(\d+\.\d+\.\d+)", exported.read_text())
-        if mujoco:
-            toolchain["mujoco"] = mujoco.group(1)
+    # find_package's two spellings of a version file
+    for version_file in (
+        config_dir / f"{package}ConfigVersion.cmake",
+        config_dir / f"{package.lower()}-config-version.cmake",
+    ):
+        if version_file.is_file() and (
+            version := re.search(r'set\(PACKAGE_VERSION\s+"([^"]+)"', version_file.read_text())
+        ):
+            toolchain["backend"] = version.group(1)
             break
+    if backend.toolchain is not None and (platform := backend.toolchain(config_dir)):
+        toolchain["platform"] = platform
     return toolchain
 
 
@@ -210,7 +214,7 @@ def generation_details(path: Path) -> dict:
     constraints = authored_lines(robmot) if robmot else {}
     details["platform"] = details["platform"] or " · ".join(deployed_devices(path)) or None
     details["authored_constraints"] = len(constraints)
-    details["motions"] = len({motion for motion, _name in constraints})
+    details["motions"] = len({motion for _line, _expression, motion, _name in constraints.values()})
     details["folder"] = str(path)
     details["spec_name"] = Path(details["source"] or path.name).stem
     details["description"] = str(description) if description is not None else None
@@ -225,7 +229,9 @@ def generation_details(path: Path) -> dict:
         for source, copy in kept.items()
         if source.is_file()
     ]
-    details["toolchain"] = build_toolchain(path)
+    details["toolchain"] = (
+        build_toolchain(path, BACKENDS[details["backend"]]) if details["backend"] else {}
+    )
     details["generated_files"] = [
         {"name": str(source.relative_to(generated)), "path": str(source)}
         for source in generated.rglob("*")

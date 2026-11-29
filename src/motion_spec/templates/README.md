@@ -3,12 +3,13 @@
 StringTemplate v4 (`.stg`) groups that motion-spec codegen renders into the generated C++
 controller, its telemetry, and CMake.
 
-Architecture, measurements and citations: `docs/sphinx/source/architecture.md`.
+Architecture, measurements and citations: `docs/sphinx/source/contributors/architecture.md`.
 
 ## Rules
 
-**All target-language text is rendered here, and only here.** The IR is the interface: codegen
-loads `ir.json`, writes artifacts and renders — it never reshapes the payload, and no C++
+**All target-language text is rendered here, and only here.** The IR is the interface:
+`ir.json` is the complete template payload, written once by the generation pipeline, and codegen
+hands it to StringTemplate without reading it — it never reshapes the payload, and no C++
 fragment is assembled in Python.
 
 **The view performs no operations.** StringTemplate is logic-less by design (Parr, WWW '04):

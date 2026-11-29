@@ -6,14 +6,19 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from pathlib import Path
 
+from motion_spec.classes.base import DataclassJSONEncoder
+from motion_spec.classes.geometry import SpatialCoordinate
+from motion_spec.classes.handlers import EdgeMonitor, LevelMonitor
+from motion_spec.classes.motion import MotionUnit
+from motion_spec.rdf_parser.data_access import bound_id
 from motion_spec.telemetry import frame_log_pb
 
 # readers refuse any other version
 FRAME_LAYOUT_VERSION = 5
 FIELD_BYTES = 8
 TRIGGER_POOL_SIZE = 32
+IR_FILE = "ir.json"
 HEADER = [
     ("seq", "Q"),
     ("t", "d"),
@@ -71,15 +76,6 @@ VECTOR_FIELDS = {
 }
 
 
-def signal_id(value) -> str | None:
-    """Id of a signal value (a dict with 'id', a str, or None)."""
-    if isinstance(value, dict):
-        return value["id"]
-    if isinstance(value, str):
-        return value
-    return None
-
-
 # operand keys in read order; a numeric literal here is a value, not an id
 EVALUATOR_OPERANDS = {
     "PoseDiffEvaluator": ("in1", "in2"),
@@ -106,7 +102,7 @@ def evaluator_terms(evaluators: dict, error_id: str | None) -> dict:
         for key in EVALUATOR_OPERANDS.get(function.get("type"), ())
         if isinstance(value := function.get(key), str)
     ]
-    difference_id = signal_id(function.get("out"))
+    difference_id = bound_id(function.get("out"))
     return {
         "evaluator_id": function.get("id"),
         **({"operand_ids": operands} if operands else {}),
@@ -123,7 +119,7 @@ def error_evaluators(functions: dict) -> dict:
     evaluators: dict = {}
     for function in functions.values():
         for error in (function.get("error"), *(function.get("errors") or ())):
-            error_id = signal_id(error)
+            error_id = bound_id(error)
             if error_id and evaluators.setdefault(error_id, function) != function:
                 raise ValueError(
                     f"error '{error_id}' is computed by both '{evaluators[error_id].get('id')}' "
@@ -173,12 +169,12 @@ def schema_fsm(fsm_ir: dict) -> dict:
 
 
 def controller_slots(
-    motion: dict, controller_rows: dict, uri_by_id: dict, evaluators: dict
+    motion: MotionUnit, controller_rows: dict, iri_of, evaluators: dict
 ) -> list[dict]:
     """MOTION's controller slots: each controller's published row, its gains and signals."""
     slots = []
-    for idx, controller in enumerate(motion["controllers"]):
-        row = controller_rows[controller["id"]]
+    for idx, controller in enumerate(motion.controllers):
+        row = controller_rows[controller.id]
         error_id = row.get("error_signal")
         output_id = row.get("output_signal")
         reference_id = row.get("reference_signal")
@@ -192,7 +188,7 @@ def controller_slots(
                 "id": row["id"],
                 "uri": row.get("uri"),
                 # the slot's motion: an aliased controller runs in several
-                "motion": motion["id"],
+                "motion": motion.id,
                 "type": row.get("type"),
                 "constraint": row.get("constraint"),
                 "constraint_uri": row.get("constraint_uri"),
@@ -209,18 +205,18 @@ def controller_slots(
                     if row.get(key) is not None
                 },
                 "error_signal": error_id,
-                "error_signal_uri": uri_by_id.get(error_id),
+                "error_signal_uri": iri_of(error_id),
                 **({"tolerance_signal": tolerance_id} if tolerance_id else {}),
                 "reference_signal": reference_id,
-                "reference_signal_uri": uri_by_id.get(reference_id),
+                "reference_signal_uri": iri_of(reference_id),
                 "measured_signal": measured_id,
-                "measured_signal_uri": uri_by_id.get(measured_id),
+                "measured_signal_uri": iri_of(measured_id),
                 "measured_derivative_signal": measured_derivative_id,
-                "measured_derivative_signal_uri": uri_by_id.get(measured_derivative_id),
+                "measured_derivative_signal_uri": iri_of(measured_derivative_id),
                 "setpoint_signal": setpoint_id,
-                "setpoint_signal_uri": uri_by_id.get(setpoint_id),
+                "setpoint_signal_uri": iri_of(setpoint_id),
                 "output_signal": output_id,
-                "output_signal_uri": uri_by_id.get(output_id),
+                "output_signal_uri": iri_of(output_id),
                 **evaluator_terms(evaluators, error_id),
             }
         )
@@ -228,72 +224,72 @@ def controller_slots(
 
 
 def monitor_slots(
-    motion: dict, motion_by_id: dict, monitor_rows: dict, uri_by_id: dict, evaluators: dict
+    motion: MotionUnit, motion_by_id: dict, monitor_rows: dict, iri_of, evaluators: dict
 ) -> list[dict]:
     """MOTION's monitor slots: its while and until monitors, then the when monitors of the
     motions gating its state."""
     gate_motions = [
         motion_by_id[gate_id]
-        for gate_id in motion["fsm_when_gate_motions"]
+        for gate_id in motion.fsm_when_gate_motions
         if gate_id in motion_by_id
     ]
     monitor_sources = [
-        (phase, monitor, motion)
-        for phase in ("while", "until")
-        for monitor in motion[f"{phase}_monitors"]
-    ] + [
-        ("when", monitor, gate_motion)
-        for gate_motion in gate_motions
-        for monitor in gate_motion["when_monitors"]
+        *(("while", monitor, motion) for monitor in motion.while_monitors),
+        *(("until", monitor, motion) for monitor in motion.until_monitors),
+        *(
+            ("when", monitor, gate_motion)
+            for gate_motion in gate_motions
+            for monitor in gate_motion.when_monitors
+        ),
     ]
     slots = []
     for idx, (phase, monitor, owner) in enumerate(monitor_sources):
         # watched constraints are only on the published row
-        row = monitor_rows[monitor["id"]]
-        error = monitor["error"]
-        error_id = signal_id(error)
-        tolerance_id = signal_id(monitor["tolerance"])
-        event_id = monitor.get("event")
+        row = monitor_rows[monitor.id]
+        error_id = bound_id(monitor.error)
+        tolerance_id = bound_id(monitor.tolerance)
+        edge = monitor if isinstance(monitor, EdgeMonitor) else None
+        event_id = edge.event if edge else None
         slots.append(
             {
                 "index": idx,
-                "id": monitor["id"],
-                "uri": uri_by_id.get(monitor["id"]),
-                "motion": owner["id"],
+                "id": monitor.id,
+                "uri": iri_of(monitor.id),
+                "motion": owner.id,
                 "phase": phase,
                 "constraint_ids": row.get("constraint_ids") or [],
                 "constraint_uris": row.get("constraint_uris") or [],
                 "watched": row.get("watched") or [],
-                "type": monitor["monitor_type"],
-                "trigger": "edge" if monitor["is_edge_triggered"] else "level",
+                "type": monitor.monitor_type,
+                "trigger": "edge" if monitor.is_edge_triggered else "level",
                 "event": event_id,
-                "event_uri": monitor.get("event_uri") or uri_by_id.get(event_id),
-                "event_name": monitor.get("event_name"),
-                "flag": monitor.get("flag"),
+                "event_uri": (edge.event_uri if edge else None) or iri_of(event_id),
+                "event_name": edge.event_name if edge else None,
+                "flag": monitor.flag if isinstance(monitor, LevelMonitor) else None,
                 "error_signal": error_id,
-                "error_signal_uri": uri_by_id.get(error_id),
+                "error_signal_uri": iri_of(error_id),
                 # an always-present key would move every schema hash
                 **({"tolerance_signal": tolerance_id} if tolerance_id else {}),
-                "composite_error": isinstance(error, dict)
-                and error["type"] in {"Pose", "VelocityTwist"},
-                "has_active": monitor["has_active"],
-                "active_terms": monitor["active_terms"],
-                "active_any": monitor["active_any"],
-                "fallback_motion": monitor.get("fallback_motion"),
+                "composite_error": monitor.error is not None
+                and monitor.error.type in {"Pose", "VelocityTwist"},
+                "has_active": monitor.has_active,
+                "active_terms": monitor.active_terms,
+                "active_any": monitor.active_any,
+                "fallback_motion": edge.fallback_motion if edge else None,
                 **evaluator_terms(evaluators, error_id),
             }
         )
     return slots
 
 
-def schema_constants(rows: list[dict], data: list[dict], data_access: dict) -> list[dict]:
+def schema_constants(rows: list[dict], data: list, data_access: dict) -> list[dict]:
     """The header constants ROWS name, each with the number its source in DATA holds and the
     readers DATA_ACCESS records.
 
     Raises:
         ValueError: a row's source holds no number.
     """
-    data_by_id = {item["id"]: item for item in data}
+    data_by_id = {item.id: item for item in data}
     constants = []
     for row in rows:
         item = data_by_id[row["source_id"]]
@@ -302,12 +298,16 @@ def schema_constants(rows: list[dict], data: list[dict], data_access: dict) -> l
         if kind == "literal":
             value = float(descriptor["value"])
         elif kind in {"data", "access", "bool", "int"}:
-            value = item.get("value")
+            value = getattr(item, "value", None)
         elif kind == "vec":
-            values = item.get(VECTOR_FIELDS.get(item["type"], ""))
+            values = getattr(item, VECTOR_FIELDS.get(item.type, ""), None)
             value = values[descriptor["axis"]] if values is not None else None
         elif kind == "member":
-            values = item.get("members", {}).get(descriptor["member"])
+            values = (
+                item.members.get(descriptor["member"])
+                if isinstance(item, SpatialCoordinate)
+                else None
+            )
             value = values[descriptor["axis"]] if values is not None else None
         else:
             value = None
@@ -339,58 +339,71 @@ def add_cadenced_slots(by_motion: dict, rows_by_category: dict) -> None:
                 by_motion[motion_id].setdefault(category, []).append(row["index"])
 
 
-def build_schema(ir: dict, *, ir_path: Path, fsm_ir: dict) -> dict:
-    """Build the run's telemetry schema (pools, per-state slots, quantities, provenance) and its schema_hash."""
-    telemetry = ir["communication"]["telemetry"]
-    uri_by_id = {row["id"]: row["uri"] for row in ir["provenance"]["uris"] if row["uri"]}
-    evaluators = error_evaluators(ir["computation"]["functions"])
+def build_schema(
+    *,
+    telemetry: dict,
+    functions: dict,
+    motions: list,
+    data_access: dict,
+    algorithm_data: list,
+    serial_chains: list,
+    cameras: list,
+    platform: dict,
+    iri_of,
+    fsm_ir: dict,
+) -> dict:
+    """Build the run's telemetry schema (pools, per-state slots, quantities, provenance) and its
+    schema_hash, from the readers' records; `iri_of` resolves an id to its IRI."""
+    evaluators = error_evaluators(functions)
     fsm = schema_fsm(fsm_ir)
-    motions = ir["coordination"]["motions"]
-    motion_by_id = {motion["id"]: motion for motion in motions}
+    motion_by_id = {motion.id: motion for motion in motions}
     monitor_rows = {row["id"]: row for row in telemetry["monitors"]}
     controller_rows = {row["id"]: row for row in telemetry["controllers"]}
     states = fsm["states"]
     state_by_id = {state["id"]: state for state in states}
     # keyed by motion, not coordinator state, so any coordinator decodes alike
     by_motion = {}
-    # owned by ir_gen; never re-derive
-    motion_index = {motion["id"]: motion["index"] for motion in motions}
 
     for motion in motions:
-        state_id = motion["fsm_state"]
+        state_id = motion.fsm_state
         if state_id in state_by_id:
-            state_by_id[state_id]["motion"] = motion["id"]
-        by_motion[motion["id"]] = {
-            "index": motion_index[motion["id"]],
-            "uri": uri_by_id.get(motion["id"]),
+            state_by_id[state_id]["motion"] = motion.id
+        by_motion[motion.id] = {
+            # owned by ir_gen; never re-derive
+            "index": motion.index,
+            "uri": iri_of(motion.id),
             "fsm_state": state_id if state_id in state_by_id else None,
-            "controllers": controller_slots(motion, controller_rows, uri_by_id, evaluators),
-            "monitors": monitor_slots(motion, motion_by_id, monitor_rows, uri_by_id, evaluators),
+            "controllers": controller_slots(motion, controller_rows, iri_of, evaluators),
+            "monitors": monitor_slots(motion, motion_by_id, monitor_rows, iri_of, evaluators),
         }
 
     quantities = [
         {"index": idx, **quantity} for idx, quantity in enumerate(telemetry["quantity_samples"])
     ]
     spatial = telemetry["spatial_samples"]
-    data_access = ir["computation"]["data_access"]
-    constants = schema_constants(telemetry["constants"], ir["computation"]["data"], data_access)
+    constants = schema_constants(telemetry["constants"], algorithm_data, data_access)
     devices = [
         {
-            "index": device["health_index"],
-            "id": device["config_key"],
-            "required_by_motion": device["required_by_motion"],
+            "index": device.health_index,
+            "id": device.config_key,
+            "required_by_motion": device.required_by_motion,
         }
-        for solver in ir["resources"]["by_kind"].get("serial_chain", [])
-        if solver["runtime"]["owner"]
-        for device in solver["devices"]
-        if device["health_index"] is not None
+        for solver in serial_chains
+        if solver.runtime.owner
+        for device in solver.devices
+        if device.health_index is not None
     ]
     cameras = [
         {
-            key: camera[key]
-            for key in ("id", "width", "height", "rate_hz", "uri", "topic", "message")
+            "id": camera.id,
+            "width": camera.width,
+            "height": camera.height,
+            "rate_hz": camera.rate_hz,
+            "uri": camera.uri,
+            "topic": camera.topic,
+            "message": camera.message,
         }
-        for camera in ir["composition"]["scene"]["cameras"]
+        for camera in cameras
     ]
 
     add_cadenced_slots(by_motion, {"quantities": quantities, **spatial})
@@ -409,9 +422,8 @@ def build_schema(ir: dict, *, ir_path: Path, fsm_ir: dict) -> dict:
     }
     schema = {
         "generated_by": "motion_spec.generation.codegen",
-        # basename: schema_hash must not depend on where the build ran
-        "ir_path": Path(ir_path).name,
-        "platform": ir["configuration"]["platform"],
+        "ir_path": IR_FILE,
+        "platform": platform,
         "pools": pools,
         "timing": {"nominal_period_ns": telemetry["control_period_ns"]},
         "control_period_ns": telemetry["control_period_ns"],
@@ -427,9 +439,9 @@ def build_schema(ir: dict, *, ir_path: Path, fsm_ir: dict) -> dict:
         "catalogue": [{"id": value_id, **entry} for value_id, entry in data_access.items()],
         "spatial": spatial,
     }
-    schema["schema_hash"] = hashlib.sha256(json.dumps(schema, sort_keys=True).encode()).hexdigest()[
-        :16
-    ]
+    schema["schema_hash"] = hashlib.sha256(
+        json.dumps(schema, sort_keys=True, cls=DataclassJSONEncoder).encode()
+    ).hexdigest()[:16]
     return schema
 
 
@@ -454,9 +466,9 @@ def build_frame_layout(schema: dict) -> dict:
     return layout
 
 
-def build_telemetry_model(schema: dict, ir: dict) -> dict:
+def build_telemetry_model(schema: dict, algorithm_data: list) -> dict:
     """Per-FSM-state sample model (controller/monitor exprs, quantity/spatial ids) that the telemetry_model template renders."""
-    data_ids = {item["id"] for item in ir["computation"]["data"]}
+    data_ids = {item.id for item in algorithm_data}
     # a motion-only value is stale under other motions: sample it in that motion's case
     spatial = schema["spatial"]
     slots = {
@@ -549,22 +561,19 @@ def monitor_samples(monitors: list[dict], data_ids: set[str]) -> list[dict]:
     return samples
 
 
-def write_telemetry_artifacts(ir: dict, *, ir_path: Path, output_dir: Path, fsm_ir: dict) -> dict:
-    """Write the frame-log header record, and return the frame-log header
-    + sample model that codegen folds into the IR.
+def telemetry_artifacts(**records) -> tuple[dict, bytes]:
+    """The frame-log header + sample model the IR carries for the templates, and the serialized
+    frame-log header record codegen writes into the contract.
 
-    The decode contract is not written here: it is serialized into the frame log's own header
-    record, so a log needs no companion artifact to be read. `fsm_ir` is coord-dsl's framed FSM.
+    The decode contract is not a separate artifact: it is serialized into the frame log's own
+    header record, so a log needs no companion file to be read. RECORDS are `build_schema`'s.
     """
-    schema = build_schema(ir, ir_path=ir_path, fsm_ir=fsm_ir)
+    schema = build_schema(**records)
     layout = build_frame_layout(schema)
     end_state = schema["fsm"]["end"]
-    output_dir.mkdir(parents=True, exist_ok=True)
     header_record = build_frame_log_header_record(schema)
-    with (output_dir / frame_log_pb.HEADER_FILE).open("wb") as fh:
-        frame_log_pb.write_delimited(fh, header_record)
     header_bytes = [f"0x{byte:02x}" for byte in header_record]
-    return {
+    artifacts = {
         "schema_hash": schema["schema_hash"],
         "frame_layout_hash": layout["frame_layout_hash"],
         "frame_layout": {
@@ -578,8 +587,9 @@ def write_telemetry_artifacts(ir: dict, *, ir_path: Path, output_dir: Path, fsm_
                 header_bytes[i : i + 16] for i in range(0, len(header_bytes), 16)
             ],
         },
-        "model": build_telemetry_model(schema, ir),
+        "model": build_telemetry_model(schema, records["algorithm_data"]),
     }
+    return artifacts, header_record
 
 
 SLOT_SIGNAL_FIELDS = (

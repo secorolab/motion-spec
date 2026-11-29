@@ -40,7 +40,7 @@ base-write(resources) ::= <<
     robif2b_kelo_drive_actuator_update(robot.mobile_base.wheel_actuator);
 >>
 
-app-main-base-setup() ::= <<
+app-main-base-setup(resources, scene) ::= <<
     int num_drives = NUM_DRIVES;
     ecat_comm ecat_comm{};
     ecat_state ethercat_state{};

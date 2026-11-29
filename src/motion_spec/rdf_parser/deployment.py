@@ -24,8 +24,8 @@ from rdflib import URIRef
 from rdflib.namespace import DCTERMS, PROV, RDF, SDO, SSN
 from scene_dsl.rdf_parser.kinematics import get_kinematic_mappings
 
+from motion_spec.backends import BACKENDS
 from motion_spec.rdf_parser import quantities
-from motion_spec.rdf_parser.agents import DRIVEN_DEVICES
 from motion_spec.rdf_parser.model import local_name
 
 GEOMETRIC_ENTITY_TYPES = {
@@ -34,18 +34,6 @@ GEOMETRIC_ENTITY_TYPES = {
     GEOM_ENT.SimplicialComplex,
     GEOM_ENT.RigidBody,
     ENV.RigidObject,
-}
-SIMULATION_BACKENDS = {"mujoco": "mj_kdl"}
-# the trace is a viewer-only overlay authored in the scene
-TRACE_DISABLED = {
-    "enabled": False,
-    "length": 4096,
-    "color_r": 1.0,
-    "color_g": 0.5,
-    "color_b": 0.1,
-    "color_a": 1.0,
-    "targets": [],
-    "has_targets": False,
 }
 
 
@@ -75,11 +63,17 @@ def platform_facts(graph) -> dict:
         if simulation is not None
         else None
     )
+    served = [
+        backend.name
+        for backend in BACKENDS.values()
+        if backend.simulated == (simulation is not None)
+        and (name is None or backend.target == name.casefold())
+    ]
     return {
         "uri": str(context) if context is not None else None,
         "name": name,
         "simulated": simulation is not None,
-        "backend": SIMULATION_BACKENDS.get(name.casefold()) if name is not None else "robif2b",
+        "backend": served[0] if served else None,
         "config": str(path) if path is not None else None,
     }
 
@@ -110,12 +104,13 @@ def read_platform(model) -> dict:
         str(model.graph.value(device, SDO.model) or "")
         for device in model.graph.subjects(EXEC["realizes"], None)
     }
-    undriven = [name for name in bound if name not in DRIVEN_DEVICES]
+    driven = BACKENDS[platform["backend"]].devices
+    undriven = [name for name in bound if name not in driven]
     if undriven:
         raise ConstraintViolation(
             "platform",
             f"no backend support for device(s): {', '.join(undriven)}. "
-            f"Driven: {', '.join(DRIVEN_DEVICES)}. Remove the binding, or add "
+            f"Driven: {', '.join(driven)}. Remove the binding, or add "
             "the driver templates before binding it.",
         )
     # on hardware an unbound sensor reads uninitialised memory

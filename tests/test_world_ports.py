@@ -14,7 +14,7 @@ from scene_dsl.langs import scenex_metamodel
 from scene_dsl.rdf.scenex import create_scenex_model_graph
 from support import EXAMPLES
 
-from motion_spec.classes.scene import MjcfSceneObject, MjcfSceneSpec
+from motion_spec.classes.scene import Scene, SceneObject
 from motion_spec.rdf_parser.runtime import world_ports
 
 
@@ -32,7 +32,7 @@ def scene() -> tuple[SimpleNamespace, list[dict]]:
 def test_a_free_body_nothing_places_fails_while_generating(scene) -> None:
     model, trees = scene
     with pytest.raises(ConstraintViolation, match="free body the scene does not place"):
-        world_ports(model, trees, MjcfSceneSpec(timestep_s=0.002, gravity=[0.0, 0.0, -9.81]), [], [], [], "mj_kdl")
+        world_ports(model, trees, Scene(timestep_s=0.002, gravity=[0.0, 0.0, -9.81]), [], [], [], "mj_kdl")
 
 
 def test_a_free_body_only_the_scene_places_has_no_provider_on_hardware(scene) -> None:
@@ -42,7 +42,7 @@ def test_a_free_body_only_the_scene_places_has_no_provider_on_hardware(scene) ->
         for tree in trees
         if not any(segment["joint"] for segment in tree["segments"])
     )
-    spec = MjcfSceneSpec(timestep_s=0.002, gravity=[0.0, 0.0, -9.81])
-    spec.objects.append(MjcfSceneObject(id="cube", body="cube", body_iri=cube))
+    spec = Scene(timestep_s=0.002, gravity=[0.0, 0.0, -9.81])
+    spec.objects.append(SceneObject(id="cube", body_iri=cube, asset_iri="", fixed=False, attach_kind="World", attach_name=""))
     with pytest.raises(ConstraintViolation, match="only the simulator places a free body"):
         world_ports(model, trees, spec, [], [], [], "robif2b")

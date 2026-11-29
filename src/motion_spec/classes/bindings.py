@@ -40,6 +40,7 @@ class ChainBinding:
     world_tip: str = ""
     tree_root: str = ""
     world_segments: dict = field(default_factory=dict)
+    root_uri: str = ""
 
 
 @dataclass
@@ -94,6 +95,7 @@ class SensorBinding:
     observes: list[str] = field(default_factory=list)
     # the simulator's entity measuring each observed quantity, as the scene maps it
     model_entities: dict[str, str] = field(default_factory=dict)
+    uri: str = ""
 
 
 @dataclass
@@ -120,10 +122,15 @@ class CameraBinding:
 
 @dataclass
 class DeviceBinding:
-    """Hardware bound on this chain: what it is, where it is configured, what it drives."""
+    """Hardware bound on this chain: what it is, where it is configured, what it drives.
+
+    `realizes` is what the model has it realize: "arm" for the chain's own agent, "tool" for
+    another agent mounted on the chain, or a sensor's metamodel class IRI.
+    """
 
     kind: str
     config_key: str
+    realizes: str
     drives: str = ""
     required_by_motion: list[int] = field(default_factory=list)
     health_index: int | None = None
@@ -135,12 +142,12 @@ class JointSpaceChannel:
     """One joint-space signal a runtime mirrors into the frame log.
 
     Declared in one place so the writer and the template's mirror expression cannot drift. All
-    chain joints are revolute, so a position is an angle. `backends` of None means every backend
-    carries the signal; naming backends restricts it to those that actually measure it.
+    chain joints are revolute, so a position is an angle. A `measured_torque` signal is carried
+    only by a backend whose joints measure their torque.
     """
 
     name: str
     writer: str
     quantity_kind: URIRef
     unit: URIRef
-    backends: tuple | None = None
+    measured_torque: bool = False

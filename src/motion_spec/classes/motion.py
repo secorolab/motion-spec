@@ -50,6 +50,7 @@ class ForwardedCommandStep:
     target: str
     robot_id: str
     world_slot: int = 0
+    target_uri: str = ""
     type: str = field(default="ForwardedCommandStep")
 
 

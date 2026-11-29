@@ -6,7 +6,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 import os
 import shutil
@@ -206,7 +205,16 @@ def generate_model(
     )
     from scene_dsl import gens as scene_gens
 
-    from motion_spec.classes.base import DataclassJSONEncoder
+    from motion_spec.backends import BACKENDS
+    from motion_spec.classes.base import published
+    from motion_spec.generation.artifacts import IR_FILE
+    from motion_spec.generation.codegen import (
+        computation_uses,
+        generate_code,
+        monitor_uses,
+        write_payload,
+    )
+    from motion_spec.rdf_parser.deployment import AGENT_HOME_KEY, CONFIG_POSE_FIELDS
     from motion_spec.rdf_parser.ir import generate_ir
     from motion_spec.runs.provenance import (
         DERIVED_DOCUMENT,
@@ -292,12 +300,19 @@ def generate_model(
         check_shacl_constraints(dataset, dict.fromkeys(shapes, "turtle"))
     except SHACLViolation as exc:
         raise RuntimeError(f"generated RDF failed SHACL validation:\n{exc}") from exc
-    ir_path = model_dir / "ir.json"
+    ir_path = model_dir / IR_FILE
     log.info("writing the IR", extra=STEP)
     started = datetime.now(UTC)
-    ir_text = json.dumps(generate_ir(loaded.model, fsm), cls=DataclassJSONEncoder, indent=4)
-    ir_path.write_text(ir_text)
-    ir = json.loads(ir_text)
+    ir, header_record, derivations = generate_ir(loaded.model, fsm)
+    # runtime.hpp carries only these
+    ir["computation"]["uses"] = dict.fromkeys(computation_uses(ir) | monitor_uses(ir), True)
+    ir["configuration"]["name"] = generation.parent.name
+    ir["configuration"]["config_check"] = {
+        "home_key": AGENT_HOME_KEY,
+        "pose_fields": list(CONFIG_POSE_FIELDS),
+    }
+    payload = published(ir)
+    write_payload(ir_path, payload)
     derived_path = generated / DERIVED_DOCUMENT
     derived_path.parent.mkdir(parents=True, exist_ok=True)
     authored = [
@@ -308,7 +323,7 @@ def generate_model(
     ]
     activity = URIRef(uuid4().urn)
     derived_path.write_text(
-        build_derivation_document(ir, loaded.model.derived, authored, activity).serialize(
+        build_derivation_document(derivations, loaded.model.derived, authored, activity).serialize(
             format=DatasetFormat.JSON_LD, indent=2, auto_compact=True
         )
     )
@@ -319,14 +334,13 @@ def generate_model(
         generation,
         graph_files,
         activity,
-        ir,
+        loaded.model,
         ir_path,
         derived_path,
         started=started,
         ended=datetime.now(UTC),
     )
     if stage == "code":
-        from motion_spec.generation.codegen import generate_code
         from motion_spec.setup import find_stst
 
         code_dir = generated / "code"
@@ -334,8 +348,48 @@ def generate_model(
         log.info("generating code in %s", code_dir, extra=STEP)
         started = datetime.now(UTC)
         stst = find_stst((env or {}).get("PATH")) or "stst"
+        backend = ir["configuration"]["backend"]
+        headers = code_dir / "headers"
+        renders = [
+            ("telemetry_header", None, code_dir / "telemetry.hpp"),
+            ("telemetry_model_header", None, code_dir / "telemetry_model.hpp"),
+            ("frame_layout_header", None, code_dir / "frame_layout.h"),
+            ("runtime_header", None, headers / "runtime.hpp"),
+            ("controller_runtime_header", None, headers / "controllers.hpp"),
+            ("algorithm_data_header", None, headers / "algorithm_data.hpp"),
+        ]
+        if ir["resources"]["by_kind"].get("mobile_base"):
+            renders.append(("mobile_base_cycle_header", None, headers / "mobile_base_cycle.hpp"))
+        renders += [
+            (
+                "motion_header",
+                {
+                    "motion": motion,
+                    "functions": payload["computation"]["functions"],
+                    "views": payload["computation"]["views"],
+                    "solvers": payload["resources"]["by_id"],
+                },
+                headers / f"{motion['id']}.hpp",
+            )
+            for motion in payload["coordination"]["motions"]
+        ]
+        renders += [
+            ("main_source", None, code_dir / "main.cpp"),
+            ("cmake_project", None, code_dir / "CMakeLists.txt"),
+            ("robot_config_header", None, code_dir / "robot_config.hpp"),
+        ]
+        renders += [
+            (template, None, code_dir / file) for template, file in BACKENDS[backend].extra_renders
+        ]
         written_code = generate_code(
-            ir_path, code_dir, generated / "contract", stst, fsm, generation.parent.name
+            ir_path,
+            code_dir,
+            generated / "contract",
+            stst,
+            fsm,
+            f"backend/{backend}/main",
+            renders,
+            header_record,
         )
         for path in written_code:
             log.debug("wrote %s", path)

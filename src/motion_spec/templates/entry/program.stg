@@ -54,7 +54,7 @@ main_source(configuration, resources, composition, computation, coordination, co
 }><endif>
 <if(resources.by_kind.mobile_base)>
 
-<app-main-base-setup()>
+<app-main-base-setup(resources, composition.scene)>
 <endif>
 <coordination.motions:{motion | <motion-state-member(motion)>}; separator="\n">
 <if(resources.by_kind.mobile_base)>
@@ -113,6 +113,7 @@ main_source(configuration, resources, composition, computation, coordination, co
     double _ctrl_speed_applied = 1.0;
 <endif>
     while (!motion_spec::runtime::stop_requested() && (<app-loop-condition(resources.by_kind.serial_chain)>)<if(communication.ros)> && rclcpp::ok()<endif>) {
+        const std::int64_t _tick_start_ns = motion_spec::telemetry::steady_time_ns();
 <if(configuration.platform.simulated)>
         const auto _ctrl = _telemetry.poll_control();
 <if(resources.by_kind.serial_chain)>
@@ -170,7 +171,7 @@ main_source(configuration, resources, composition, computation, coordination, co
         \}
         const int _active_motion = fsm_active_motion(fsm);
 <coordination.motions:{m | <fsm-motion-reentry(m, coordination.fsm)>}><if(communication.ros.action_server)>
-<ros-goal-arm-tick(coordination, communication.ros.action_server)>
+<ros-goal-take-tick(communication.ros.action_server)>
 <endif>
 <if(coordination.fsm.step_event)>
         // The heartbeat drives the FSM but is not recorded: the frame log is a time series, so
@@ -206,9 +207,8 @@ main_source(configuration, resources, composition, computation, coordination, co
 <ros-publish-tick(coordination, communication, computation.views)>
 <endif>
 <if(resources.by_kind.serial_chain)>
-<app-chain-trace-update(resources.by_kind.serial_chain, configuration.trace)>
 <if(coordination.perturbations)>
-<perturbation-arrows(coordination.perturbations, configuration.trace)>
+<perturbation-arrows(coordination.perturbations, composition.scene)>
 <endif>
 <app-chain-runtime-step(resources.by_kind.serial_chain, "_active_motion")>
 <endif>
@@ -236,14 +236,15 @@ main_source(configuration, resources, composition, computation, coordination, co
 <if(resources.by_kind.serial_chain)>
 <app-chain-camera-publish(composition.scene.cameras, communication.ros)>
 <endif>
-        // The frame's t is the platform clock: simulation time under MuJoCo, so a log is the
+        // The frame's t is the platform clock: simulation time in a simulator, so a log is the
         // same regardless of how fast the host stepped it; wall_ns stays alongside for wall
         // anchoring.
         _telemetry.begin_tick(
             data.clock_time_s,
             static_cast\<std::uint64_t\>(_step),
             _active_motion,
-            static_cast\<int\>(fsm->currentStateIndex));
+            static_cast\<int\>(fsm->currentStateIndex),
+            _tick_start_ns);
         _telemetry.event_occurrences(events.count, events.buffer, events.size);
         motion_spec::telemetry::sample_model(
             _telemetry,
@@ -293,7 +294,7 @@ main_source(configuration, resources, composition, computation, coordination, co
 // What a backend with no fieldbus to start, or nothing to draw, leaves empty.
 app-main-base-start() ::= <<>>
 app-main-base-stop() ::= <<>>
-perturbation-arrows(perturbations, trace) ::= <<>>
+perturbation-arrows(perturbations, scene) ::= <<>>
 
 // Every distinct scene tree, built once, into the one world model. A tree several robots share
 // is still one tree, and a tree no serial-chain solver commands is still part of the world.

@@ -37,7 +37,7 @@ def test_a_read_only_slice_on_a_torque_commanded_runtime_is_rejected(read_agent,
             chain=ChainBinding(
                 root="base", end=end, tip="", tree="", namespace="", name="", joints=[]
             ),
-            hardware=HardwareBinding(urdf="arm.urdf", model="arm", tool_body="", tcp_frame=""),
+            hardware=HardwareBinding(urdf="arm.urdf", model="", tool_body="", tcp_frame=""),
             runtime=RuntimeBinding(id="", owner=False, prefix="", owned_trees=[], config_key=""),
             # A dynamics family is what torque-streams a runtime; forward kinematics only reads it.
             algorithm=SOLVER_FAMILIES[
@@ -82,4 +82,4 @@ def test_a_read_only_slice_on_a_torque_commanded_runtime_is_rejected(read_agent,
         if rejection
         else contextlib.nullcontext()
     ):
-        annotate_runtime(chain, motions, "mj_kdl")
+        annotate_runtime(chain, motions)

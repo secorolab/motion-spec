@@ -7,11 +7,13 @@ import json
 import os
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from itertools import chain
 from pathlib import Path
 
-from motion_spec.classes.base import DataclassJSONEncoder
-from motion_spec.generation.artifacts import write_telemetry_artifacts
-from motion_spec.rdf_parser.deployment import AGENT_HOME_KEY, CONFIG_POSE_FIELDS
+from motion_spec.classes.dynamics import JointQuantity
+from motion_spec.classes.handlers import EdgeMonitor
+from motion_spec.classes.solvers import SolverWithInputAndOutput
 from motion_spec.telemetry import frame_log_pb
 
 CONFIG_CHECK = "check_config.py"
@@ -35,10 +37,9 @@ def for_templates(o):
 
 
 def write_payload(path: Path, payload) -> None:
-    """Write a template payload, with empty lists read as absent."""
-    readable = for_templates(json.loads(json.dumps(payload, cls=DataclassJSONEncoder)))
+    """Write a template payload, already `published`, with empty lists read as absent."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(readable, indent=4) + "\n")
+    path.write_text(json.dumps(for_templates(payload), indent=4) + "\n")
 
 
 def render_template(
@@ -101,121 +102,50 @@ def render_template(
     return output_path
 
 
-class MissingAssets(RuntimeError):
-    """The MJCF files a model names that are not on this machine.
-
-    Carries both, so a caller can report them its own way; the message is what the CLI prints,
-    and needs no stack beside it.
-    """
-
-    def __init__(self, ir_path: Path, paths: list[str]) -> None:
-        self.ir_path = ir_path
-        self.paths = paths
-        super().__init__(
-            f"{ir_path}: the scene names MJCF assets that are not there:\n"
-            + "\n".join(f"  {path}" for path in paths)
-        )
-
-
 def generate_code(
     ir_path: Path,
     output_dir: Path,
     contract_dir: Path,
     stst_bin: str,
     fsm: dict | None,
-    program: str,
+    root: str,
+    renders: list[tuple[str, dict | None, Path]],
+    header_record: bytes | None,
 ) -> list[Path]:
-    """Render every C++/artifact file for an IR: telemetry headers, runtime and
-    shared-state headers, the frame-log proto (compiled to C++), per-motion headers and
-    main.cpp into OUTPUT_DIR, the frame-log contract into CONTRACT_DIR, and return the files
-    written. PROGRAM names the executable, so the process list shows it.
+    """Render RENDERS through the backend's ROOT group, compile the frame-log proto into
+    OUTPUT_DIR, write the frame-log contract HEADER_RECORD into CONTRACT_DIR, and return the
+    files written.
 
-    ir.json carries every codegen-facing field but the FSM's own tables, which come from
-    coord-dsl's framed FSM `fsm`.
+    Each render is a template, its payload and the file it writes; a payload of None is the IR
+    at IR_PATH, which is the complete template payload and is handed to StringTemplate as it
+    is. The FSM's own tables come from coord-dsl's framed FSM `fsm`.
 
     Raises:
         RuntimeError: the model declares no FSM. The generated program is an FSM dispatcher.
     """
-    ir = json.loads(ir_path.read_text())
     if not fsm:
         raise RuntimeError(
             f"{ir_path}: the model declares no FSM; FSM-less execution is not supported. "
             "Coordinate the model with an FSM to generate C++."
         )
-    # the scene's MJCF assets: its objects, its robots and what each robot attaches
-    scene = ir["composition"]["scene"]
-    assets = [
-        *scene["objects"],
-        *scene["robots"],
-        *(attached for robot in scene["robots"] for attached in robot.get("attachments", [])),
-    ]
-    missing = sorted(
-        {item["path"] for item in assets if item.get("path") and not Path(item["path"]).is_file()}
-    )
-    if missing:
-        raise MissingAssets(Path(ir_path), missing)
-
-    ir["communication"]["telemetry_artifacts"] = write_telemetry_artifacts(
-        ir, ir_path=ir_path, output_dir=contract_dir, fsm_ir=fsm
-    )
+    contract_dir.mkdir(parents=True, exist_ok=True)
+    with (contract_dir / frame_log_pb.HEADER_FILE).open("wb") as fh:
+        frame_log_pb.write_delimited(fh, header_record)
     written = [contract_dir / frame_log_pb.HEADER_FILE]
 
-    headers_dir = output_dir / "headers"
-    headers_dir.mkdir(parents=True, exist_ok=True)
-
-    # runtime.hpp carries only these
-    ir["computation"]["uses"] = dict.fromkeys(computation_uses(ir) | monitor_uses(ir), True)
-    ir["configuration"]["name"] = program
-    ir["configuration"]["config_check"] = {
-        "home_key": AGENT_HOME_KEY,
-        "pose_fields": list(CONFIG_POSE_FIELDS),
-    }
+    frame_log_pb.run_protoc(f"--cpp_out={output_dir}")
+    written += [output_dir / "frame_log.pb.h", output_dir / "frame_log.pb.cc"]
     with tempfile.TemporaryDirectory(prefix="motion-spec-stst-") as scratch:
-        payload_dir = Path(scratch)
-        ir_payload_path = payload_dir / "ir.json"
-        write_payload(ir_payload_path, ir)
-        root = f"backend/{ir['configuration']['backend']}/main"
-
-        frame_log_pb.run_protoc(f"--cpp_out={output_dir}")
-        written += [output_dir / "frame_log.pb.h", output_dir / "frame_log.pb.cc"]
-        renders = [
-            ("telemetry_header", ir_payload_path, output_dir / "telemetry.hpp"),
-            ("telemetry_model_header", ir_payload_path, output_dir / "telemetry_model.hpp"),
-            ("frame_layout_header", ir_payload_path, output_dir / "frame_layout.h"),
-            ("runtime_header", ir_payload_path, headers_dir / "runtime.hpp"),
-            ("controller_runtime_header", ir_payload_path, headers_dir / "controllers.hpp"),
-            ("algorithm_data_header", ir_payload_path, headers_dir / "algorithm_data.hpp"),
-        ]
-        if ir["resources"]["by_kind"].get("mobile_base"):
-            renders.append(
-                ("mobile_base_cycle_header", ir_payload_path, headers_dir / "mobile_base_cycle.hpp")
-            )
-        for motion in ir["coordination"]["motions"]:
-            payload_path = payload_dir / f"{motion['id']}.json"
-            write_payload(
-                payload_path,
-                {
-                    "motion": motion,
-                    "functions": ir["computation"]["functions"],
-                    "views": ir["computation"]["views"],
-                    "solvers": ir["resources"]["by_id"],
-                },
-            )
-            renders.append(("motion_header", payload_path, headers_dir / f"{motion['id']}.hpp"))
-        renders += [
-            ("main_source", ir_payload_path, output_dir / "main.cpp"),
-            ("cmake_project", ir_payload_path, output_dir / "CMakeLists.txt"),
-            ("robot_config_header", ir_payload_path, output_dir / "robot_config.hpp"),
-        ]
-        if ir["configuration"]["backend"] == "robif2b":
-            renders += [
-                ("device_io_header", ir_payload_path, output_dir / "device_io.hpp"),
-                ("config_check", ir_payload_path, output_dir / CONFIG_CHECK),
-            ]
-        written += [
-            render_template(stst_bin, root, template_name, payload_path, output_path)
-            for template_name, payload_path, output_path in renders
-        ]
+        jobs = []
+        for index, (template_name, payload, output_path) in enumerate(renders):
+            payload_path = ir_path
+            if payload is not None:
+                payload_path = Path(scratch) / f"{index}-{output_path.stem}.json"
+                write_payload(payload_path, payload)
+            jobs.append((stst_bin, root, template_name, payload_path, output_path))
+        # each render is its own JVM, start-up bound
+        with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
+            written += pool.map(lambda job: render_template(*job), jobs)
     return written
 
 
@@ -236,9 +166,11 @@ def computation_uses(ir: dict) -> set[str]:
         if function.get("controller_type"):
             uses.add(function["controller_type"])
     for solver in ir["resources"]["by_id"].values():
-        if solver.get("algorithm_name"):
-            uses.add(f"Solver{solver['algorithm_name']}")
-        if any(out.get("normalization") for out in solver.get("output") or ()):
+        if not isinstance(solver, SolverWithInputAndOutput):
+            continue
+        if solver.algorithm_name:
+            uses.add(f"Solver{solver.algorithm_name}")
+        if any(isinstance(out, JointQuantity) and out.normalization for out in solver.output):
             uses.add("JointNormalization")
     return uses
 
@@ -246,26 +178,23 @@ def computation_uses(ir: dict) -> set[str]:
 def monitor_uses(ir: dict) -> set[str]:
     """The runtime pieces the IR's monitors use, by the names runtime.hpp tests."""
     composite = {
-        item["id"]
-        for item in ir["computation"]["data"]
-        if item.get("type") in {"Pose", "VelocityTwist"}
+        item.id for item in ir["computation"]["data"] if item.type in {"Pose", "VelocityTwist"}
     }
     monitors = (
         monitor
         for motion in ir["coordination"]["motions"]
-        for phase in ("when", "while", "until")
-        for monitor in motion[f"{phase}_monitors"]
+        for monitor in chain(motion.when_monitors, motion.while_monitors, motion.until_monitors)
     )
     uses = set()
     for monitor in monitors:
-        if (monitor.get("error") or {}).get("id") in composite or any(
-            term.get("error_id") in composite for term in monitor["active_terms"]
+        if (monitor.error is not None and monitor.error.id in composite) or any(
+            term.get("error_id") in composite for term in monitor.active_terms
         ):
             uses.add("CompositeError")
-        if monitor.get("is_edge_triggered"):
-            uses.add("SustainedEdge" if monitor.get("debounce_id") else "RisingEdge")
-            if not monitor.get("fsm_namespace"):
+        if isinstance(monitor, EdgeMonitor):
+            uses.add("SustainedEdge" if monitor.debounce_id else "RisingEdge")
+            if not monitor.fsm_namespace:
                 uses.add("ProduceEvent")
-        elif monitor.get("flag"):
+        elif monitor.flag:
             uses.add("Flag")
     return uses

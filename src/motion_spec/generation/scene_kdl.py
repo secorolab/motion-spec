@@ -9,7 +9,7 @@ from motion_spec.classes.bindings import Joint
 
 
 def chain_for_iri(chains: dict, chain_iri: str) -> dict:
-    """The generated C++ builders, MuJoCo joints and segment lookups for one declared chain.
+    """The generated C++ builders, joint names and segment lookups for one declared chain.
 
     Parameters:
         chains: every chain the built trees declare, `{chain iri: (tree, chain)}`

@@ -1,0 +1,6 @@
+{#- furo's page with this site's footer link; a release builds with its own conf.py and gets it
+    only through the templates path the docs workflow passes. -#}
+{% extends "!page.html" %}
+{% set theme_footer_icons = [
+    {"name": "SECORO", "url": "https://secoro.uni-bremen.de", "html": "secoro.uni-bremen.de"}
+] %}

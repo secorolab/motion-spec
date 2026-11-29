@@ -2,6 +2,7 @@
 // One generated header per motion.
 
 import "../coordination/motion.stg"
+import "../coordination/fsm.stg"
 import "../computation/monitors.stg"
 import "../computation/poses.stg"
 import "../computation/functions.stg"
@@ -15,7 +16,7 @@ motion_header(motion, functions, views, solvers) ::= <<
 #pragma once
 
 #include "controllers.hpp"
-#include "algorithm_data.hpp"
+#include "robot.hpp"
 
 struct <motion.id>_state {
     bool active = false;
@@ -106,5 +107,7 @@ inline void apply_<motion.id>(<sig-params(motion.id, motion.apply_needs_state, m
 // Holds this motion's chains where they stand, for the coordinator states that select no motion.
 inline void hold_gravity_<motion.id>(robot_io &robot) {
 <chain-gravity-block(motion.serial_chain_solvers, solvers)>
-}<endif>
+}<endif><if(motion.fsm_state || motion.is_when_gate_hold)>
+
+<fsm-step-function(motion, solvers)><endif>
 >>

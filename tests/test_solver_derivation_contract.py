@@ -17,7 +17,7 @@ ARC = EXAMPLES["arc_tracing_with_admittance"] / "arc_tracing_with_admittance.rob
 @REQUIRES_ROS
 def test_an_output_saturation_limits_the_controllers_own_control_signal(tmp_path: Path) -> None:
     loaded = load_model(ARC)
-    ir, _header_record, _derivations = generate_ir(loaded.model, loaded.fsm)
+    ir = generate_ir(loaded.model, loaded.fsm)[0]
     saturated = [
         controller
         for motion in ir["coordination"]["motions"]

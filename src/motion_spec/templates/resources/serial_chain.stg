@@ -490,7 +490,7 @@ solver-output-Wrench-estimated(solver, chain_solver, out) ::= <<
         1.0 / motion_spec::runtime::kControlPeriodS,
         <out.estimator.estimation_gain_hz>,
         <out.estimator.filter_constant>);
-    // The world block runs in main, where no motion's `state` is in scope: size off the chain.
+    // The world block runs in read_robot, where no motion's `state` is in scope: size off the chain.
     static const unsigned nj_<out.id> = robot.<solver.id>.chain->getNrOfJoints();
     static KDL::JntArray q_<out.id>(nj_<out.id>);
     static KDL::JntArray qd_<out.id>(nj_<out.id>);

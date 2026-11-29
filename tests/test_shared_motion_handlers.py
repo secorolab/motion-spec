@@ -28,7 +28,7 @@ def shared_units(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list]:
     demo restructured for reasons of its own has twice left it untested.
     """
     loaded = load_model(MODEL)
-    ir, _header_record, _derivations = generate_ir(loaded.model, loaded.fsm)
+    ir = generate_ir(loaded.model, loaded.fsm)[0]
     by_specification: dict[str, list] = {}
     for unit in ir["coordination"]["motions"]:
         by_specification.setdefault(unit.motion_id, []).append(unit)

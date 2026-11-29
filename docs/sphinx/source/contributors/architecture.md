@@ -74,9 +74,9 @@ to bottom is reading the data flow. Each other module owns one concern:
 `constraint_handler.py`
 : Controllers: from an authored controller to one control law per axis.
 
-`agents.py`, `runtime.py`, `mobile_base.py`
-: Devices, sensors, kinematic chains, solver records, and what running them
-  needs.
+`agents.py`, `devices.py`, `runtime.py`, `mobile_base.py`
+: Agents, devices, sensors, kinematic chains, solver records, and what running
+  them needs. `devices.py` holds what only a device's vendor knows of it.
 
 `scene.py`, `deployment.py`
 : The scene as stated; the platform, backend, robot configuration and start
@@ -139,6 +139,17 @@ Which entry template writes which file:
 `entry/program.stg`
 : `main.cpp`, `headers/algorithm_data.hpp`
 
+`entry/robot.stg`
+: `headers/robot.hpp`, every robot input and output; `backend/<name>/robot.stg`
+  (and for robif2b `devices.stg`, `kelo.stg`) and `resources/mobile_base.stg`
+  fill its parts
+
+`coordination/fsm.stg`
+: `headers/coordination.hpp`
+
+`communication/ros.stg`
+: `headers/ros.hpp`
+
 `entry/motion.stg`
 : `headers/<handler>.hpp`, one per handler
 
@@ -154,11 +165,12 @@ Which entry template writes which file:
 `entry/build.stg`
 : `CMakeLists.txt`, `robot_config.hpp`
 
-`resources/mobile_base.stg`
-: `headers/mobile_base_cycle.hpp`, with a mobile base
+`entry/config_check.stg`
+: `check_config.py`, on hardware
 
-`backend/robif2b/devices.stg`, `entry/config_check.stg`
-: `device_io.hpp`, `check_config.py`, on hardware
+Two files come from the other tools' own templates: `headers/<scene>.kdl.hpp`,
+the kinematic chains, from scene-dsl, and `<fsm>.hpp`, the state machine, from
+coord-dsl.
 
 `templates/README.md` states the template rules in full.
 

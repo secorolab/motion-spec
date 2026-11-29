@@ -3,7 +3,7 @@
 """What is computed, and in what order.
 
 Sections, in order: ``normalize`` · the operator protocol · the operator tables ·
-``build_functions`` · ``Schedule`` · the function indexes.
+``build_functions`` · ``Schedule`` · the per-motion and late-resolved function operands.
 
 This module never asks what a value *is* -- that is ``quantities.py``'s question. It asks which
 computations the model implies, what each call reads and writes, and in what order they run.
@@ -13,8 +13,9 @@ from __future__ import annotations
 
 import collections
 from collections.abc import Iterator
+from dataclasses import is_dataclass
 from itertools import chain
-from typing import Any, NamedTuple
+from typing import Any
 
 from motion_spec_dsl.vocab import (
     ALGO_EXT,
@@ -122,42 +123,12 @@ def normalize(model) -> None:
         compose(model, node, "compose-link-pair", inverted, of_in_shared, node)
 
 
-COMPONENT_COORDINATE_TYPES = {
-    "position": URI_GEOM_TYPE_POSITION_COORD,
-    "orientation": URI_GEOM_TYPE_ORIENT_COORD,
-}
-
-
-def recorded_component(graph, pose, component) -> list:
-    """The coordinates the selections that influenced POSE chose for COMPONENT ("position" or
-    "orientation"), told apart by the chosen coordinate's type."""
-    return [
-        entity
-        for activity in graph.objects(pose, PROV.wasInfluencedBy)
-        for usage in graph.objects(activity, PROV.qualifiedUsage)
-        if (entity := graph.value(usage, PROV.entity)) is not None
-        and COMPONENT_COORDINATE_TYPES[component] in get_node_types(graph, entity)
-    ]
-
-
-def recorded_coord_policy(candidates, graph=None, coord_id=None, component=None, **kwargs):
-    """The coordinate the DSL recorded for this pose component, among CANDIDATES."""
-    chosen = [entity for entity in recorded_component(graph, coord_id, component) if entity in candidates]
-    if len(chosen) != 1:
-        raise ConstraintViolation(
-            "geometry",
-            f"pose coordinate '{coord_id}' records {len(chosen)} {component} selections among: "
-            f"{candidates}",
-        )
-    return chosen[0]
-
-
 def pose_frames(model, pose) -> tuple[URIRef, URIRef]:
     """A pose quantity's authored `(of, with-respect-to)` frames."""
     relation = (
         PoseModel(pose, model.graph)
         if URI_GEOM_TYPE_POSE in get_node_types(model.graph, pose)
-        else PoseCoordModel(pose, model.graph, coord_policy=recorded_coord_policy).relation
+        else PoseCoordModel(pose, model.graph).relation
     )
     return relation.of_id, relation.wrt_id
 
@@ -282,30 +253,26 @@ def compose_path(model, owner: URIRef, path):
 
 
 def distance_endpoints(graph, distance) -> tuple:
-    """The two poses a distance coordinate measures between, unordered: the ones the selections
-    that influenced it chose. A distance is a magnitude, so neither is its start.
+    """The two poses a distance coordinate measures between, unordered: the pose coordinates it
+    was derived from. A distance is a magnitude, so neither is its start.
 
     The relation's own endpoints are origin points, which cannot tell a live pose from its
     snapshot, so they do not name the poses.
 
     Raises:
-        ConstraintViolation: the coordinate states no distance, or the DSL recorded other than
-            two chosen poses for it.
+        ConstraintViolation: the coordinate states no distance, or is derived from other than
+            two pose coordinates.
     """
     if graph.value(distance, GEOM_COORD["of"]) is None:
         raise ConstraintViolation(
             "geometry", f"Distance coordinate {distance} states no linear distance."
         )
-    poses = [
-        graph.value(usage, PROV.entity)
-        for selection in graph.objects(distance, PROV.wasInfluencedBy)
-        for usage in graph.objects(selection, PROV.qualifiedUsage)
-    ]
+    poses = list(graph.objects(distance, PROV.wasDerivedFrom))
     if len(poses) != 2:
         raise ConstraintViolation(
             "geometry",
-            f"distance coordinate {distance} records {len(poses)} chosen poses -- the two poses "
-            "it measures between are recorded as selections",
+            f"distance coordinate {distance} is derived from {len(poses)} coordinates -- it "
+            "measures between two poses",
         )
     return tuple(poses)
 
@@ -415,30 +382,35 @@ def materialize_pose_reference_transforms(model) -> None:
 # every operator implements all three steps, so `Schedule` never probes
 
 
-def parse_argument(graph, function_id, argument, to_id):
-    """Resolve a function argument (input/output/parameter) to id(s); a lone one collapses to a
-    scalar. An authored bound is named, never copied: the function carries the quantity's id and
-    the call site reads it off the algorithm data, so the model's number has one source of truth.
+def fill_argument(graph, function, ids_by_field: dict, subject, argument, to_id) -> None:
+    """Fill the field an argument (input/output/parameter) names with its id(s), a lone one
+    collapsed to a scalar, and record the ids under that field in IDS_BY_FIELD.
+
+    An authored bound is named, never copied: the function carries the quantity's id and the call
+    site reads it off the algorithm data, so the model's number has one source of truth.
     """
-    unique = list({to_id(node) for node in graph[function_id:argument]})
-    if not unique:
-        return None
+    field = identifier(local_name(argument))
+    unique = list({to_id(node) for node in graph[subject:argument]})
+    function[field] = (unique[0] if len(unique) == 1 else unique) if unique else None
+    ids_by_field[field] = unique
 
-    return unique[0] if len(unique) == 1 else unique
 
-
-def fill_function_args(graph, function, to_id, op, function_id, input_subject) -> None:
+def fill_function_args(graph, function, to_id, op, function_id, input_subject) -> dict:
     """Fill a function's input/output/parameter slots; inputs may hang off another subject.
     Insertion order is the emitted JSON key order.
+
+    Returns:
+        what the function reads and writes, as `{"read": {field: ids}, "write": {field: ids}}`
     """
+    access: dict[str, dict] = {"read": {}, "write": {}}
     for input_ in op.input:
-        function[identifier(local_name(input_))] = parse_argument(
-            graph, input_subject, input_, to_id
-        )
-    for argument in [*op.output, *op.parameters]:
-        function[identifier(local_name(argument))] = parse_argument(
-            graph, function_id, argument, to_id
-        )
+        fill_argument(graph, function, access["read"], input_subject, input_, to_id)
+    for argument in op.output:
+        fill_argument(graph, function, access["write"], function_id, argument, to_id)
+    for argument in op.parameters:
+        fill_argument(graph, function, access["read"], function_id, argument, to_id)
+
+    return access
 
 
 def constraint_types(graph, node) -> set:
@@ -471,11 +443,10 @@ class Operator:
         self.output = list(output)
         self.parameters = list(parameters)
 
-    def function_step(self, model, node) -> dict | None:
-        """The function this operator's call at `node` renders to."""
+    def function_step(self, model, node) -> tuple[dict, dict] | None:
+        """The function this operator's call at `node` renders to, and what it reads and writes."""
         function = {"id": model.id(node), "type": self.keyword}
-        fill_function_args(model.graph, function, model.id, self, node, node)
-        return function
+        return function, fill_function_args(model.graph, function, model.id, self, node, node)
 
     def operand_inputs(self, model, node):
         """Data-structure nodes feeding this call's inputs."""
@@ -623,7 +594,8 @@ class ErrorEvaluator:
         ]
 
     def function_step(self, model, node):
-        """The error-evaluator function, dispatching on the constraint type."""
+        """The error-evaluator function, dispatching on the constraint type, and what it reads
+        and writes."""
         from motion_spec.rdf_parser.quantities import goal_status_act
 
         graph = model.graph
@@ -653,9 +625,9 @@ class ErrorEvaluator:
                     quantity, KC_STAT["of-joint"]
                 ) in continuous_joints(model):
                     function["angular_wrap"] = True
-            fill_function_args(graph, function, model.id, operator, node, constraint_id)
-
-            return function
+            return function, fill_function_args(
+                graph, function, model.id, operator, node, constraint_id
+            )
 
         # an unevaluated bound would be silently ignored
         stated = [
@@ -903,121 +875,24 @@ OPS_SOLVER = [
     Specification(SLV["ForceDistributionSolver"], [SLV["force"]], []),
 ]
 
-UNDECLARED_FUNCTION_OUTPUTS = {
-    "PathEvaluator": ("setpoint",),
-    "Controller": ("control_signal",),
-    "PoseDiffEvaluator": ("out",),
-}
 
-
-def function_output_fields() -> dict[str, set[str]]:
-    """Per function type, the field names it writes: derived from the operator registries' own
-    declared outputs (a Specification writes no function at all and is skipped), plus the kinds
-    above that no operator fully accounts for.
-    """
-    fields_by_type: dict[str, set[str]] = {}
-    for op in [*OPS_GENERIC, *OPS_SOLVER, *OPS_HANDLER]:
-        if isinstance(op, Specification):
-            continue
-        fields_by_type.setdefault(op.keyword, set()).update(
-            identifier(local_name(pred)) for pred in output_predicates(op)
-        )
-    for function_type, undeclared in UNDECLARED_FUNCTION_OUTPUTS.items():
-        fields_by_type.setdefault(function_type, set()).update(undeclared)
-
-    return fields_by_type
-
-
-FUNCTION_OUTPUT_FIELDS = function_output_fields()
-
-UNDECLARED_FUNCTION_READS = {
-    "VelocityProfile": ("measured", "profile_target"),
-    "PathProjection": ("goal_components",),
-    "Controller": (
-        "error_signal",
-        "reference_signal",
-        "measured_derivative",
-        "gradient_norm",
-        "gains",
-        "integral_saturation",
-        "output_saturation",
-    ),
-}
-
-
-def function_read_fields() -> dict[str, set[str]]:
-    """Per function type, the field names it reads, as `function_output_fields` finds what it
-    writes: the operator registries' declared inputs and parameters, plus the kinds above that a
-    fold or a record built outside the registries adds."""
-    fields_by_type: dict[str, set[str]] = {}
-    for op in [*OPS_GENERIC, *OPS_SOLVER, *OPS_HANDLER]:
-        if isinstance(op, Specification):
-            continue
-        declared = op.cstr_op if isinstance(op, ErrorEvaluator) else [op]
-        fields_by_type.setdefault(op.keyword, set()).update(
-            identifier(local_name(argument))
-            for operator in declared
-            for argument in [*operator.input, *operator.parameters]
-        )
-    for function_type, undeclared in UNDECLARED_FUNCTION_READS.items():
-        fields_by_type.setdefault(function_type, set()).update(undeclared)
-
-    return fields_by_type
-
-
-FUNCTION_READ_FIELDS = function_read_fields()
-# a function folding a path reads the path's own arguments, by the shape keyword it records
-PATH_READ_FIELDS = {
-    spec.keyword: {identifier(local_name(argument)) for argument in [*spec.input, *spec.parameters]}
-    for spec in OPS_PATH
-}
-
-
-def function_read_fields_of(function: dict) -> set[str]:
-    """The fields FUNCTION reads, its path's included.
-
-    Raises:
-        KeyError: the function's type is in no registry, so what it reads is unknown.
-    """
-    return FUNCTION_READ_FIELDS[function["type"]] | PATH_READ_FIELDS.get(function.get("shape"), set())
-
-
-def function_output_ids(function: dict) -> set[str]:
-    """Data ids written by a generated function call."""
-    outputs = {
-        value
-        for field in FUNCTION_OUTPUT_FIELDS.get(function.get("type", ""), ())
-        if isinstance((value := function.get(field)), str)
-    }
-    outputs.update(
-        sample["id"]
-        for sample in function.get("internal_state_samples", ())
-        if isinstance(sample, dict) and isinstance(sample.get("id"), str)
-    )
-    if function.get("assign_goal") and isinstance(function.get("goal"), str):
-        outputs.add(function["goal"])
-
-    return outputs
-
-
-def fold_path(model, node, function) -> None:
+def fold_path(model, node, function, access) -> None:
     """The geometry decides the maths; each caller samples the same curve."""
     path_node = model.graph.value(node, GEOM_OP_EXT.path)
     path_types = get_node_types(model.graph, path_node)
     spec = next(s for s in OPS_PATH if s.type_ in path_types)
     function["shape"] = spec.keyword
     for argument in [*spec.input, *spec.parameters]:
-        function[identifier(local_name(argument))] = parse_argument(
-            model.graph, path_node, argument, model.id
-        )
+        fill_argument(model.graph, function, access["read"], path_node, argument, model.id)
 
 
-def fold_path_evaluator(model, node, function) -> None:
+def fold_path_evaluator(model, node, function, access) -> None:
     """A path evaluator writes a setpoint as well as sampling the curve."""
     reference = model.graph.value(node, GEOM_OP.out)
     if reference is not None:
         function["setpoint"] = model.id(reference)
-    fold_path(model, node, function)
+        access["write"]["setpoint"] = [function["setpoint"]]
+    fold_path(model, node, function, access)
 
 
 def filter_controller(model, node, function) -> tuple:
@@ -1042,21 +917,25 @@ def filter_controller(model, node, function) -> tuple:
     return constraint, controller
 
 
-def fold_admittance(model, node, function) -> None:
+def fold_admittance(model, node, function, access) -> None:
     """An admittance filter keeps state, so it names the controller that owns it."""
     _, controller = filter_controller(model, node, function)
     function["controller"] = model.id(controller)
 
 
-def fold_velocity_profile(model, node, function) -> None:
+def fold_velocity_profile(model, node, function, access) -> None:
     """A physical profile keeps state and starts from the constraint's measured quantity."""
+    reads = access["read"]
     constraint, controller = filter_controller(model, node, function)
     function["controller"] = model.id(controller)
     function["measured"] = model.id(model.graph.value(constraint, CSTR.quantity))
+    reads["measured"] = [function["measured"]]
     function["profile_target"] = function.pop("target")
+    reads["profile_target"] = reads.pop("target")
     if function.get("path") is not None:
         function["profile_shape"] = function["shape"]
-        fold_path(model, node, function)
+        reads["profile_shape"] = reads.pop("shape")
+        fold_path(model, node, function, access)
 
 
 FOLD_BY_OPERATOR = {
@@ -1068,29 +947,32 @@ FOLD_BY_OPERATOR = {
 }
 
 
-def build_functions(model, operators) -> dict:
-    """The function each call of these operators renders to.
+def build_functions(model, operators) -> tuple[dict, dict]:
+    """The function each call of these operators renders to, and what each reads and writes.
 
     Parameters:
         operators: one of the operator tables, or a concatenation of them
 
     Returns:
-        one function dict per call, keyed by the call's generated id; an operator that yields no
-        function for a call (a specification, a goal-status evaluator the monitor reads directly)
-        contributes nothing
+        `(functions, accesses)`: one function dict per call, keyed by the call's generated id,
+        and under the same id the ids it reads and writes by field (`fill_function_args`); an
+        operator that yields no function for a call (a specification, a goal-status evaluator
+        the monitor reads directly) contributes nothing
     """
-    functions = {}
+    functions, accesses = {}, {}
     for operator in operators:
         for node in model.graph.subjects(RDF["type"], operator.type_):
-            function = operator.function_step(model, node)
-            if not function:
+            step = operator.function_step(model, node)
+            if step is None:
                 continue
+            function, access = step
             hook = FOLD_BY_OPERATOR.get(operator.type_)
             if hook is not None:
-                hook(model, node, function)
+                hook(model, node, function, access)
             functions[model.id(node)] = function
+            accesses[model.id(node)] = access
 
-    return functions
+    return functions, accesses
 
 
 class Schedule:
@@ -1219,34 +1101,6 @@ class Schedule:
         return result
 
 
-class FunctionMaps(NamedTuple):
-    """Per data id: the functions that write it, and the ids they read."""
-
-    producer: dict
-    operands: dict
-
-
-def function_maps(functions: dict) -> FunctionMaps:
-    """Who writes each data id, and what its writers read.
-
-    A data id several motions write has several writers; it reads what any of them reads.
-    """
-    output_map: dict[str, set[str]] = {}
-    input_map: dict[str, set[str]] = {}
-    for function_id, function in functions.items():
-        outputs = function_output_ids(function)
-        inputs = {
-            value
-            for field in function_read_fields_of(function)
-            if isinstance((value := function.get(field)), str) and value not in outputs
-        }
-        for output in outputs:
-            output_map.setdefault(output, set()).add(function_id)
-            input_map.setdefault(output, set()).update(inputs)
-
-    return FunctionMaps(output_map, input_map)
-
-
 def path_projections_for_motion(schedule: list, functions: dict) -> list[dict]:
     """The path projections a motion runs, with the measurements that re-arm on entry.
 
@@ -1278,20 +1132,52 @@ def path_projections_for_motion(schedule: list, functions: dict) -> list[dict]:
     ]
 
 
-def resolve_function_operands(functions: dict, indexes) -> None:
+def resolve_function_operands(functions: dict, accesses: dict, pose_components: dict) -> None:
     """Fold in the operands a path function can only resolve once poses exist.
 
-    In place. A linear goal becomes per-axis components when the pose is declared, and stays a
-    data-signal reference otherwise.
+    In place, on the functions and what they read and write. A linear goal becomes per-axis
+    components when the pose is declared, and stays a data-signal reference otherwise.
     """
-    for function in functions.values():
+    for function_id, function in functions.items():
         shape = function.get("shape")
         goal = function.get("goal")
         if shape == "LinearPath" and isinstance(goal, str):
             # only the projection assigns the shared goal
-            assign_goal = (
-                goal in indexes.pose_components and function.get("type") == "PathProjection"
-            )
+            assign_goal = goal in pose_components and function.get("type") == "PathProjection"
             if assign_goal:
-                function["goal_components"] = indexes.pose_components[goal]
+                function["goal_components"] = pose_components[goal]
+                access = accesses[function_id]
+                access["write"]["goal"] = access["read"].pop("goal")
+                for value, port in bound_ids(function["goal_components"], "goal_components"):
+                    access["read"].setdefault(port, []).append(value)
             function["assign_goal"] = assign_goal
+
+
+def bound_ids(value, path: str):
+    """Every string a reader record binds, with the dotted field path that named it.
+
+    Nested, because a record does not keep all its bindings at the top: a controller function
+    holds its integral bounds as whole quantity records under `integral_saturation`, and a
+    declared goal its components under `goal_components`. A nested record's own `id` is the value
+    the field binds; the record's own `id` and `type` are not.
+
+    A function holds some of those sub-records as the dataclass the parser built (a controller's
+    saturation bounds), so a record reads the same here whether or not it has been serialized.
+    """
+    if is_dataclass(value) and not isinstance(value, type):
+        value = vars(value)
+    if isinstance(value, str):
+        yield value, path
+        return
+    if isinstance(value, (list, tuple)):
+        for item in value:
+            yield from bound_ids(item, path)
+        return
+    if not isinstance(value, dict):
+        return
+    if path and isinstance(value.get("id"), str):
+        yield value["id"], path
+    prefix = f"{path}." if path else ""
+    for key, item in value.items():
+        if key not in {"id", "type"}:
+            yield from bound_ids(item, f"{prefix}{key}")

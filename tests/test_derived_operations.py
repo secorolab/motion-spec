@@ -93,11 +93,8 @@ ex:c-dist-2 a cstr:Constraint ; cstr:quantity ex:dist-2 .
 """
     # the DSL records the two poses each distance measures between
     + "".join(
-        f"ex:{dist} <http://www.w3.org/ns/prov#wasInfluencedBy> ex:{dist}-operand-{index}-selection .\n"
-        f"ex:{dist}-operand-{index}-selection <http://www.w3.org/ns/prov#qualifiedUsage> "
-        f"[ <http://www.w3.org/ns/prov#entity> ex:{pose} ] .\n"
+        f"ex:{dist} <http://www.w3.org/ns/prov#wasDerivedFrom> ex:pose-shoulder-base, ex:pose-ee-x .\n"
         for dist in ("dist", "dist-2")
-        for index, pose in enumerate(("pose-shoulder-base", "pose-ee-x"))
     )
 )
 
@@ -169,7 +166,9 @@ def test_each_coordinate_of_one_relation_computes_its_own_value() -> None:
     """
     g = Dataset(default_union=True)
     g.default_graph.parse(data=TWO_DISTANCE_COORDINATES, format="turtle")
-    materialize_linear_distance_operations(Model(graph=g))
+    materialize_linear_distance_operations(
+        Model(graph=g, derived=g.graph(URIRef(BASE + "derived")))
+    )
 
     first, second = URIRef(BASE + "dist"), URIRef(BASE + "dist-2")
     outputs = {
@@ -182,7 +181,9 @@ def test_each_coordinate_of_one_relation_computes_its_own_value() -> None:
 def test_pose_reference_cross_frame_reexpresses_reference() -> None:
     g = Dataset(default_union=True)
     g.default_graph.parse(data=CROSS_FRAME_EQUALITY, format="turtle")
-    materialize_pose_reference_transforms(Model(graph=g))
+    materialize_pose_reference_transforms(
+        Model(graph=g, derived=g.graph(URIRef(BASE + "derived")))
+    )
 
     constraint = URIRef(BASE + "c-eq")
     reexpressed = URIRef(f"{constraint}.derived-reference-in-target")

@@ -15,16 +15,16 @@ import math
 import re
 from dataclasses import dataclass, field
 from functools import wraps
-from typing import NamedTuple, overload
-from uuid import uuid4
+from typing import overload
 
 import rdflib
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.geom_coord import LENGTH_IN_METRES, LENGTH_UNITS
+from rdf_utils.models.prov import add_entity
 from rdf_utils.models.vocab import URI_QUDT_UNIT_M
 from rdf_utils.namespace import NS_MM_QUDT_UNIT
 from rdflib import URIRef
-from rdflib.namespace import split_uri
+from rdflib.namespace import RDF, split_uri
 from rdflib.term import Node
 
 
@@ -108,32 +108,26 @@ def seconds(value: float, unit) -> float:
     return si(value, unit)
 
 
-class DerivedIri(NamedTuple):
-    """One registry row: the IRI minted for an id, and where it came from."""
-
-    uri: str
-    parent: str
-    relation: URIRef
-    types: list
-
-
 @dataclass
 class Model:
     """The loaded model: the merged graph, the identity rules every reader shares, the registry of
     derived IRIs, and the cache those readers memoize on.
+
+    `derived` is the named graph generation states what it adds in -- the nodes it materializes
+    and the entities it derives; None for a model only read.
     """
 
     graph: rdflib.Dataset
     namespaces: tuple = ()
     scene_headers: dict = field(default_factory=dict)
+    derived: rdflib.Graph | None = None
     cache: dict = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
         self._ids: dict = {}
         self._app_nodes: dict[str, URIRef] = {}
         self._walked = False
-        self._derived: dict[str, DerivedIri] = {}
-        self.derived = self.graph.graph(URIRef(uuid4().urn))
+        self.derived_iris: dict[str, str] = {}
 
     def id(self, node) -> str:
         """The generated id of a node.
@@ -191,9 +185,9 @@ class Model:
 
     def iri_of(self, id_) -> str | None:
         """The IRI an id resolves to, authored or already derived; None when neither."""
-        entry = self._derived.get(id_)
-        if entry is not None:
-            return entry.uri
+        uri = self.derived_iris.get(id_)
+        if uri is not None:
+            return uri
         node = self.node_by_id.get(id_)
         return str(node) if node is not None else None
 
@@ -201,8 +195,9 @@ class Model:
         """Mint `<parent_iri>/<suffix>` for an entity the model implies but does not author.
 
         Every published id has to resolve to something a run graph can make a statement about,
-        and an id is a lossy projection of its IRI, so the IRI is recorded here -- at the
-        derivation, which is the only place still holding the parent.
+        and an id is a lossy projection of its IRI, so the IRI is recorded here and the entity
+        stated in the derived graph -- at the derivation, which is the only place still holding
+        the parent.
 
         Parameters:
             id_: the generated id the derived entity is published under
@@ -210,7 +205,7 @@ class Model:
             suffix: the path segment to mint it under, kebab-cased here
             relation: `PROV.specializationOf` when it narrows the parent, else
                 `PROV.wasDerivedFrom`
-            types: extra RDF types to declare on it in the derivation graph
+            types: extra RDF types to declare on it in the derived graph
 
         Returns:
             the IRI, the authored one when the id already has a node, or None when there is
@@ -226,20 +221,26 @@ class Model:
         if authored is not None:
             return str(authored)
         uri = f"{str(parent_iri).rstrip('/')}/{suffix.replace('_', '-').lower()}"
-        existing = self._derived.get(id_)
+        existing = self.derived_iris.get(id_)
         if existing is not None:
-            if existing.uri != uri:
+            if existing != uri:
                 raise ConstraintViolation(
                     "motion-spec",
                     f"id '{id_}' is minted for two derived entities:\n"
-                    f"    {existing.uri}\n    {uri}\n"
+                    f"    {existing}\n    {uri}\n"
                     "An id names one entity in the generated code, so the two would merge. Their "
                     "parents share a name the id keeps but the IRI does not -- rename one in the "
                     "model, or qualify the id by its parent's owner in Model.id.",
                 )
 
             return uri
-        self._derived[id_] = DerivedIri(uri, parent_iri, relation, list(types))
+        self.derived_iris[id_] = uri
+        node, parent = URIRef(uri), URIRef(parent_iri)
+        add_entity(self.derived, node)
+        for type_ in types:
+            self.derived.add((node, RDF.type, type_))
+        add_entity(self.derived, parent)
+        self.derived.add((node, relation, parent))
 
         return uri
 
@@ -252,19 +253,6 @@ class Model:
         behaviour: these IRIs surface in the telemetry artifact and in the run graph.
         """
         return URIRef(f"{parent}.derived-{suffix}")
-
-    def derivation_nodes(self) -> list[dict]:
-        """Derivation-graph nodes: what each derived entity is, and what it came from."""
-        return [
-            {
-                "id": id_,
-                "uri": entry.uri,
-                "types": [str(type_) for type_ in entry.types],
-                "relation": local_name(entry.relation),
-                "parent": entry.parent,
-            }
-            for id_, entry in self._derived.items()
-        ]
 
 
 def reader(func):

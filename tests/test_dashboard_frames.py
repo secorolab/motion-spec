@@ -4,13 +4,10 @@
 from __future__ import annotations
 
 import pytest
-from support import DASHBOARD_SCHEMA
+from support import DASHBOARD_HEADER_INPUTS
 
 from motion_spec.dashboard.frames import FrameLayout, ShmFrameReader
-from motion_spec.generation.artifacts import (
-    build_frame_log_header_record,
-    field_names_and_format,
-)
+from motion_spec.generation.artifacts import field_names_and_format, telemetry_artifacts
 from motion_spec.telemetry import frame_log_pb
 
 FRAME = {
@@ -26,17 +23,6 @@ FRAME = {
     "wall_ns": 900,
     "period_ns": 1_000_000,
     "compute_ns": 25_000,
-    "c0.active": 1,
-    "c0.error": 0.125,
-    "c0.output": -3.5,
-    "c0.satisfied": 1,
-    "c0.sat_t": 2.0,
-    "c0.measured": 0.5,
-    "c0.setpoint": 0.375,
-    "m0.active": 1,
-    "m0.value": 0.004,
-    "m0.satisfied": 1,
-    "m0.sat_t": 2.4,
     "q0": 42.5,
     "trigger_count": 1,
     "tr0.kind": 1,
@@ -52,14 +38,17 @@ FRAME = {
 }
 
 
-ZERO_FRAME = {name: 0 for name in field_names_and_format(DASHBOARD_SCHEMA["pools"])[1]}
+ARTIFACTS, _HEADER, HEADER_RECORD = telemetry_artifacts(**DASHBOARD_HEADER_INPUTS)
+ZERO_FRAME = {
+    name: 0 for name in field_names_and_format(ARTIFACTS["frame_layout"]["pools"])[1]
+}
 
 
 @pytest.fixture
 def layout(tmp_path) -> FrameLayout:
     path = tmp_path / frame_log_pb.HEADER_FILE
     with path.open("wb") as fh:
-        frame_log_pb.write_delimited(fh, build_frame_log_header_record(DASHBOARD_SCHEMA))
+        frame_log_pb.write_delimited(fh, HEADER_RECORD)
     return FrameLayout(frame_log_pb.read_contract(path))
 
 

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
 # SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de)
-"""Evaluators, controllers, monitors and the handler that binds them to one motion.
+"""Evaluators, controllers and monitors.
 
 `StateField` lives here rather than in `rdf_parser/constraint_handler.py`: that module is the
 only one that *derives* a controller, and a derivation exports tables that `communication.py`
@@ -14,7 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from enum import Enum
 
-from motion_spec.classes.constraints import Constraint, GuardedMotion
+from motion_spec.classes.constraints import Constraint
 from motion_spec.classes.dynamics import Saturation
 from motion_spec.classes.qudt import Quantity
 
@@ -206,19 +206,6 @@ class RosGoalAnswer:
     satisfied: bool = True
     auto_time: list[str] = field(default_factory=list)
     auto_context_id: list[str] = field(default_factory=list)
-
-
-@dataclass
-class ConstraintHandler:
-    """Binds a motion to its progress policy, evaluators, controllers and monitors."""
-
-    id: str
-    motion: GuardedMotion
-    evaluators: list[ConstraintEvaluator]
-    controllers: list[Controller]
-    monitors: list[Monitor]
-    order: int = field(default=0)
-    type: str = field(default="ConstraintHandler")
 
 
 @dataclass

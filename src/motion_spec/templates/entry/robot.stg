@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: MPL-2.0
+// The robot header: everything the program says to the robot. The I/O struct, the state and the
+// config reads of every resource, and the setup, configure, read, write, step and shutdown the
+// program calls. The backend's group fills what only it knows.
+
+import "../resources/mobile_base.stg"
+import "../resources/serial_chain.stg"
+import "../coordination/motion.stg"
+import "../communication/ros.stg"
+
+robot_header(configuration, resources, composition, computation, coordination, communication) ::= <<
+#pragma once
+
+#include "runtime.hpp"
+#include "algorithm_data.hpp"
+#include "robot_config.hpp"
+
+#include \<cstdint\>
+#include \<limits\>
+#include \<memory\>
+<if(communication.ros)>
+<ros-includes(communication.ros)>
+<endif>
+#include \<kdl/frames.hpp\>
+<if(resources.by_kind.serial_chain)>
+#include \<kdl/chain.hpp\>
+#include \<kdl/jacobian.hpp\>
+#include \<kdl/jntarray.hpp\>
+#include \<kdl/chainfksolverpos_recursive.hpp\>
+#include \<kdl/chainfksolvervel_recursive.hpp\>
+<if(computation.uses.("SolverACHD"))>
+#include \<kdl/chainhdsolver_vereshchagin.hpp\>
+<endif>
+<if(computation.uses.("SolverIPK"))>
+#include \<kdl/chainiksolverpos_lma.hpp\>
+#include \<kdl/chaindynparam.hpp\>
+<endif>
+<if(computation.uses.("SolverIVK"))>
+#include \<kdl/chainiksolvervel_pinv.hpp\>
+#include \<kdl/chainiksolvervel_pinv_givens.hpp\>
+#include \<kdl/chainiksolvervel_pinv_nso.hpp\>
+#include \<kdl/chainiksolvervel_wdls.hpp\>
+<endif>
+#include \<kdl/chainjnttojacsolver.hpp\>
+<solver-rnea-include()>
+<endif>
+<if(resources.world_model)>
+<resources.world_trees:{tree |#include "headers/<tree.header>"}; separator="\n">
+<endif>
+<if(resources.by_kind.serial_chain)>
+<robot-driver-include(first(resources.by_kind.serial_chain), resources)>
+<endif>
+<if(resources.by_kind.mobile_base)>
+<mobile-base-driver-include()>
+<endif>
+<if(resources.driven)>
+<app-chain-includes(resources.driven, resources, communication.ros, composition.scene.cameras)>
+<endif>
+<robot-device-io(resources)>
+<if(resources.by_kind.mobile_base)>
+
+<mobile-base-structs(resources)>
+<endif>
+<if(resources.by_kind.serial_chain)>
+
+<robot-state-struct(first(resources.by_kind.serial_chain))>
+
+<robot-manipulator-struct(first(resources.by_kind.serial_chain))>
+
+<resources.by_kind.serial_chain:{solver | <solver-state-struct(solver)>}; separator="\n\n">
+
+// One connector per physical variable of a chain joint, bound once at startup to the address its
+// resource owner already reads or writes. `seq` is the provider's write count where it keeps one.
+struct world_ports {
+    const double *position = nullptr;
+    const double *velocity = nullptr;
+    const double *effort = nullptr;
+    const std::uint64_t *seq = nullptr;
+    double *effort_cmd = nullptr;
+    double *position_cmd = nullptr;
+};
+<endif>
+
+struct robot_io {
+<if(resources.by_kind.mobile_base)>
+    mobile_base_robot mobile_base;
+    mobile_base_state base_state;
+<endif>
+    struct events *fsm_events = nullptr;
+<if(communication.ros)>
+<ros-io-members(communication.ros)>
+<endif>
+<resources.by_kind.serial_chain:{solver | <chain-robot-member(solver)>}; separator="\n">
+<resources.by_kind.serial_chain:{solver | <chain-port-member(solver)>}; separator="">
+<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><chain-device-members(solver)><endif>}; separator="">
+<resources.world_ports.free_roots:{port |     const KDL::Frame *free_root_<port.slot> = nullptr;   // <port.mapping>
+    const std::uint64_t *free_root_<port.slot>_seq = nullptr;}; separator="\n">
+<resources.world_ports.joints:{port |     const double *world_joint_<port.slot> = nullptr;   // <port.mapping>
+    const double *world_joint_<port.slot>_velocity = nullptr;}; separator="\n">
+<resources.world_ports.aux_cmds:{port |     double *aux_cmd_<port.slot> = nullptr;   // <port.mapping>}; separator="\n">
+<resources.world_ports.wrench_cmds:{port |     KDL::Wrench *wrench_cmd_<port.slot> = nullptr;   // <port.mapping>}; separator="\n">
+<if(resources.world_trees)>
+    // The one pose authority, and the cycle its poses were computed for.
+    motion_spec::runtime::WorldKinematics *world = nullptr;
+    std::uint64_t control_cycle = 0;
+    motion_spec::runtime::WorldKinematics world_kinematics;
+<endif>
+<resources.world_frames:{frame |     int world_<frame.solver_id>_<frame.frame_id> = -1;}; separator="\n">
+<if(resources.driven)>
+    toml::table config;
+<backend-io-members(resources, composition.scene, communication.ros)><endif>};<backend-functions(resources, configuration, composition.scene, communication.ros)><if(resources.by_kind.mobile_base)>
+
+<mobile-base-cycle(resources, configuration)><endif>
+
+inline bool setup_robot([[maybe_unused]] robot_io &robot, [[maybe_unused]] algorithm_data &data<composition.sampling:{s |, [[maybe_unused]] const double (&<s.id>_draw)[<s.size>]}>) {
+<if(resources.world_model)>
+<world-model-trees(resources)>
+<endif>
+<if(resources.driven)>
+
+<app-chain-setup(resources.by_kind.serial_chain, composition.scene, configuration.platform.config, communication.ros, resources.world_ports)>
+<endif>
+<if(resources.world_model)>
+
+<world-model-wiring(resources)>
+<configuration.config_poses:{pose |     data.<pose.id> = motion_spec::config::pose(robot.config, "<pose.config_key>");
+}><endif>
+<if(resources.by_kind.mobile_base)>
+
+<app-main-base-setup(resources, composition.scene)>
+<endif>
+    return true;
+}
+
+inline bool configure_robot([[maybe_unused]] robot_io &robot) {
+<if(resources.by_kind.mobile_base)>
+<app-main-base-start()>
+<endif>
+<if(resources.by_kind.serial_chain)>
+<resources.by_kind.serial_chain:{solver | <robot-configure(solver)>}; separator="">
+<robot-prime(resources.by_kind.serial_chain)>
+<resources.by_kind.serial_chain:{solver | <solver-init(solver)>}; separator="\n">
+<endif>
+    return true;
+}
+
+inline void read_robot([[maybe_unused]] robot_io &robot, [[maybe_unused]] algorithm_data &data) {
+<if(resources.by_kind.mobile_base)>
+    // Composes the platform twist from the hub rates before anything reads it: a monitor
+    // on the base's motion is evaluated on this tick's measurement, not the last.
+    update_mobile_base(robot.base_state, data, robot);
+<endif>
+<if(resources.world_model)>
+<world-state-block(resources.world_observations, resources.by_kind.serial_chain, resources.by_id, resources.world_poses)>
+<endif>
+}
+
+inline void write_robot([[maybe_unused]] robot_io &robot, [[maybe_unused]] algorithm_data &data, [[maybe_unused]] int active_motion) {
+<if(resources.by_kind.mobile_base)>
+    // The active motion's controllers have written the platform wrench by now; distribute it
+    // over the drives and hand the hub torques to whatever is driving them.
+    control_mobile_base(robot.base_state, data, robot, active_motion);
+    apply_mobile_base(robot.base_state, data, robot);
+<endif>
+<if(coordination.perturbations)>
+<perturbation-write-block(coordination.perturbation_bodies)>
+<endif>
+}
+
+// False when the platform asks the run to end.
+inline bool step_robot([[maybe_unused]] robot_io &robot, [[maybe_unused]] algorithm_data &data) {
+<if(resources.by_kind.serial_chain)>
+<if(coordination.perturbations)>
+<perturbation-arrows(coordination.perturbations, composition.scene)>
+<endif>
+<app-chain-runtime-step(resources.by_kind.serial_chain)>
+<endif>
+<if(resources.base_owns_runtime)>
+<base-runtime-step()>
+<endif>
+    return true;
+}
+
+inline void shutdown_robot([[maybe_unused]] robot_io &robot) {
+<if(resources.by_kind.serial_chain)>
+<app-chain-camera-cleanup(composition.scene.cameras)>
+<endif>
+<if(resources.driven)>
+<app-chain-cleanup(resources.driven)>
+<endif>
+<resources.by_kind.serial_chain:{solver | <robot-shutdown(solver)>}; separator=""><if(resources.by_kind.mobile_base)><app-main-base-stop()><endif>}
+>>
+
+// What a backend with no devices of its own, no fieldbus to start, nothing to prime, or nothing
+// to draw leaves empty.
+robot-device-io(resources) ::= ""
+backend-functions(resources, configuration, scene, ros) ::= ""
+robot-prime(serial_chain_solvers) ::= ""
+app-main-base-start() ::= <<>>
+app-main-base-stop() ::= <<>>
+perturbation-arrows(perturbations, scene) ::= <<>>
+
+// Every distinct scene tree, built once, into the one world model. A tree several robots share
+// is still one tree, and a tree no serial-chain solver commands is still part of the world.
+world-model-trees(resources) ::= <<
+    motion_spec::runtime::WorldKinematics &world = robot.world_kinematics;
+    std::string world_error;
+<resources.world_trees:{tree |     KDL::Tree world_tree_<tree.cpp_name>{\};
+    if (!<tree.namespace>::make_tree_<tree.cpp_name>(&world_tree_<tree.cpp_name>)) {
+        std::cerr \<\< "make_tree_<tree.cpp_name>() failed" \<\< std::endl;
+        return false;
+    \}
+<tree.sampled_frames:{frame | <drawn-frame-segment(tree, frame)>}; separator="\n">
+    if (!world.add_tree(world_tree_<tree.cpp_name>, world_error)) {
+        std::cerr \<\< "[world] " \<\< world_error \<\< std::endl;
+        return false;
+    \}}; separator="\n">
+>>
+
+// A frame the run draws the position of joins its tree here, under the frame its pose is
+// stated against, once the draw is known.
+drawn-frame-segment(tree, frame) ::= <<
+    if (!world_tree_<tree.cpp_name>.addSegment(
+          KDL::Segment("<frame.name>", KDL::Joint(KDL::Joint::None),
+            KDL::Frame(KDL::Rotation::Quaternion(<frame.rotation; separator=", ">),
+                       KDL::Vector(<frame.draw>_draw[0], <frame.draw>_draw[1], <frame.draw>_draw[2]))),
+          "<frame.parent>")) {
+        std::cerr \<\< "no segment <frame.parent> to attach <frame.name> to" \<\< std::endl;
+        return false;
+    }
+>>
+
+// Wired after the backends have assigned their driver pointers, because binding takes the
+// address the driver already writes its measurement to. Every name is resolved here, so the
+// control loop only ever indexes.
+world-model-wiring(resources) ::= <<
+    robot.world = &world;
+<resources.by_kind.serial_chain:{solver | <chain-port-wiring(solver)>}; separator="">
+<resources.world_ports.free_roots:{port | <free-root-port-wiring(port)>}; separator="\n">
+<resources.world_ports.joints:{port | <joint-port-wiring(port)>}; separator="\n">
+<resources.world_ports.aux_cmds:{port | <aux-cmd-port-wiring(port)>}; separator="\n">
+<resources.world_ports.wrench_cmds:{port | <wrench-cmd-port-wiring(port)>}; separator="\n">
+<resources.by_kind.serial_chain:{solver | <world-solver-wiring(solver)>}; separator="\n">
+<resources.world_frames:{frame | <world-frame-wiring(frame)>}; separator="\n">
+<resources.world_observations:{obs | <ft-load-wiring(obs)>}; separator="\n">
+    if (!world.seal(world_error)) {
+        std::cerr \<\< "[world] " \<\< world_error \<\< std::endl;
+        return false;
+    \}
+>>
+
+// One row per chain joint of the runtime: the addresses its owner already reads and writes, so
+// the world model, the solvers and the backend are readers of one buffer rather than copies.
+chain-port-wiring(solver) ::= <<
+<if(solver.runtime.owner)><solver.chain.joints:{joint |     robot.ports_<solver.runtime.id>[<i0>] = <world-chain-port-address(solver, i0)>;
+}>    robot.ctrl_mode_<solver.runtime.id> = <runtime-ctrl-mode-address(solver)>;
+<endif>
+>>
+
+// One array per runtime, not per solver record: the solvers sharing a chain read one set of ports.
+chain-port-member(solver) ::= <<
+<if(solver.runtime.owner)>    world_ports ports_<solver.runtime.id>[<length(solver.chain.joints)>];
+    <runtime-ctrl-mode-type()> *ctrl_mode_<solver.runtime.id> = nullptr;
+<endif>
+>>
+
+// A port a backend has no provider for renders a null address, which startup refuses: the model
+// asks for a reading this platform cannot take.
+world-port-none(port) ::= "nullptr"
+
+free-root-port-wiring(port) ::= <<
+    robot.free_root_<port.slot> = <world-port-address("free_root", port)>;
+    robot.free_root_<port.slot>_seq = <world-port-address("free_root_seq", port)>;
+    if (!robot.free_root_<port.slot>) {
+        std::cerr \<\< "[world] '<port.mapping>' has no free_root source on <backend-name()>" \<\< std::endl;
+        return false;
+    \}
+    if (!world.bind_base("<port.segment>", robot.free_root_<port.slot>, world_error)
+            || !world.require_base("<port.segment>", world_error)) {
+        std::cerr \<\< "[world] " \<\< world_error \<\< std::endl;
+        return false;
+    \}
+>>
+
+joint-port-wiring(port) ::= <<
+    robot.world_joint_<port.slot> = <world-port-address("joint", port)>;
+    robot.world_joint_<port.slot>_velocity = <world-port-address("joint_velocity", port)>;
+    if (!robot.world_joint_<port.slot>) {
+        std::cerr \<\< "[world] '<port.mapping>' has no joint source on <backend-name()>" \<\< std::endl;
+        return false;
+    \}
+<if(port.segment)>    if (!world.bind_joint("<port.segment>", robot.world_joint_<port.slot>, world_error)) {
+        std::cerr \<\< "[world] " \<\< world_error \<\< std::endl;
+        return false;
+    \}
+<endif>
+>>
+
+aux-cmd-port-wiring(port) ::= <<
+    robot.aux_cmd_<port.slot> = <world-port-address("aux_cmd", port)>;
+    if (!robot.aux_cmd_<port.slot>) {
+        std::cerr \<\< "[world] '<port.mapping>' has no aux_cmd source on <backend-name()>" \<\< std::endl;
+        return false;
+    \}
+>>
+
+wrench-cmd-port-wiring(port) ::= <<
+    robot.wrench_cmd_<port.slot> = <world-port-address("wrench_cmd", port)>;
+    if (!robot.wrench_cmd_<port.slot>) {
+        std::cerr \<\< "[world] '<port.mapping>' has no wrench_cmd source on <backend-name()>" \<\< std::endl;
+        return false;
+    \}
+>>
+
+world-solver-wiring(solver) ::= <<
+    robot.<solver.id>.world_root = world.index_of("<solver.chain.world_root>");
+    robot.<solver.id>.world_tip = world.index_of("<solver.chain.world_tip>");
+    if (robot.<solver.id>.world_root \< 0 || robot.<solver.id>.world_tip \< 0) {
+        std::cerr \<\< "[world] solver '<solver.id>' runs from '<solver.chain.world_root>' to '<solver.chain.world_tip>', which the world model does not hold" \<\< std::endl;
+        return false;
+    \}
+<solver.chain.joint_segments:{segment |     if (!world.bind_joint("<segment>", robot.ports_<solver.runtime.id>[<i0>].position, world_error)
+            || !world.bind_joint_velocity("<segment>", robot.ports_<solver.runtime.id>[<i0>].velocity, world_error)) {
+        std::cerr \<\< "[world] " \<\< world_error \<\< std::endl;
+        return false;
+    \}}; separator="\n">
+    if (!world.require_path(robot.<solver.id>.world_root, robot.<solver.id>.world_tip, world_error)) {
+        std::cerr \<\< "[world] " \<\< world_error \<\< std::endl;
+        return false;
+    \}
+>>
+
+// Only a sensed wrench has a sensor frame to hang a load off; every other observation -- an
+// estimated wrench included -- renders nothing here. Keyed on the frame, since an absent name
+// is an empty string, which the template engine reads as present.
+ft-load-wiring(obs) ::= <<
+<if(obs.out.sensor_frame)>    if (!world.load_on(robot.world_<obs.owner_id>_<obs.world_index_names.(obs.out.sensor_frame.uri)>, robot.ft_<obs.out.sensor_name>_load, world_error)) {
+        std::cerr \<\< "[world] " \<\< world_error \<\< std::endl;
+        return false;
+    \}
+<endif>
+>>
+
+world-frame-wiring(frame) ::= <<
+    robot.world_<frame.solver_id>_<frame.frame_id> = world.index_of("<frame.segment_name>");
+    if (robot.world_<frame.solver_id>_<frame.frame_id> \< 0) {
+        std::cerr \<\< "[world] no segment is named '<frame.segment_name>'" \<\< std::endl;
+        return false;
+    \}
+<if(frame.tree_root)>
+    // On another branch of the chain's tree: the joints that place it run from the tree root.
+    if (!world.require_path(world.index_of("<frame.tree_root>"), robot.world_<frame.solver_id>_<frame.frame_id>, world_error)) {
+<else>
+    if (!world.require_path(robot.<frame.solver_id>.world_root, robot.world_<frame.solver_id>_<frame.frame_id>, world_error)) {
+<endif>
+        std::cerr \<\< "[world] " \<\< world_error \<\< std::endl;
+        return false;
+    \}
+>>

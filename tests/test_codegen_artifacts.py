@@ -24,6 +24,7 @@ from motion_spec.classes.qudt import Quantity, QuantityKind, Unit
 from motion_spec.rdf_parser.model import Model
 from motion_spec.rdf_parser.views import views_for_access
 from motion_spec.runs import provenance
+from motion_spec.telemetry import frame_log_pb
 
 COMPONENT = Quantity("home_pose_position_z", QuantityKind("Length"), Unit("M"), None)
 
@@ -85,7 +86,12 @@ def test_the_generation_document_conforms_to_the_prov_shapes(tmp_path: Path) -> 
     ir = capture_file_prov(
         bundle, ir_path, roots={tmp_path.resolve(): add_directory_location(bundle, tmp_path)}
     )
-    provenance.record_code_generation(bundle, tmp_path, [ir], written, started=now, ended=now)
+    header = generated / "contract" / frame_log_pb.HEADER_FILE
+    header.parent.mkdir()
+    header.write_bytes(b"header")
+    provenance.record_code_generation(
+        bundle, tmp_path, [ir], header, written, started=now, ended=now
+    )
     (generated / provenance.GENERATION_DOCUMENT).parent.mkdir(parents=True)
     (generated / provenance.GENERATION_DOCUMENT).write_text(
         dataset.serialize(format=DatasetFormat.JSON_LD)
@@ -112,7 +118,11 @@ def test_a_derived_id_has_one_iri_and_never_shadows_an_authored_one() -> None:
     authored = "https://example.org/m/authored/ctrl-x"
     graph = Dataset(default_union=True)
     graph.add((URIRef(authored), RDF.type, PROV.Entity))
-    model = Model(graph=graph, namespaces=("https://example.org/m/authored/",))
+    model = Model(
+        graph=graph,
+        namespaces=("https://example.org/m/authored/",),
+        derived=graph.graph(URIRef("https://example.org/m/derived")),
+    )
 
     assert (
         model.register_derived(
@@ -120,7 +130,7 @@ def test_a_derived_id_has_one_iri_and_never_shadows_an_authored_one() -> None:
         )
         == authored
     )
-    assert model.derivation_nodes() == []
+    assert len(model.derived) == 0
     model.register_derived("err_x", "https://example.org/m/a", "err", PROV.wasDerivedFrom)
     with pytest.raises(ConstraintViolation, match="minted for two derived entities"):
         model.register_derived("err_x", "https://example.org/m/b", "err", PROV.wasDerivedFrom)

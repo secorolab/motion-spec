@@ -14,6 +14,7 @@ from contextlib import contextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
+from rdf_utils import MediaType
 from rdf_utils.models.prov import (
     add_directory_location,
     capture_file_prov,
@@ -22,15 +23,17 @@ from rdf_utils.models.prov import (
     get_py_pkg_info,
 )
 from rdflib import Graph, URIRef
+from rdflib.namespace import PROV
 from rec import State, Verdict
 
 from motion_spec.generation.codegen import CONFIG_CHECK
 from motion_spec.rdf_parser.agents import agent_cameras
-from motion_spec.rdf_parser.deployment import platform_facts
+from motion_spec.rdf_parser.deployment import platform_config, platform_facts
 from motion_spec.runs.lifecycle_events import publish_lifecycle
 from motion_spec.runs.memory import build_memory
 from motion_spec.runs.provenance import (
     GENERATION_DOCUMENT,
+    generation_header,
     generation_model,
     rec_run,
     record_draw,
@@ -38,17 +41,19 @@ from motion_spec.runs.provenance import (
     record_files,
     record_run_file,
     run_bundle,
+    run_frame_log,
     run_process,
 )
 from motion_spec.runs.ros_video import RosImageRecorder, real_camera_recordings
-from motion_spec.runs.verify import FRAME_LOG, verify_run
+from motion_spec.runs.verify import verify_run
 from motion_spec.telemetry.frame_log_pb import (
-    HEADER_FILE,
     ctrl_shm_name,
     read_contract,
     read_sampling,
     shm_name_for,
 )
+
+FRAME_LOG = "logs/frame_log.pb"
 
 
 class RunnerError(RuntimeError):
@@ -77,10 +82,10 @@ def run_cataloged(
     cwd = Path(cwd).resolve() if cwd else None
     run_id = run_dir.name
     frame_log = run_dir / FRAME_LOG
-    check_launchable(run_dir, run_id, source_dir, executable, cwd)
-    schema_hash = read_contract(source_dir / "contract" / HEADER_FILE).header.schema_hash
+    header = check_launchable(run_dir, run_id, source_dir, executable, cwd)
+    schema_hash = read_contract(header).header.schema_hash
     model = generation_model(source_dir)
-    platform = platform_facts(model.graph)
+    platform = platform_facts(model)
     config = Path(platform["config"]) if platform["config"] else None
     run_dir.mkdir(parents=True, exist_ok=True)
     run, bundle_id = start_rec_run(
@@ -90,10 +95,11 @@ def run_cataloged(
         platform,
         config=config,
         environment_script=environment_script,
+        frame_log=frame_log if record_log else None,
     )
 
     try:
-        topics, use_sim_time = bag_topics(config)
+        topics, use_sim_time = bag_topics(model)
         with (
             rosbag_recorder(run_dir, topics, use_sim_time),
             real_camera_recorders(
@@ -121,6 +127,11 @@ def run_cataloged(
 
     # died before its first frame: surface the executable's error, not a missing log
     if returncode != 0 and record_log and not frame_log.exists():
+        # the log start_rec_run located was never written
+        with run_bundle(run_dir, bundle_id) as bundle:
+            log, _path = run_frame_log(bundle, run.node, source_dir.parent)
+            bundle.remove((log, None, None))
+            bundle.remove((None, None, log))
         finish_rec_run(run_dir, run, verdict)
         return returncode
 
@@ -140,18 +151,25 @@ def run_cataloged(
 
 def check_launchable(
     run_dir: Path, run_id: str, source_dir: Path, executable: Path, cwd: Path | None
-) -> None:
+) -> Path:
     """Refuse a run before it starts: a generated artifact, the executable or a valid robot
     config is missing, or RUN_DIR already holds a run or its frame log.
 
+    Returns:
+        the generation's frame-log header, where its document locates it
+
     Raises:
         RunnerError: naming the first of these that fails.
+        RecordError: the generation's document records no frame-log header.
     """
     if not source_dir.exists():
         raise RunnerError(f"{source_dir}: source directory does not exist")
-    for path in (source_dir / "contract" / HEADER_FILE, source_dir / GENERATION_DOCUMENT):
-        if not path.exists():
-            raise RunnerError(f"{path}: required generated artifact is missing")
+    document = source_dir / GENERATION_DOCUMENT
+    if not document.exists():
+        raise RunnerError(f"{document}: required generated artifact is missing")
+    header = generation_header(source_dir)
+    if not header.exists():
+        raise RunnerError(f"{header}: required generated artifact is missing")
     if not executable.exists():
         raise RunnerError(f"{executable}: executable does not exist")
     validate_robot_config(source_dir, cwd)
@@ -160,21 +178,21 @@ def check_launchable(
     frame_log = run_dir / FRAME_LOG
     if frame_log.exists():
         raise RunnerError(f"{frame_log}: refusing to overwrite an existing frame log")
+    return header
 
 
-def bag_topics(config: Path | None) -> tuple[list[str], bool]:
-    """The topics the deployment CONFIG's [rosbag] names, and whether to bag them in sim time:
-    with [ros.clock] the run publishes /clock.
+def bag_topics(model) -> tuple[list[str], bool]:
+    """The topics MODEL's deployment config's [rosbag] names, and whether to bag them in sim
+    time: with [ros.clock] the run publishes /clock.
 
     Raises:
-        RunnerError: CONFIG is no TOML, or its `topics` are no list of names.
+        RunnerError: the config is no TOML, or its `topics` are no list of names.
     """
-    if config is None or not config.exists():
-        return [], False
     import tomllib
 
+    config = platform_facts(model)["config"]
     try:
-        deployment = tomllib.loads(config.read_text())
+        deployment = platform_config(model)
     except tomllib.TOMLDecodeError as error:
         raise RunnerError(f"{config}: {error}") from error
     topics = (deployment.get("rosbag") or {}).get("topics") or []
@@ -218,10 +236,12 @@ def start_rec_run(
     platform: dict,
     config: Path | None = None,
     environment_script: Path | None = None,
+    frame_log: Path | None = None,
 ):
     """Start the run in rec and record in motion-spec's bundle what it runs and under what:
     the deployment CONFIG, the model's, and the ENVIRONMENT_SCRIPT it was given, each kept in the
-    run as an alternate of it.
+    run as an alternate of it. The FRAME_LOG it will write is located now, so a reader finds it
+    while the run writes it; `record_outputs` adds its hash once the program exited.
 
     Returns:
         rec's handle on the run and the identifier of motion-spec's bundle, which the run's
@@ -244,6 +264,11 @@ def start_rec_run(
             copy_file_prov(dataset, bundle_id, original, target, roots=roots, activity=run.node)
             record_run_file(bundle, run.node, generation, target, generated=False)
         record_execution(bundle, run.node, source_dir, executable, platform)
+        if frame_log is not None:
+            log = capture_file_prov(
+                bundle, frame_log, roots=roots, allow_missing=True, fmt=MediaType.PROTOBUF
+            )
+            bundle.add((log, PROV.wasGeneratedBy, run.node))
     publish_lifecycle(run_dir, run.id, *run.lifecycle())
     return run, bundle_id
 
@@ -438,7 +463,9 @@ def record_outputs(
     frame_log = run_dir / FRAME_LOG
     with run_bundle(run_dir, bundle_id) as bundle:
         if recorded and frame_log.is_file():
-            record_run_file(bundle, run.node, generation, frame_log, generated=True)
+            record_run_file(
+                bundle, run.node, generation, frame_log, generated=True, fmt=MediaType.PROTOBUF
+            )
         record_files(bundle, run.node, run_dir, generation)
 
 

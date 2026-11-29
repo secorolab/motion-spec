@@ -12,22 +12,23 @@ from pathlib import Path
 import pytest
 from rdf_utils import DatasetFormat
 from rdf_utils.models.prov import (
-    add_agent,
     add_directory_location,
+    add_entity,
     capture_file_prov,
     create_bundle,
     get_py_pkg_info,
     load_transformation_prov,
 )
-from rdflib import Dataset
-from rdflib.namespace import PROV
-from support import FRAME, MODEL_GRAPH, PROVENANCE, SCHEMA
+from rdflib import Dataset, URIRef
+from support import FRAME, HEADER_INPUTS, MODEL_GRAPH, PROVENANCE
 
-from motion_spec.generation.artifacts import (
-    build_frame_log_header_record,
-    field_names_and_format,
+from motion_spec.generation.artifacts import field_names_and_format, telemetry_artifacts
+from motion_spec.runs.provenance import (
+    GENERATION_DOCUMENT,
+    add_package,
+    record_build,
+    record_code_generation,
 )
-from motion_spec.runs.provenance import GENERATION_DOCUMENT, add_package
 from motion_spec.telemetry import frame_log_pb
 
 
@@ -37,15 +38,13 @@ def source_tree(tmp_path: Path) -> Path:
 
     TMP_PATH is the generation: a run of it goes in TMP_PATH/runs/<run-id>.
     """
+    artifacts, _header, header_record = telemetry_artifacts(**HEADER_INPUTS)
     path = tmp_path / "generated"
-    (path / "contract").mkdir(parents=True)
-    with (path / "contract" / frame_log_pb.HEADER_FILE).open("wb") as header:
-        frame_log_pb.write_delimited(header, build_frame_log_header_record(SCHEMA))
-    (path / GENERATION_DOCUMENT).parent.mkdir()
-    (path / GENERATION_DOCUMENT).write_text(json.dumps(PROVENANCE, indent=4))
+    header = path / "contract" / frame_log_pb.HEADER_FILE
+    header.parent.mkdir(parents=True)
+    with header.open("wb") as fh:
+        frame_log_pb.write_delimited(fh, header_record)
     (path / "model").mkdir()
-    model_document = {**PROVENANCE, "@graph": [*PROVENANCE["@graph"], MODEL_GRAPH]}
-    (path / "model" / "model-app.ld.json").write_text(json.dumps(model_document, indent=4))
     (path / "model" / "ir.json").write_text(
         json.dumps({"configuration": {"platform": {"simulated": True}}})
     )
@@ -54,39 +53,32 @@ def source_tree(tmp_path: Path) -> Path:
     (path / "code" / "headers").mkdir(parents=True)
     (path / "code" / "headers" / "runtime.hpp").write_text("// generated runtime\n")
     (path / "code" / "main.cpp").write_text("// generated main\n")
-    # motion-spec's bundle: the IR derived from the DSL's document, the controller sources from
-    # the IR and the build's executable from them, which the runner and the verifier read back.
-    dataset = Dataset()
+    # The generation's one document: the DSL's model graph and bundle, and motion-spec's bundle --
+    # the IR derived from that graph, the header and controller sources from the IR and the
+    # build's executable from them, which the runner and the verifier read back.
+    model_document = {**PROVENANCE, "@graph": [*PROVENANCE["@graph"], MODEL_GRAPH]}
+    dataset = Dataset().parse(data=json.dumps(model_document), format="json-ld")
     bundle = dataset.graph(create_bundle(dataset, get_py_pkg_info("motion_spec").purl))
     roots = {tmp_path.resolve(): add_directory_location(bundle, tmp_path)}
     now = datetime.now(UTC)
     motion_spec = add_package(bundle, "motion_spec")
-    dsl = get_py_pkg_info("motion_spec_dsl").purl
-    add_agent(bundle, dsl, (PROV.SoftwareAgent,), "motion_spec_dsl")
-    document = capture_file_prov(bundle, path / "model" / "model-app.ld.json", roots=roots)
-    bundle.add((document, PROV.wasAttributedTo, dsl))
+    model_graph = add_entity(bundle, URIRef(MODEL_GRAPH["@id"]))
     ir = capture_file_prov(bundle, path / "model" / "ir.json", roots=roots)
-    load_transformation_prov(bundle, [document], [ir], motion_spec, started=now, ended=now)
-    sources = [
-        capture_file_prov(bundle, path / "code" / name, roots=roots)
-        for name in ("headers/runtime.hpp", "main.cpp")
-    ]
-    load_transformation_prov(bundle, [ir], sources, motion_spec, started=now, ended=now)
-    executable = capture_file_prov(bundle, tmp_path / "main", roots=roots)
-    build = load_transformation_prov(
-        bundle, sources, [executable], add_package(bundle, "cmake"), started=now, ended=now
-    )
-    bundle.add((build, PROV.wasAssociatedWith, motion_spec))
-    (path / GENERATION_DOCUMENT).parent.mkdir(parents=True, exist_ok=True)
+    load_transformation_prov(bundle, [model_graph], [ir], motion_spec, started=now, ended=now)
+    sources = [path / "code" / name for name in ("headers/runtime.hpp", "main.cpp")]
+    record_code_generation(bundle, tmp_path, [ir], header, sources, started=now, ended=now)
+    (path / GENERATION_DOCUMENT).parent.mkdir(parents=True)
     (path / GENERATION_DOCUMENT).write_text(dataset.serialize(format=DatasetFormat.JSON_LD))
-    flat = {name: 0 for name in field_names_and_format(SCHEMA["pools"])[1]} | FRAME
+    record_build(path, path / "code", tmp_path / "main", started=now, ended=now)
+    pools = artifacts["frame_layout"]["pools"]
+    flat = {name: 0 for name in field_names_and_format(pools)[1]} | FRAME
     # The writer closes its log with its own account of the frames it was handed.
     health = frame_log_pb.record_class_of(frame_log_pb.descriptor_set())()
     health.health.attempted_frames = health.health.accepted_frames = 1
     health.health.written_frames = 1
     health.health.complete = True
     with (path / "frame_log.pb").open("wb") as log:
-        frame_log_pb.write_delimited(log, build_frame_log_header_record(SCHEMA))
-        frame_log_pb.write_delimited(log, frame_log_pb.frame_record(flat, SCHEMA))
+        frame_log_pb.write_delimited(log, header_record)
+        frame_log_pb.write_delimited(log, frame_log_pb.frame_record(flat, {"pools": pools}))
         frame_log_pb.write_delimited(log, health.SerializeToString())
     return path

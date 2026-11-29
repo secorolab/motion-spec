@@ -102,16 +102,8 @@ base-cycle-force(resources) ::= <<
     hddc2b_whl_frc_gnd_to_hub(NUM_DRIVES, state.cfg.wheel_diameter.data(), state.f_wheel, state.trq);
 >>
 
-mobile_base_cycle_header(resources, configuration) ::= <<
-#pragma once
-
-#include \<algorithm\>
-
-#include "robot_config.hpp"
-#include "runtime.hpp"
-#include "algorithm_data.hpp"
-
-<if(resources.by_kind.mobile_base)>
+// The platform's sizes, the robot side its backend drives, and the platform's solver state.
+mobile-base-structs(resources) ::= <<
 // The platform's array sizes and the solver's singularity threshold, named once in the runtime.
 using motion_spec::runtime::EPS;
 using motion_spec::runtime::NUM_DRIVES;
@@ -119,10 +111,11 @@ using motion_spec::runtime::NUM_DRV_COORD;
 using motion_spec::runtime::NUM_G_COORD;
 using motion_spec::runtime::NUM_GND_COORD;
 using motion_spec::runtime::NUM_PLTF_COORD;
+using motion_spec::runtime::NUM_SLAVES;
 using motion_spec::runtime::NUM_WHL_COORD;
-<endif>
 
-<if(resources.by_kind.mobile_base)>
+<mobile-base-robot-struct()>
+
 // The platform's own solver state, mirroring \<solver\>_solver_state on a serial chain: the
 // geometry it drives, the measured and commanded hub quantities, and the hddc2b intermediates.
 // None of it is a D-block, so none of it is in the algorithm data.
@@ -160,7 +153,10 @@ struct mobile_base_state {
     double xd_platform[NUM_PLTF_COORD] = {0.0, 0.0, 0.0};
 <base-state-members()>
 };
+>>
 
+// The platform's cycle, between the backend's read and write ends.
+mobile-base-cycle(resources, configuration) ::= <<
 inline void reset_mobile_base(mobile_base_state &state) {
     state = mobile_base_state{};
 }
@@ -197,7 +193,6 @@ inline void apply_mobile_base(
     robot_io &robot) {
 <base-write(resources)>
 }
-<endif>
 >>
 
 // A platform that drives no chain advances the simulation it runs in; on hardware the plant

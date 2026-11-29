@@ -21,8 +21,7 @@ fields:
   simulation.
 
 `extra_renders`
-: Output files only this backend renders (`device_io.hpp`, `check_config.py`
-  for `robif2b`).
+: Output files only this backend renders (`check_config.py` for `robif2b`).
 
 `runtime_package`
 : The package the generated program links.
@@ -57,6 +56,10 @@ Among them:
 - `clock-time-source`: where the run's time comes from;
 - `loop-rtf-source`: the real-time factor of the loop;
 - the rules that read sensors, step the platform and write commands.
+
+Those rules fill `headers/robot.hpp` (`entry/robot.stg`): the robot I/O struct,
+every resource's state and config reads, and the setup, configure, read, write,
+step and shutdown functions `main.cpp` calls.
 
 Compare `backend/mj_kdl/robot.stg` and `backend/robif2b/robot.stg` rule by rule:
 a rule both define is one a new backend must define too.

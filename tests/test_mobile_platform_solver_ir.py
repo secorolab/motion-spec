@@ -11,7 +11,7 @@ from rdf_utils.constraints import ConstraintViolation
 from rdflib import Dataset, URIRef
 from rdflib.namespace import RDF
 
-from motion_spec.rdf_parser import agents, constraint_handler, operations
+from motion_spec.rdf_parser import agents, constraint_handler
 from motion_spec.rdf_parser.model import Model
 
 NS = "https://example.test/"
@@ -31,4 +31,4 @@ def test_unimplemented_mobile_platform_algorithm_is_rejected(rdf_type, label) ->
     derivation = constraint_handler.solver_derivation_context(model)
 
     with pytest.raises(ConstraintViolation, match=label):
-        agents.build_robots(model, operations.Schedule(model), {}, derivation, "mj_kdl")
+        agents.build_robots(model, {}, derivation, "mj_kdl")

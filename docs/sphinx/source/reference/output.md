@@ -47,7 +47,10 @@ pick_and_place/20261128T233830185232Z/
         runtime.hpp                 pacing, path and monitor helpers
         controllers.hpp             controller types
         algorithm_data.hpp          every value the program computes
+        robot.hpp                   everything the program says to the robot
         handler_<name>.hpp          one per constraint handler
+        coordination.hpp            FSM dispatch and event recording
+        ros.hpp                     the ROS node, its publishing and shutdown
         pick_and_place.kdl.hpp      kinematic chains, from scene-dsl
     contract/
       frame_log_header.pb           how to decode this generation's frame logs
@@ -60,8 +63,8 @@ pick_and_place/20261128T233830185232Z/
 
 `gen ir` writes `source/`, `model/`, `provenance/` and `logs/` only.
 
-On hardware, `code/` also holds `device_io.hpp` and `check_config.py`, which
-checks the robot configuration before the program starts.
+On hardware, `code/` also holds `check_config.py`, which checks the robot
+configuration before the program starts.
 
 ## Run
 
@@ -75,13 +78,13 @@ runs/<run-id>/
     robot.toml                      the robot configuration this run used
     environment.<shell>             the environment file this run used
   provenance/
-    <run-id>.ld.json                state, verdict, host, files used and written
-    memory.ld.json                  states visited, events, values in effect
+    <run-id>.ld.json                state, verdict, host, files used and written; its
+                                    memory bundle: states visited, events, values in effect
   bag/                              with [rosbag] in the robot configuration
   acceptance/                       written by an acceptance test coordinator
 ```
 
 While a run is in progress the frame log is `logs/frame_log.pb`. A run made with
-`--no-log` has no frame log and no `memory.ld.json`.
+`--no-log` has no frame log, and its record has no memory bundle.
 
 Files ending in `.ld.json` are JSON-LD: load them as RDF, not as plain JSON.

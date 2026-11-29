@@ -41,6 +41,5 @@ def test_only_a_continuous_joint_equality_error_wraps(limit: str, joints: set, w
     graph.default_graph.parse(data=JOINT_EQUALITY + limit, format="turtle")
     model = Model(graph=graph)
     assert continuous_joints(model) == joints
-    function = ErrorEvaluator().function_step(model, EX.eval)
-    assert function is not None
+    function, _access = ErrorEvaluator().function_step(model, EX.eval)
     assert function.get("angular_wrap") is wraps

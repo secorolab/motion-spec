@@ -1209,27 +1209,19 @@ def recorded_generation(generation: Path) -> tuple:
     from rdflib.compare import to_isomorphic
     from rdflib.namespace import DCTERMS, PROV, RDF, SDO
 
-    from motion_spec.runs.provenance import (
-        GENERATION_DOCUMENT,
-        generation_model,
-        read_generation_dataset,
-    )
+    from motion_spec.runs.provenance import generation_model
 
     try:
-        model_dataset = generation_model(generation / "generated").graph
+        document = generation_model(generation / "generated").graph
     except ValueError as exc:
         raise click.ClickException(str(exc)) from exc
     # bundles hold one generation's times and ids
     model, provenance = Graph(), Graph()
-    document = read_generation_dataset(generation / "generated" / GENERATION_DOCUMENT)
-    for graph in model_dataset.graphs():
+    for graph in document.graphs():
         if (graph.identifier, RDF.type, PROV.Bundle) in graph:
             provenance += graph
         else:
             model += graph
-    for graph in document.graphs():
-        if (graph.identifier, RDF.type, PROV.Bundle) in graph:
-            provenance += graph
     packages = {
         str(provenance.value(package, SDO.name)): (
             str(version),

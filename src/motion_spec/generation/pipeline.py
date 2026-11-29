@@ -158,6 +158,7 @@ def load_model(model: Path) -> LoadedModel:
         graph=dataset,
         namespaces=tuple(namespace.uri for namespace in authored.namespaces),
         scene_headers=scene_headers,
+        derived=dataset.graph(URIRef(uuid4().urn)),
     )
     return LoadedModel(dataset, loaded, fsm, imports, bundles)
 
@@ -177,7 +178,7 @@ def generate_model(
     the installed opener; the sources it recorded opening are what the generation used remotely.
     """
     import coord_dsl
-    from coord_dsl.generators.fsm import RENDERERS, gen_json
+    from coord_dsl.generators.fsm import RENDERERS
     from motion_spec_dsl.vocab import APP
     from rdf_utils import DatasetFormat
     from rdf_utils.constraints import SHACLViolation, check_shacl_constraints
@@ -185,6 +186,7 @@ def generate_model(
         add_activity,
         add_agent,
         add_directory_location,
+        add_entity,
         add_resolver_prov,
         copy_file_prov,
         create_bundle,
@@ -203,19 +205,17 @@ def generate_model(
     from motion_spec.backends import BACKENDS
     from motion_spec.classes.base import published
     from motion_spec.generation.artifacts import IR_FILE
-    from motion_spec.generation.codegen import (
-        computation_uses,
-        generate_code,
-        monitor_uses,
-        write_payload,
+    from motion_spec.generation.codegen import generate_code, write_payload
+    from motion_spec.rdf_parser.deployment import (
+        AGENT_HOME_KEY,
+        CONFIG_POSE_FIELDS,
+        read_platform,
     )
-    from motion_spec.rdf_parser.deployment import AGENT_HOME_KEY, CONFIG_POSE_FIELDS
     from motion_spec.rdf_parser.ir import generate_ir
     from motion_spec.runs.provenance import (
         GENERATION_DOCUMENT,
         add_delegation,
         record_code_generation,
-        record_derivations,
         record_ir_generation,
     )
 
@@ -275,24 +275,24 @@ def generate_model(
     ir_path = model_dir / IR_FILE
     log.info("writing the IR", extra=STEP)
     started = datetime.now(UTC)
-    ir, header_record, derivations = generate_ir(loaded.model, fsm)
-    # runtime.hpp carries only these
-    ir["computation"]["uses"] = dict.fromkeys(computation_uses(ir) | monitor_uses(ir), True)
+    ir, header_record, motion_headers = generate_ir(loaded.model, fsm)
     ir["configuration"]["name"] = generation.parent.name
     ir["configuration"]["config_check"] = {
         "home_key": AGENT_HOME_KEY,
         "pose_fields": list(CONFIG_POSE_FIELDS),
     }
-    payload = published(ir)
     model_dir.mkdir()
-    write_payload(ir_path, payload)
+    write_payload(ir_path, published(ir))
     activity = URIRef(uuid4().urn)
-    record_derivations(
-        derivations,
-        loaded.model.derived,
-        [dataset.graph(graph_id) for graph_id in model_graphs],
-        activity,
-    )
+    # nodes the derived graph adds to the model graphs
+    derived = loaded.model.derived
+    authored = [dataset.graph(graph_id) for graph_id in model_graphs]
+    for subject in set(derived.subjects()):
+        if isinstance(subject, URIRef) and not any(
+            (subject, None, None) in graph for graph in authored
+        ):
+            add_entity(derived, subject)
+            derived.add((subject, PROV.wasGeneratedBy, activity))
     log.debug("wrote %s", ir_path)
     ir_entity = record_ir_generation(
         record,
@@ -312,7 +312,7 @@ def generate_model(
         log.info("generating code in %s", code_dir, extra=STEP)
         started = datetime.now(UTC)
         stst = find_stst((env or {}).get("PATH")) or "stst"
-        backend = ir["configuration"]["backend"]
+        backend = read_platform(loaded.model)["backend"]
         headers = code_dir / "headers"
         renders = [
             ("telemetry_header", None, code_dir / "telemetry.hpp"),
@@ -321,31 +321,22 @@ def generate_model(
             ("runtime_header", None, headers / "runtime.hpp"),
             ("controller_runtime_header", None, headers / "controllers.hpp"),
             ("algorithm_data_header", None, headers / "algorithm_data.hpp"),
-        ]
-        if ir["resources"]["by_kind"].get("mobile_base"):
-            renders.append(("mobile_base_cycle_header", None, headers / "mobile_base_cycle.hpp"))
-        renders += [
-            (
-                "motion_header",
-                {
-                    "motion": motion,
-                    "functions": payload["computation"]["functions"],
-                    "views": payload["computation"]["views"],
-                    "solvers": payload["resources"]["by_id"],
-                },
-                headers / f"{motion['id']}.hpp",
-            )
-            for motion in payload["coordination"]["motions"]
-        ]
-        renders += [
+            ("robot_header", None, headers / "robot.hpp"),
+            *(
+                ("motion_header", motion_header, headers / f"{motion_id}.hpp")
+                for motion_id, motion_header in motion_headers.items()
+            ),
+            ("coordination_header", None, headers / "coordination.hpp"),
+            ("ros_header", None, headers / "ros.hpp"),
             ("main_source", None, code_dir / "main.cpp"),
             ("cmake_project", None, code_dir / "CMakeLists.txt"),
             ("robot_config_header", None, code_dir / "robot_config.hpp"),
+            *(
+                (template, None, code_dir / file)
+                for template, file in BACKENDS[backend].extra_renders
+            ),
         ]
-        renders += [
-            (template, None, code_dir / file) for template, file in BACKENDS[backend].extra_renders
-        ]
-        written_code = generate_code(
+        header_file, written_code = generate_code(
             ir_path,
             code_dir,
             generated / "contract",
@@ -355,6 +346,7 @@ def generate_model(
             renders,
             header_record,
         )
+        log.debug("wrote %s", header_file)
         for path in written_code:
             log.debug("wrote %s", path)
         record_code_generation(
@@ -368,51 +360,42 @@ def generate_model(
                     if graph_id not in loaded.model.scene_headers
                 ),
             ],
+            header_file,
             written_code,
             started=started,
             ended=datetime.now(UTC),
         )
+        renderer, fsm_template = RENDERERS["cpp"]
         for source, loaded_document, graph_id in loaded.imports:
-            if graph_id in loaded.model.scene_headers:
-                bundle_id, info = loaded.bundles["scene_dsl"]
-                header, namespace = loaded.model.scene_headers[graph_id]
-                in_generation = {
-                    generation.resolve(): add_directory_location(
-                        dataset.graph(bundle_id), generation
-                    )
-                }
-                record_graph_to_text(
-                    dataset,
-                    graph_id,
-                    bundle_id,
-                    info,
+            scene_header = loaded.model.scene_headers.get(graph_id)
+            bundle_id, info = loaded.bundles["scene_dsl" if scene_header else "coord_dsl"]
+            if scene_header:
+                header, namespace = scene_header
+                target = code_dir / "headers" / header
+                template = Path(scene_gens.__file__).parent / scene_gens.KDL_TEMPLATE
+            else:
+                target = code_dir / f"{loaded_document.fsm.name}.hpp"
+                template = Path(coord_dsl.__file__).parent / fsm_template
+            record_graph_to_text(
+                dataset,
+                graph_id,
+                bundle_id,
+                info,
+                (
                     lambda graph, namespace=namespace, name=source.name: scene_gens.kdl_header(
                         graph, namespace, name
-                    ),
-                    code_dir / "headers" / header,
-                    source_files=[Path(scene_gens.__file__).parent / scene_gens.KDL_TEMPLATE],
-                    roots=in_generation,
+                    )
                 )
-            else:
-                bundle_id, info = loaded.bundles["coord_dsl"]
-                renderer, template = RENDERERS["cpp"]
-                in_generation = {
+                if scene_header
+                else lambda _graph: renderer(fsm),
+                target,
+                source_files=[template],
+                roots={
                     generation.resolve(): add_directory_location(
                         dataset.graph(bundle_id), generation
                     )
-                }
-                record_graph_to_text(
-                    dataset,
-                    graph_id,
-                    bundle_id,
-                    info,
-                    lambda graph, fsm=loaded_document.fsm.uri, render=renderer: render(
-                        gen_json(graph, fsm)
-                    ),
-                    code_dir / f"{loaded_document.fsm.name}.hpp",
-                    source_files=[Path(coord_dsl.__file__).parent / template],
-                    roots=in_generation,
-                )
+                },
+            )
     log.info("recording provenance", extra=STEP)
     add_activity(
         record,

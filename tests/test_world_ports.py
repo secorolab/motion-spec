@@ -43,6 +43,6 @@ def test_a_free_body_only_the_scene_places_has_no_provider_on_hardware(scene) ->
         if not any(segment["joint"] for segment in tree["segments"])
     )
     spec = Scene(timestep_s=0.002, gravity=[0.0, 0.0, -9.81])
-    spec.objects.append(SceneObject(id="cube", body_iri=cube, asset_iri="", fixed=False, attach_kind="World", attach_name=""))
+    spec.objects.append(SceneObject(id="cube", body_iri=cube, asset_iri="", fixed=False))
     with pytest.raises(ConstraintViolation, match="only the simulator places a free body"):
         world_ports(model, trees, spec, [], [], [], "robif2b")

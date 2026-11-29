@@ -75,14 +75,15 @@ def test_a_sensor_reading_has_one_writer_and_only_its_readers_need_it(
     only motions whose computation reads the FT wrench depend on FT health."""
     generated = generate_model(EXAMPLES[name] / f"{name}.robmot", tmp_path)
     ir = json.loads((generated / "model" / "ir.json").read_text())
-    telemetry = ir["communication"]["telemetry"]
-    readings = [
-        row["id"]
-        for row in telemetry["spatial_samples"]["wrenches"]
-        if ir["computation"]["data_access"][row["id"]]["write"]["kind"] == "sensor"
-    ]
+    readings = {
+        output["id"]
+        for solver in ir["resources"]["by_kind"]["serial_chain"]
+        for output in solver["output"]
+        if output["type"] == "Wrench" and output["sensor_name"]
+    }
     assert readings, "the real-world models carry an FT sensor; this checks nothing without one"
-    for header in (generated / "code" / "headers").glob("motion_*.hpp"):
+    for motion in ir["coordination"]["motions"]:
+        header = generated / "code" / "headers" / f"{motion['id']}.hpp"
         text = header.read_text()
         for reading in readings:
             assert f"shared.{reading} =" not in text, f"{header.name} writes '{reading}'"

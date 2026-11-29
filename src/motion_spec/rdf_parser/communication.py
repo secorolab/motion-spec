@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de)
 """What crosses the program's boundary.
 
-In order: the rows that say how to read a recorded run; the frame-log samples; the ROS interface
+In order: the frame-log samples; the ROS interface
 -- what the model publishes, the goals it sends and the one it answers, and the goal status a sent
 goal writes back; and `build_telemetry`, which taps the data access analysis for what the run
 records, in the one order the frame layout depends on.
@@ -12,46 +12,21 @@ No other module appends to the telemetry artifact or to the frame log.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-
-from motion_spec_dsl.vocab import CSTR, CSTR_EXT, CSTR_HDL, EXEC, MOT, SENSORS
+from motion_spec_dsl.vocab import CSTR, CSTR_EXT, CSTR_HDL, MOT, SENSORS
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import get_node_types
+from rdflib import URIRef
 from rdflib.namespace import PROV, RDF, RDFS, SOSA
 from scene_dsl.rdf_parser.vocab import NS_MM_ROS
 
 from motion_spec.classes.base import unique_by_id
 from motion_spec.classes.geometry import Direction, Orientation, Pose, Position, SpatialCoordinate
-from motion_spec.classes.handlers import (
-    EdgeMonitor,
-    FeedForwardController,
-    LevelMonitor,
-    PIDController,
-)
 from motion_spec.classes.motion import DataValue
-from motion_spec.classes.qudt import Quantity, Vector
-from motion_spec.rdf_parser import constraint_handler, quantities, ros_messages
-from motion_spec.rdf_parser.data_access import PORT_WRITERS, bound_id
-from motion_spec.rdf_parser.views import views_by_subobject
+from motion_spec.rdf_parser import quantities, ros_messages
+from motion_spec.rdf_parser.data_access import PORT_WRITERS
+from motion_spec.rdf_parser.deployment import read_platform
 
 SPATIAL_POOL_BY_TYPE = {"Pose": "poses", "VelocityTwist": "twists", "Wrench": "wrenches"}
-
-
-RUNTIME_ROW_FIELDS = {
-    "controller_internal_state": ("controller", "role", "state"),
-    "control_parameter": ("value", "owner", "role", "parameter"),
-    "joint_space": ("quantity_kind", "unit", "runtime", "role", "channel", "joint", "writer"),
-    None: ("value",),
-}
-
-
-def runtime_row(member) -> dict:
-    fields = RUNTIME_ROW_FIELDS.get(member.role if isinstance(member, DataValue) else None, ())
-    return {
-        "id": member.id,
-        "type": member.type,
-        **{name: getattr(member, name) for name in fields if getattr(member, name) is not None},
-    }
 
 
 def member_descriptor(member: str):
@@ -562,8 +537,7 @@ def action_server(model, fsm) -> dict | None:
     graph = model.graph
     served = [
         node
-        for context in graph.subjects(RDF["type"], EXEC.ExecutionContext)
-        for node in graph.objects(context, RDFS.member)
+        for node in graph.objects(URIRef(read_platform(model)["uri"]), RDFS.member)
         if NS_MM_ROS["Action"] in get_node_types(graph, node)
     ]
     if len(served) > 1:
@@ -700,115 +674,6 @@ def annotate_publish_rates(motions, control_period_ns: int) -> None:
             publication.divider = max(1, round(1.0 / (publication.rate_hz * period_s)))
 
 
-def controller_row(controller, iri_of: Callable[[str], str | None]) -> dict:
-    """The telemetry row of one controller, its unset keys dropped; the motion it runs in is its
-    slot's, since an aliased controller runs in several."""
-    row = {
-        "id": controller.id,
-        "uri": iri_of(controller.id),
-        "type": controller.type,
-        "constraint": controller.constraint,
-        "constraint_uri": controller.constraint_uri,
-        **{
-            source: getattr(controller, source)
-            for _name, source in constraint_handler.CONTROLLER_GAIN_FIELDS.get(
-                controller.type, ()
-            )
-        },
-        "error_signal": bound_id(controller.error_signal),
-        "tolerance_signal": controller.tolerance_id or None,
-        "reference_signal": (
-            bound_id(controller.reference_signal)
-            if isinstance(controller, FeedForwardController)
-            else None
-        ),
-        "measured_derivative": (
-            bound_id(controller.measured_derivative)
-            if isinstance(controller, PIDController)
-            else None
-        ),
-        "output_signal": bound_id(controller.control_signal),
-        "measured_signal": controller.measured_signal,
-        "setpoint_signal": controller.setpoint_signal,
-    }
-
-    return {key: value for key, value in row.items() if value is not None and value != []}
-
-
-def monitor_row(monitor, phase: str, motion_id: str, iri_of: Callable[[str], str | None], errors: dict) -> dict:
-    """The telemetry row of one monitor of a motion's phase, its unset keys dropped."""
-    edge = monitor if isinstance(monitor, EdgeMonitor) else None
-    row = {
-        "id": monitor.id,
-        "uri": iri_of(monitor.id),
-        "motion": motion_id,
-        "phase": phase,
-        "type": monitor.monitor_type,
-        "trigger": "edge" if monitor.is_edge_triggered else "level",
-        "event": edge.event if edge else None,
-        "event_uri": edge.event_uri if edge else None,
-        "event_name": edge.event_name if edge else None,
-        "flag": monitor.flag if isinstance(monitor, LevelMonitor) else None,
-        "error_signal": bound_id(monitor.error),
-        "tolerance_signal": bound_id(monitor.tolerance),
-        "constraint_ids": monitor.constraint_ids,
-        "constraint_uris": monitor.constraint_uris,
-        "watched": [
-            {
-                key: value
-                for key, value in {
-                    "id": member,
-                    "uri": uri,
-                    "error_signal": errors.get(uri),
-                    "tolerance_signal": band or None,
-                }.items()
-                if value is not None and value != []
-            }
-            for member, uri, band in zip(
-                monitor.group_constraint_ids,
-                monitor.group_constraint_uris,
-                monitor.group_constraint_tolerances,
-                strict=True,
-            )
-        ],
-        "fallback_motion": edge.fallback_motion if edge else None,
-        "debounce_signal": edge.debounce_id if edge else None,
-    }
-
-    return {key: value for key, value in row.items() if value is not None and value != []}
-
-
-def quantity_rows(model, computation, algorithm_data, iri_of: Callable[[str], str | None]) -> list[dict]:
-    """The telemetry rows of the quantities: each data structure the computation reads, and each
-    runtime quantity, in algorithm-data order.
-    """
-    snapshot_ids = quantities.snapshot_target_ids(model)
-    structure_ids = {item.id for item in computation.data_structures}
-    rows = []
-    for item in algorithm_data:
-        if item.id in structure_ids:
-            row = {
-                "id": item.id,
-                "uri": iri_of(item.id),
-                "type": item.type,
-                "reference_value": item.reference_value if isinstance(item, Quantity) else None,
-                "value": item.value if isinstance(item, (Quantity, DataValue)) else None,
-                "authored": isinstance(
-                    item,
-                    (Quantity, Vector, Orientation, Pose, SpatialCoordinate),
-                )
-                and item.provenance.authored,
-                "snapshot": item.id in snapshot_ids,
-            }
-            rows.append(
-                {key: value for key, value in row.items() if value is not None and value != []}
-            )
-        elif isinstance(item, DataValue) and item.role and item.type == "Quantity":
-            rows.append({**runtime_row(item), "uri": iri_of(item.id)})
-
-    return rows
-
-
 def quantity_parts(rows, computation, algorithm_data) -> list[tuple]:
     """What the frame samples of the quantity rows, as `(source row, component, sample
     descriptor)`: one part per axis of a spatial quantity, one per sampled scalar.
@@ -817,7 +682,7 @@ def quantity_parts(rows, computation, algorithm_data) -> list[tuple]:
     spatial_ids = {
         item.id for item in algorithm_data if item.type in SPATIAL_POOL_BY_TYPE and item.id
     }
-    indexed_views = views_by_subobject(computation.views)
+    indexed_views = computation.indexes.views_by_subobject
     parts = []
     for quantity in rows:
         quantity_id = quantity.get("id")
@@ -857,12 +722,9 @@ def frame_samples(sampled_parts: list[tuple], analysis, data_access) -> tuple[li
     logged, recorded = [], []
     for source, component, descriptor in sampled_parts:
         sample = {
-            **{key: value for key, value in source.items() if key != "index"},
             "id": source["id"] if not component else f"{source['id']}.{component}",
             "source_id": source["id"],
-            "component": component or None,
-            "type": "Scalar",
-            "source_type": source.get("type"),
+            "uri": source["uri"],
             "sample_descriptor": descriptor,
         }
         found = analysis.get(sample["source_id"])
@@ -872,28 +734,19 @@ def frame_samples(sampled_parts: list[tuple], analysis, data_access) -> tuple[li
             logged.append({**sample, "cadence": found["cadence"]})
         # a draw is recorded by the run, not the header
         elif data_access[sample["source_id"]]["write"]["kind"] != "sampled":
-            constant = {
-                "id": sample["id"],
-                "source_id": sample["source_id"],
-                "uri": sample.get("uri"),
-                "sample_descriptor": sample["sample_descriptor"],
-            }
-            recorded.append(
-                {key: value for key, value in constant.items() if value is not None and value != []}
-            )
+            recorded.append(sample)
 
     return logged, recorded
 
 
-def build_telemetry(
-    model, motions, computation, algorithm_data, data_access, analysis, control_period_ns
-):
-    """What the run records, and how to read it back.
+def build_telemetry(model, computation, algorithm_data, data_access, analysis):
+    """What the run records.
 
     A logging stream tapping the algorithm data, adding nothing to it (Bruyninckx 2026, §2.5.15:
     a data stream with its metadata stream): a slot per tick for each D-block the analysis
-    finds written per tick, gated by the motions that write it; a header slot for each value
-    written once; and the rows saying which motion, constraint and signal each slot belongs to.
+    finds written per tick, gated by the motions that write it, and a header slot for each value
+    written once. The quantities are each data structure the computation reads and each runtime
+    quantity.
 
     The order here is the frame layout: list order becomes the positional indices the frame log and
     the generated struct are built from.
@@ -902,57 +755,14 @@ def build_telemetry(
         RuntimeError: a slot samples a value the analysis has no answer for.
     """
     iri_of = model.iri_of
-    # by IRI: until terms may share a short id
-    errors = {
-        function["constraint_uri"]: function.get("error")
-        for function in computation.functions.values()
-        if function.get("type") == "ErrorEvaluator" and function.get("constraint_uri")
-    }
-    motion_rows = []
-    for motion in motions:
-        motion_row = {
-            "id": motion.id,
-            "uri": iri_of(motion.id),
-            "motion": motion.motion_id,
-            "motion_uri": iri_of(motion.motion_id),
-            "controllers": [controller.id for controller in motion.controllers],
-            "monitors": [
-                monitor.id
-                for monitor in (
-                    *motion.when_monitors,
-                    *motion.while_monitors,
-                    *motion.until_monitors,
-                )
-            ],
-        }
-        motion_rows.append(
-            {key: value for key, value in motion_row.items() if value is not None and value != []}
-        )
-    controller_rows = [
-        controller_row(controller, iri_of)
-        for motion in motions
-        for controller in motion.controllers
+    structure_ids = {item.id for item in computation.data_structures}
+    quantity_rows = [
+        {"id": item.id, "uri": iri_of(item.id), "type": item.type}
+        for item in algorithm_data
+        if item.id in structure_ids
+        or (isinstance(item, DataValue) and item.role and item.type == "Quantity")
     ]
-    monitor_rows = [
-        monitor_row(monitor, phase, motion.id, iri_of, errors)
-        for motion in motions
-        for phase, monitors in (
-            ("when", motion.when_monitors),
-            ("while", motion.while_monitors),
-            ("until", motion.until_monitors),
-        )
-        for monitor in monitors
-    ]
-    telemetry = {
-        "contract_version": 2,
-        "control_period_ns": control_period_ns,
-        "motions": motion_rows,
-        "controllers": unique_by_id(controller_rows),
-        "monitors": unique_by_id(monitor_rows),
-        "quantities": unique_by_id(quantity_rows(model, computation, algorithm_data, iri_of)),
-    }
-
-    sampled_parts = quantity_parts(telemetry["quantities"], computation, algorithm_data)
+    sampled_parts = quantity_parts(unique_by_id(quantity_rows), computation, algorithm_data)
     sampled = {source.get("id") for source, _component, _descriptor in sampled_parts}
     for item in algorithm_data:
         if not item.id or item.id in sampled:
@@ -960,7 +770,9 @@ def build_telemetry(
         if item.type not in SAMPLE_KIND_BY_RUNTIME_TYPE and item.id not in PORT_WRITERS:
             continue
         kind = SAMPLE_KIND_BY_RUNTIME_TYPE.get(item.type, "data")
-        sampled_parts.append((runtime_row(item), "", {"kind": kind, "id": item.id}))
+        sampled_parts.append(
+            ({"id": item.id, "uri": iri_of(item.id)}, "", {"kind": kind, "id": item.id})
+        )
 
     logged, recorded = frame_samples(sampled_parts, analysis, data_access)
     spatial = {"poses": [], "twists": [], "wrenches": []}
@@ -968,13 +780,7 @@ def build_telemetry(
         pool = SPATIAL_POOL_BY_TYPE.get(item.type)
         if item.id and pool is not None and analysis[item.id]["storage"] == "log":
             spatial[pool].append(
-                {
-                    "id": item.id,
-                    "index": len(spatial[pool]),
-                    "uri": iri_of(item.id),
-                    "cadence": analysis[item.id]["cadence"],
-                }
+                {"id": item.id, "uri": iri_of(item.id), "cadence": analysis[item.id]["cadence"]}
             )
-    telemetry.update(quantity_samples=logged, spatial_samples=spatial, constants=recorded)
 
-    return telemetry
+    return {"quantity_samples": logged, "spatial_samples": spatial, "constants": recorded}

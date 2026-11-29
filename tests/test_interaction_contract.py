@@ -100,7 +100,7 @@ def test_a_wrench_reaches_the_ir_in_the_frames_its_source_states(
     assert old in source
     edited.write_text(source.replace(old, new, 1))
     loaded = load_model(edited)
-    ir, _header_record, _derivations = generate_ir(loaded.model, loaded.fsm)
+    ir = generate_ir(loaded.model, loaded.fsm)[0]
     outputs = [
         output
         for solver in ir["resources"]["by_kind"]["serial_chain"]

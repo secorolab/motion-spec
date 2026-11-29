@@ -26,7 +26,7 @@ from scene_dsl.rdf_parser.kinematics import get_kinematic_mappings
 
 from motion_spec.backends import BACKENDS
 from motion_spec.rdf_parser import quantities
-from motion_spec.rdf_parser.model import local_name
+from motion_spec.rdf_parser.model import local_name, reader
 
 GEOMETRIC_ENTITY_TYPES = {
     GEOM_ENT.Point,
@@ -37,26 +37,44 @@ GEOMETRIC_ENTITY_TYPES = {
 }
 
 
-def platform_facts(graph) -> dict:
-    """The execution platform the model in GRAPH declares, as one record every consumer reads.
+@reader
+def config_entity(model) -> URIRef | None:
+    """The deployment config's file entity: the one the DSL's provenance marks as TOML.
 
-    The authored node's IRI, its name, whether it is simulated, the backend serving it (None for
-    a simulation platform no backend serves) and the deployment config beside it, the one TOML
-    file entity the DSL's provenance locates. Platform identity comes from here and is never
-    re-derived from the backend token or from substrings of an id. A reader of a generation reads
-    it from the generation's model document; generation checks it with `read_platform`.
+    Raises:
+        ConstraintViolation: the model marks more than one.
     """
-    contexts = set(graph.subjects(RDF.type, EXEC.ExecutionContext))
-    configs = set(graph.subjects(DCTERMS.format, MediaType.TOML.iri))
-    if len(contexts) > 1 or len(configs) > 1:
+    configs = set(model.graph.subjects(DCTERMS.format, MediaType.TOML.iri))
+    if len(configs) > 1:
         raise ConstraintViolation(
             "platform",
-            f"the model is deployed by {len(contexts)} exec-contexts with {len(configs)} TOML "
-            "configs -- a deployment is one exec-context and at most one config",
+            f"the model is deployed with {len(configs)} TOML configs -- a deployment has at "
+            "most one config",
+        )
+    return next(iter(configs), None)
+
+
+@reader
+def platform_facts(model) -> dict:
+    """The execution platform MODEL declares, as one record every consumer reads.
+
+    The authored node's IRI, its name, whether it is simulated, the backend serving it (None for
+    a simulation platform no backend serves) and the deployment config beside it, the file of
+    `config_entity`. Platform identity comes from here and is never re-derived from the backend
+    token or from substrings of an id. A reader of a generation reads it from the generation's
+    model document; generation checks it with `read_platform`.
+    """
+    graph = model.graph
+    contexts = set(graph.subjects(RDF.type, EXEC.ExecutionContext))
+    if len(contexts) > 1:
+        raise ConstraintViolation(
+            "platform",
+            f"the model is deployed by {len(contexts)} exec-contexts -- a deployment is one "
+            "exec-context",
         )
     simulation = next(graph.subjects(RDF.type, EXEC.Simulation), None)
     context = simulation or next(graph.subjects(RDF.type, EXEC.RealWorld), None)
-    config = next(iter(configs), None)
+    config = config_entity(model)
     path = get_file_path(graph, config) if config is not None else None
     name = (
         str(graph.value(graph.value(simulation, SSN.deployedOnPlatform), SDO.name) or "")
@@ -78,15 +96,16 @@ def platform_facts(graph) -> dict:
     }
 
 
+@reader
 def read_platform(model) -> dict:
     """The execution platform the model declares, `platform_facts`, checked for generation.
 
     Raises:
-        ConstraintViolation: the model names a simulation platform with no backend, real-world
-            execution constrains a scene object, binds a device no backend drives, or reads a
-            sensor with no device bound.
+        ConstraintViolation: the model declares no exec-context, names a simulation platform
+            with no backend; real-world execution constrains a scene object, binds a device no
+            backend drives, or reads a sensor with no device bound.
     """
-    platform = platform_facts(model.graph)
+    platform = platform_facts(model)
     if platform["simulated"]:
         if platform["backend"] is None:
             raise ConstraintViolation(
@@ -190,15 +209,20 @@ def entities_from(graph, starts: set) -> set:
     return entities
 
 
-def platform_config(platform: dict) -> dict:
-    """The deployment config the exec-context declares, parsed once for every reader of it.
+def platform_config(model) -> dict:
+    """The deployment config the exec-context declares, parsed: the one reader of the file.
+
+    Not memoized: the file is retuned without regenerating, and a generation's model outlives
+    the run that reads it.
 
     Raises:
         RuntimeError: the declared config file does not exist.
+        tomllib.TOMLDecodeError: the file is no TOML.
     """
-    if not platform.get("config"):
+    config = platform_facts(model)["config"]
+    if not config:
         return {}
-    resolved = Path(platform["config"])
+    resolved = Path(config)
     if not resolved.is_file():
         raise RuntimeError(f"{resolved} does not exist, but the exec-context declares it.")
 
@@ -253,7 +277,7 @@ def agent_home_positions(platform: dict, serial_chains, config: dict) -> dict:
     return homes
 
 
-def config_poses(model, config: dict) -> list[dict]:
+def config_poses(model, config: dict) -> dict:
     """Poses the deployment states rather than the model: what to fill and where to read it.
 
     A device's key is derived, because the element it realizes already names it. A pose's is
@@ -261,17 +285,18 @@ def config_poses(model, config: dict) -> list[dict]:
     section it means. Presence and shape are checked here and the numbers are not, so retuning
     a pose needs no regeneration.
 
+    Returns:
+        per model node reading a pose, its config key and the section CONFIG states there
+
     Raises:
         ConstraintViolation: the config states no section for a pose, or one that is not a
             position and an orientation of three numbers each.
     """
-    entries = []
-    derived = {
-        node
-        for config in model.graph.subjects(DCTERMS.format, MediaType.TOML.iri)
-        for node in model.graph.subjects(PROV.wasDerivedFrom, config)
-    }
-    for node in derived:
+    entity = config_entity(model)
+    if entity is None:
+        return {}
+    poses = {}
+    for node in set(model.graph.subjects(PROV.wasDerivedFrom, entity)):
         key = str(model.graph.value(node, SDO.identifier))
         section = config
         for segment in key.split("."):
@@ -289,9 +314,9 @@ def config_poses(model, config: dict) -> list[dict]:
                 raise ConstraintViolation(
                     "platform", f"[{key}] states no three-number `{field_name}`."
                 )
-        entries.append({"id": model.id(node), "config_key": key})
+        poses[node] = (key, section)
 
-    return entries
+    return poses
 
 
 ROS_JOINT_STATES_KEY = "ros.joint_states"

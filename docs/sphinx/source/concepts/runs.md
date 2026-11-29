@@ -84,11 +84,9 @@ Every generation and run records where it came from, as RDF in the
 `runs/<run-id>/provenance/<run-id>.ld.json`
 : The run: state, verdict, start, end and host; the program it executed and the
   generation that built it; the files it used and wrote, each with a hash; the
-  positions a scene drew at start.
-
-`runs/<run-id>/provenance/memory.ld.json`
-: What the run did, read from the frame log: the stays in each state, the events
-  that fired, the monitors that became satisfied, and the values in effect.
+  positions a scene drew at start. Its memory bundle holds what the run did, read
+  from the frame log: the stays in each state, the events that fired, the
+  monitors that became satisfied, and the values in effect.
 
 ## Compare two generations
 

@@ -76,7 +76,7 @@ joint-effort(solver, index) ::= "*robot.ports_<solver.runtime.id>[<index>].effor
 
 // A platform that drives no chain still has to advance the simulation it runs in.
 base-runtime-step() ::= <<
-        if (!mj_kdl::step(&mj_env)) break;
+    if (!mj_kdl::step(&robot.mj_env)) return false;
 >>
 
 robot-driver-include(solver, resources) ::= <<
@@ -102,7 +102,7 @@ struct manipulator_robot {
 >>
 
 world-chain-port-address(solver, index) ::= <<
-world_ports{.position = &mj_<solver.runtime.id>.jnt_pos_msr[<index>], .velocity = &mj_<solver.runtime.id>.jnt_vel_msr[<index>], .effort = &mj_<solver.runtime.id>.jnt_trq_msr[<index>], .effort_cmd = &mj_<solver.runtime.id>.jnt_trq_cmd[<index>], .position_cmd = &mj_<solver.runtime.id>.jnt_pos_cmd[<index>]\}
+world_ports{.position = &robot.mj_<solver.runtime.id>.jnt_pos_msr[<index>], .velocity = &robot.mj_<solver.runtime.id>.jnt_vel_msr[<index>], .effort = &robot.mj_<solver.runtime.id>.jnt_trq_msr[<index>], .effort_cmd = &robot.mj_<solver.runtime.id>.jnt_trq_cmd[<index>], .position_cmd = &robot.mj_<solver.runtime.id>.jnt_pos_cmd[<index>]\}
 >>
 
 world-port-free-root(port)     ::= "&mj_free_root_<port.slot>->pose"
@@ -120,12 +120,12 @@ scene-state-setup(world_ports, scene) ::= <<
 >>
 
 scene-port-bind(port, scene, kind, slot_type, name, bind) ::= <<
-    const std::string <name>_<port.slot>_name = mj_ref({"<scene.elements.(port.iri).instance>", "<scene.elements.(port.iri).name>", mj_kdl::ElementKind::<kind>\});
-    mj_kdl::<slot_type> *<name>_<port.slot> = mj_kdl::<bind>(&mj_env.scene, <name>_<port.slot>_name.c_str());
+    const std::string <name>_<port.slot>_name = mj_ref(robot.mj_env, {"<scene.elements.(port.iri).instance>", "<scene.elements.(port.iri).name>", mj_kdl::ElementKind::<kind>\});
+    mj_kdl::<slot_type> *<name>_<port.slot> = mj_kdl::<bind>(&robot.mj_env.scene, <name>_<port.slot>_name.c_str());
     if (!<name>_<port.slot>) {
         std::cerr \<\< "<bind>() failed for '" \<\< <name>_<port.slot>_name \<\< "'\\n";
-        mj_kdl::cleanup(&mj_env);
-        return 1;
+        mj_kdl::cleanup(&robot.mj_env);
+        return false;
     \}
 >>
 
@@ -175,25 +175,24 @@ mj-sensor-ForceTorque(solver, sensor, scene) ::= <<
 >>
 
 robot-init(solver, scene) ::= <<
-<if(solver.runtime.owner)>    mj_kdl::Robot mj_<solver.runtime.id>{};
-<if(solver.hardware.tool_body)>    mj_kdl::ToolFrameRef mj_tool_<solver.runtime.id>{};
+<if(solver.runtime.owner)><if(solver.hardware.tool_body)>    mj_kdl::ToolFrameRef mj_tool_<solver.runtime.id>{};
 <solver.sensors:{s |<({mj-sensor-<s.type>})(solver, s, scene)>
 }><endif>    KDL::Chain built_chain_<solver.runtime.id>{};
     if (!<solver.chain.namespace>::make_chain_<solver.chain.name>(world_tree_<solver.chain.tree>, &built_chain_<solver.runtime.id>)) {
         std::cerr \<\< "make_chain_<solver.chain.name>() failed for runtime <solver.runtime.id>\n";
-        mj_kdl::cleanup(&mj_env);
-        return 1;
+        mj_kdl::cleanup(&robot.mj_env);
+        return false;
     \}
-    if (const auto _s = mj_kdl::init_robot_from_chain(&mj_<solver.runtime.id>, &mj_env, built_chain_<solver.runtime.id>, {<solver.chain.joints:{j |mj_kdl::ElementRef{"<scene.elements.(j.iri).instance>", "<scene.elements.(j.iri).name>", mj_kdl::ElementKind::Joint\}}; separator=", ">\}, <if(solver.hardware.tool_body)>&mj_tool_<solver.runtime.id><else>nullptr<endif>); !_s) {
+    if (const auto _s = mj_kdl::init_robot_from_chain(&robot.mj_<solver.runtime.id>, &robot.mj_env, built_chain_<solver.runtime.id>, {<solver.chain.joints:{j |mj_kdl::ElementRef{"<scene.elements.(j.iri).instance>", "<scene.elements.(j.iri).name>", mj_kdl::ElementKind::Joint\}}; separator=", ">\}, <if(solver.hardware.tool_body)>&mj_tool_<solver.runtime.id><else>nullptr<endif>); !_s) {
         std::cerr \<\< "init_robot_from_chain() failed for runtime <solver.runtime.id>: " \<\< _s.error \<\< "\n";
-        mj_kdl::cleanup(&mj_env);
-        return 1;
+        mj_kdl::cleanup(&robot.mj_env);
+        return false;
     \}
 <! An arm only read is held by its position servos, at the pose its ports were seeded with. !>
-    if (const auto _s = mj_kdl::set_control_mode(&mj_<solver.runtime.id>, mj_kdl::CtrlMode::<ctrl-mode(solver)>); !_s) {
+    if (const auto _s = mj_kdl::set_control_mode(&robot.mj_<solver.runtime.id>, mj_kdl::CtrlMode::<ctrl-mode(solver)>); !_s) {
         std::cerr \<\< "set_control_mode(<ctrl-mode(solver)>) failed for runtime <solver.runtime.id>: " \<\< _s.error \<\< "\n";
-        mj_kdl::cleanup(&mj_env);
-        return 1;
+        mj_kdl::cleanup(&robot.mj_env);
+        return false;
     \}
 <endif>
 >>
@@ -202,7 +201,7 @@ ctrl-mode(solver) ::= "<mj-ctrl-mode.(solver.runtime.command_mode)>"
 
 // update() switches the arm when ctrl_mode changes, before it applies the new mode's command.
 runtime-ctrl-mode-type() ::= "mj_kdl::CtrlMode"
-runtime-ctrl-mode-address(solver) ::= "&mj_<solver.runtime.id>.ctrl_mode"
+runtime-ctrl-mode-address(solver) ::= "&robot.mj_<solver.runtime.id>.ctrl_mode"
 runtime-ctrl-mode(mode) ::= "mj_kdl::CtrlMode::<mj-ctrl-mode.(mode)>"
 
 // A runtime only read has no mode and is held by its position servos.
@@ -213,13 +212,13 @@ mj-ctrl-mode ::= [
 ]
 
 robot-chain(solver) ::= <<
-<if(solver.runtime.owner)>    KDL::Chain *chain_<solver.runtime.id> = &mj_<solver.runtime.id>.chain;
+<if(solver.runtime.owner)>    KDL::Chain *chain_<solver.runtime.id> = &robot.mj_<solver.runtime.id>.chain;
 <endif>
 >>
 
 robot-assign(solver) ::= <<
     robot.<solver.id> = manipulator_robot{
-        .robot = &mj_<solver.runtime.id>,
+        .robot = &robot.mj_<solver.runtime.id>,
         .chain = chain_<solver.runtime.id>,
     };
 >>
@@ -229,15 +228,15 @@ mj-sensor-io-assign(solver) ::= <<
 >>
 
 mj-sensor-config-ForceTorque(solver, sensor) ::= <<
-    robot.ft_<sensor.id>_bias_samples = motion_spec::config::bias_samples(robot_config, "<sensor.config_key>");
-    robot.ft_<sensor.id>_bias_max_drift = motion_spec::config::bias_max_drift(robot_config, "<sensor.config_key>");
+    robot.ft_<sensor.id>_bias_samples = motion_spec::config::bias_samples(robot.config, "<sensor.config_key>");
+    robot.ft_<sensor.id>_bias_max_drift = motion_spec::config::bias_max_drift(robot.config, "<sensor.config_key>");
 >>
 
 robot-configure(solver) ::= <<
 >>
 
 robot-shutdown(solver) ::= <<
-<if(solver.runtime.owner)>    mj_kdl::cleanup(&mj_<solver.runtime.id>);
+<if(solver.runtime.owner)>    mj_kdl::cleanup(&robot.mj_<solver.runtime.id>);
 <endif>
 >>
 
@@ -256,30 +255,101 @@ app-chain-includes(has_serial_chain, resources, ros, cameras) ::= <<
 #include \<mj_kdl_wrapper/camera_ros.hpp\><endif><endif>
 >>
 
-app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= <<
+app-args-check() ::= <<
     if (argc > 1) {
         std::cerr \<\< "[run] '" \<\< argv[1] \<\< "' is not an option here -- this program takes "
                   \<\< "none; [run] in the robot config sets how it runs\n";
         return 1;
     }
-    const auto robot_config = motion_spec::config::load("<config_path>");
-    const bool headless = robot_config["run"]["headless"].value_or(false);
-    const auto _steps = robot_config["run"]["steps"].value\<int\>();
-    const bool steps_limited = _steps.has_value();
-    int headless_steps = _steps.value_or(0);
-    if (steps_limited && !headless) {
-        std::cerr \<\< "[run] 'steps' bounds a headless run -- set 'headless = true' too\n";
-        return 1;
-    }
-    // Headless runs as fast as the machine allows unless asked for a rate: the simulation clock
-    // drives dt, so wall speed changes how long the run takes and nothing about what it does.
-    const double _headless_rtf = robot_config["run"]["rtf"].value_or(0.0);
-    // Arm the run paused: the loop holds on its first tick until something resumes it.
-    const bool _start_paused = robot_config["run"]["start_paused"].value_or(false);
+>>
 
+// The simulation the robot is, and how the run is run: the [run] table of the robot config.
+backend-io-members(resources, scene, ros) ::= <<
     mj_kdl::Env mj_env{};
     // the window, when one is open; headless, a closed viewer still carries the speed setting
     mj_kdl::Viewer mj_viewer{};
+    bool headless = false;
+    bool steps_limited = false;
+    int headless_steps = 0;
+    // Headless runs as fast as the machine allows unless asked for a rate: the simulation clock
+    // drives dt, so wall speed changes how long the run takes and nothing about what it does.
+    double headless_rtf = 0.0;
+    // Arm the run paused: the loop holds on its first tick until something resumes it.
+    bool start_paused = false;
+    double ctrl_speed_applied = 1.0;
+    bool reset_seen = false;
+<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)>    mj_kdl::Robot mj_<solver.runtime.id>{\};<\n><endif>}; separator="">
+    // A recorder renders on its own thread; the tick pays only for the scene snapshot.
+    // 'default' is the free-camera view a fresh window opens with; it does not follow the window.
+    mj_kdl::VideoRecorder cam_default{};
+    bool cam_default_on = false;
+    double cam_default_due_s = 0.0;
+<scene.cameras:{camera |     mj_kdl::VideoRecorder cam_<camera.id>{\};
+    bool cam_<camera.id>_on = false;
+    bool cam_<camera.id>_video = false;
+<if(ros)>    std::unique_ptr\<mj_kdl::CameraRosPublisher\> cam_<camera.id>_ros;
+<endif>    double cam_<camera.id>_due_s = 0.0;<\n>}; separator="">
+>>
+
+backend-functions(resources, configuration, scene, ros) ::= <<
+<if(resources.driven)>
+
+inline std::string mj_ref(mj_kdl::Env &env, const mj_kdl::ElementRef &ref) {
+    std::string name;
+    if (const auto _s = mj_kdl::resolve(&env.resolver, ref, &name); !_s) {
+        std::cerr \<\< _s.error \<\< "\\n";
+        std::exit(1);
+    }
+    return name;
+}<endif><if(resources.by_kind.serial_chain)>
+
+inline void home_robots(robot_io &robot) {
+<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)>    {
+        const double _q_home[] = {<configuration.agent_homes.(solver.runtime.config_key); separator=", ">\};
+        KDL::JntArray _q(robot.mj_<solver.runtime.id>.n_joints);
+        for (int _i = 0; _i \< robot.mj_<solver.runtime.id>.n_joints && _i \< static_cast\<int\>(std::size(_q_home)); ++_i)
+            _q(_i) = _q_home[_i];
+        mj_kdl::set_joint_pos(&robot.mj_<solver.runtime.id>, _q);
+    \}
+<endif>}; separator="">}
+
+// A reset, from the API or the viewer's button, has already re-seeded the Env and run on_reset.
+inline bool take_reset(robot_io &robot) {
+    const bool seen = robot.reset_seen;
+    robot.reset_seen = false;
+    return seen;
+}
+
+// The dashboard's speed, applied only on change so the viewer's own ,/. speed keys keep working
+// in between. False once the window is closed: step() is the sole physics driver, so a paused run
+// does not step, and the window-close request is readable without stepping.
+inline bool apply_run_control(robot_io &robot, double speed) {
+    if (speed != robot.ctrl_speed_applied) {
+        robot.ctrl_speed_applied = speed;
+        if (!robot.headless) robot.mj_viewer.realtime_factor = speed;
+    }
+    return robot.headless || mj_kdl::is_running(&robot.mj_viewer);
+}
+
+// sim time drives the cadence, so a paused or slowed run records at the model's rate
+inline void publish_cameras(robot_io &robot, const algorithm_data &data) {
+<camera-publish(scene.cameras, ros)>
+}<endif>
+>>
+
+app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= <<
+    robot.config = motion_spec::config::load("<config_path>");
+    robot.headless = robot.config["run"]["headless"].value_or(false);
+    const auto _steps = robot.config["run"]["steps"].value\<int\>();
+    robot.steps_limited = _steps.has_value();
+    robot.headless_steps = _steps.value_or(0);
+    if (robot.steps_limited && !robot.headless) {
+        std::cerr \<\< "[run] 'steps' bounds a headless run -- set 'headless = true' too\n";
+        return false;
+    }
+    robot.headless_rtf = robot.config["run"]["rtf"].value_or(0.0);
+    robot.start_paused = robot.config["run"]["start_paused"].value_or(false);
+
     mj_kdl::SceneSpec mj_scene{};
     mj_scene.timestep = <scene.timestep_s>;
     mj_scene.gravity = {<scene.gravity; separator=", ">};
@@ -360,27 +430,19 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
         mj_scene.cameras.push_back(camera_spec);
     \}
 }; separator="\n">
-    if (const auto _s = mj_kdl::init_env(&mj_env, &mj_scene); !_s) {
+    if (const auto _s = mj_kdl::init_env(&robot.mj_env, &mj_scene); !_s) {
         std::cerr \<\< "mj_kdl::init_env() failed: " \<\< _s.error \<\< "\\n";
-        return 1;
+        return false;
     }
-    const auto mj_ref = [&mj_env](const mj_kdl::ElementRef &ref) {
-        std::string name;
-        if (const auto _s = mj_kdl::resolve(&mj_env.resolver, ref, &name); !_s) {
-            std::cerr \<\< _s.error \<\< "\\n";
-            std::exit(1);
-        }
-        return name;
-    };
 
     // Contact-solver policy: accuracy and grip fidelity bought with sim time per step.
     constexpr int kMjSolverIterations = 100;
     constexpr double kMjSolverTolerance = 1e-10;
     constexpr double kMjImpratio = 20.0;
-    mj_env.model->opt.iterations = kMjSolverIterations;
-    mj_env.model->opt.tolerance  = kMjSolverTolerance;
-    mj_env.model->opt.impratio   = kMjImpratio;
-    mj_env.model->opt.cone       = mjCONE_ELLIPTIC;
+    robot.mj_env.model->opt.iterations = kMjSolverIterations;
+    robot.mj_env.model->opt.tolerance  = kMjSolverTolerance;
+    robot.mj_env.model->opt.impratio   = kMjImpratio;
+    robot.mj_env.model->opt.cone       = mjCONE_ELLIPTIC;
 
 <scene-state-setup(world_ports, scene)>
 <serial_chain_solvers:{solver |<robot-state-init(solver)>
@@ -388,12 +450,12 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
 <robot-chain(solver)>
 <robot-assign(solver)><mj-sensor-io-assign(solver)>}; separator="\n">
 
-    if (_headless_rtf > 0.0) mj_viewer.realtime_factor = _headless_rtf;
-    if (!headless) {
-        if (const auto _s = mj_kdl::open_viewer(&mj_viewer, &mj_env); !_s) {
+    if (robot.headless_rtf > 0.0) robot.mj_viewer.realtime_factor = robot.headless_rtf;
+    if (!robot.headless) {
+        if (const auto _s = mj_kdl::open_viewer(&robot.mj_viewer, &robot.mj_env); !_s) {
             std::cerr \<\< "mj_kdl::open_viewer() failed: " \<\< _s.error \<\< "\\n";
-            mj_kdl::cleanup(&mj_env);
-            return 1;
+            mj_kdl::cleanup(&robot.mj_env);
+            return false;
         }
     }
     // Cameras this run records: a named one writes a video instead of publishing frames.
@@ -432,16 +494,11 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
         \}
     \}
 
-    // A recorder renders on its own thread; the tick pays only for the scene snapshot.
-    // 'default' is the free-camera view a fresh window opens with; it does not follow the window.
-    mj_kdl::VideoRecorder _cam_default{};
-    bool _cam_default_on = false;
-    double _cam_default_due_s = 0.0;
     {
         const std::string _default_video = _record_video_path("default");
         if (!_default_video.empty()) {
-            if (const auto _s = mj_kdl::init_video_recorder(&_cam_default, mj_env.model, _default_video.c_str(), 1280, 720, 30); _s) {
-                _cam_default_on = true;
+            if (const auto _s = mj_kdl::init_video_recorder(&robot.cam_default, robot.mj_env.model, _default_video.c_str(), 1280, 720, 30); _s) {
+                robot.cam_default_on = true;
             \} else {
                 std::cerr \<\< "camera 'default': " \<\< _s.error \<\< "; not recorded\\n";
             \}
@@ -449,13 +506,6 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
     \}
 <if(scene.cameras)>
 <scene.cameras:{camera |
-    mj_kdl::VideoRecorder _cam_<camera.id>{\};
-    bool _cam_<camera.id>_on = false;
-    bool _cam_<camera.id>_video = false;
-<if(ros)>
-    std::unique_ptr\<mj_kdl::CameraRosPublisher\> _cam_<camera.id>_ros;
-<endif>
-    double _cam_<camera.id>_due_s = 0.0;
     {
         const std::string _video = _record_video_path("<camera.id>");
 <if(ros)>
@@ -465,7 +515,7 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
         if (!_video.empty()) {
 <endif>
             std::string _name;
-            if (!mj_kdl::resolve(&mj_env.resolver, {"<scene.elements.(camera.uri).instance>", "<scene.elements.(camera.uri).name>", mj_kdl::ElementKind::Camera\}, &_name)) _name.clear();
+            if (!mj_kdl::resolve(&robot.mj_env.resolver, {"<scene.elements.(camera.uri).instance>", "<scene.elements.(camera.uri).name>", mj_kdl::ElementKind::Camera\}, &_name)) _name.clear();
             if (_name.empty()) {
 <if(ros)>
                 std::cerr \<\< "camera '<camera.id>' names no camera in the compiled scene; not rendered\\n";
@@ -483,21 +533,21 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
                 _conf.height = <camera.height>;
                 _conf.rate_hz = <camera.rate_hz>;
 <endif>
-                _cam_<camera.id>_video = !_video.empty();
-                const auto _s = _cam_<camera.id>_video
-                    ? mj_kdl::init_video_recorder(&_cam_<camera.id>, mj_env.model, _video.c_str(), <camera.width>, <camera.height>, static_cast\<int\>(<camera.rate_hz>))
-                    : mj_kdl::init_offscreen(&_cam_<camera.id>, mj_env.model, <camera.width>, <camera.height>);
+                robot.cam_<camera.id>_video = !_video.empty();
+                const auto _s = robot.cam_<camera.id>_video
+                    ? mj_kdl::init_video_recorder(&robot.cam_<camera.id>, robot.mj_env.model, _video.c_str(), <camera.width>, <camera.height>, static_cast\<int\>(<camera.rate_hz>))
+                    : mj_kdl::init_offscreen(&robot.cam_<camera.id>, robot.mj_env.model, <camera.width>, <camera.height>);
                 if (!_s) {
                     std::cerr \<\< "camera '<camera.id>': " \<\< _s.error \<\< "; not rendered\\n";
                 \} else {
-                    _cam_<camera.id>.cam.type = mjCAMERA_FIXED;
-                    _cam_<camera.id>.cam.fixedcamid = mj_name2id(mj_env.model, mjOBJ_CAMERA, _name.c_str());
+                    robot.cam_<camera.id>.cam.type = mjCAMERA_FIXED;
+                    robot.cam_<camera.id>.cam.fixedcamid = mj_name2id(robot.mj_env.model, mjOBJ_CAMERA, _name.c_str());
 <if(ros)>
                     if (robot.ros_node) {
-                        _cam_<camera.id>_ros = std::make_unique\<mj_kdl::CameraRosPublisher\>(*robot.ros_node, mj_env.model, _conf);
+                        robot.cam_<camera.id>_ros = std::make_unique\<mj_kdl::CameraRosPublisher\>(*robot.ros_node, robot.mj_env.model, _conf);
                     \}
 <endif>
-                    _cam_<camera.id>_on = true;
+                    robot.cam_<camera.id>_on = true;
                 \}
             \}
         \}
@@ -505,153 +555,144 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
 >>
 
 app-chain-post-setup(serial_chain_solvers, motions, agent_homes) ::= <<
-    // The FSM is built after this hook, so the loop restarts it when it sees a reset happened.
-    bool _mj_reset_seen = false;
-    mj_env.on_reset = [&](mj_kdl::ResetContext *) {
-        _mj_reset_seen = true;
-<serial_chain_solvers:{solver | <if(solver.runtime.owner)>        {
-            const double _q_home[] = {<agent_homes.(solver.runtime.config_key); separator=", ">\};
-            KDL::JntArray _q(mj_<solver.runtime.id>.n_joints);
-            for (int _i = 0; _i \< mj_<solver.runtime.id>.n_joints && _i \< static_cast\<int\>(std::size(_q_home)); ++_i)
-                _q(_i) = _q_home[_i];
-            mj_kdl::set_joint_pos(&mj_<solver.runtime.id>, _q);
-        \}
-<endif>}; separator="">
-        <motions:{m | reset_<m.id>(<m.id>_state_instance);}; separator="\n        ">
-    };
-    mj_kdl::reset(&mj_env);
+    install_reset_handler(robot<motion-state-args(motions)>);
 >>
 
-// A reset, from the API or the viewer's button, has already re-seeded the Env and run on_reset.
+reset-handler(resources, motions) ::= <<
+
+// The FSM is built after this hook, so the loop restarts it when it sees a reset happened.
+inline void install_reset_handler(robot_io &robot<motion-state-params(motions)>) {
+    robot.mj_env.on_reset = [&](mj_kdl::ResetContext *) {
+        robot.reset_seen = true;
+        home_robots(robot);
+        <motions:{m | reset_<m.id>(<m.id>_state_instance);}; separator="\n        ">
+    };
+    mj_kdl::reset(&robot.mj_env);
+}
+>>
+
 app-chain-loop-reset(serial_chain_solvers, fsm) ::= <<
-        if (_mj_reset_seen) {
-            _mj_reset_seen = false;
-            fsm->currentStateIndex = fsm->startStateIndex;
-        }
+        if (take_reset(robot)) fsm->currentStateIndex = fsm->startStateIndex;
 >>
 
 app-loop-condition(has_serial_chain) ::= <<
-(!headless || !steps_limited || headless_steps-- > 0)
+(!robot.headless || !robot.steps_limited || robot.headless_steps-- > 0)
 >>
 
-// sim time drives the cadence, so a paused or slowed run records at the model's rate
 app-chain-camera-publish(cameras, ros) ::= <<
-        // The default camera records the standard view, scene cameras or not.
-        if (_cam_default_on && data.clock_time_s \>= _cam_default_due_s) {
-            _cam_default_due_s = data.clock_time_s + 1.0 / 30.0;
-            mj_kdl::record_frame(&_cam_default, &mj_env);
-        \}
+        publish_cameras(robot, data);
+>>
+
+camera-publish(cameras, ros) ::= <<
+    // The default camera records the standard view, scene cameras or not.
+    if (robot.cam_default_on && data.clock_time_s \>= robot.cam_default_due_s) {
+        robot.cam_default_due_s = data.clock_time_s + 1.0 / 30.0;
+        mj_kdl::record_frame(&robot.cam_default, &robot.mj_env);
+    \}
 <cameras:{camera |
-        if (_cam_<camera.id>_on && data.clock_time_s \>= _cam_<camera.id>_due_s) {
-            _cam_<camera.id>_due_s = data.clock_time_s + 1.0 / <camera.rate_hz>;
-            if (_cam_<camera.id>_video) mj_kdl::record_frame(&_cam_<camera.id>, &mj_env);
+    if (robot.cam_<camera.id>_on && data.clock_time_s \>= robot.cam_<camera.id>_due_s) {
+        robot.cam_<camera.id>_due_s = data.clock_time_s + 1.0 / <camera.rate_hz>;
+        if (robot.cam_<camera.id>_video) mj_kdl::record_frame(&robot.cam_<camera.id>, &robot.mj_env);
 <if(ros)>
-            // Rendered only when somebody is subscribed, so an unwatched topic costs nothing.
-            if (_cam_<camera.id>_ros && _cam_<camera.id>_ros->wants_frame(data.clock_time_s)) {
-                mj_kdl::render_rgb(&_cam_<camera.id>, &mj_env, [pub = _cam_<camera.id>_ros.get(), t = data.clock_time_s](const std::uint8_t *rgb) { pub->publish(rgb, t); \});
-            \}
+        // Rendered only when somebody is subscribed, so an unwatched topic costs nothing.
+        if (robot.cam_<camera.id>_ros && robot.cam_<camera.id>_ros->wants_frame(data.clock_time_s)) {
+            mj_kdl::render_rgb(&robot.cam_<camera.id>, &robot.mj_env, [pub = robot.cam_<camera.id>_ros.get(), t = data.clock_time_s](const std::uint8_t *rgb) { pub->publish(rgb, t); \});
+        \}
 <endif>
-        \}}; separator="\n">
+    \}}; separator="\n">
 >>
 
 // Drains each render thread before the publishers and the Env it snapshotted go.
 app-chain-camera-cleanup(cameras) ::= <<
-    mj_kdl::cleanup(&_cam_default);
+    mj_kdl::cleanup(&robot.cam_default);
 <cameras:{camera |
-    mj_kdl::cleanup(&_cam_<camera.id>);}; separator="\n">
+    mj_kdl::cleanup(&robot.cam_<camera.id>);}; separator="\n">
 >>
 
 app-chain-cleanup(has_serial_chain) ::= <<
-<if(has_serial_chain)>    mj_kdl::cleanup(&mj_env);<endif>
+<if(has_serial_chain)>    mj_kdl::cleanup(&robot.mj_env);<endif>
 >>
 
 // as on a fieldbus: a command acts one period after the state it was computed from
 app-chain-provider-update(serial_chain_solvers) ::= <<
-        mj_kdl::update(&mj_env);
+    mj_kdl::update(&robot.mj_env);
 >>
 
 // The commands this tick decides go out with the next update(); here the platform only advances.
-app-chain-runtime-step(serial_chain_solvers, active_motion) ::= <<
-        // Closing the viewer ends the run, but it must end the same way S_DONE does. std::exit
-        // skips destructors, so the frame logger's writer thread never drained and the log was
-        // left with a half-written record and no health record -- break, and let teardown run.
-        if (!mj_kdl::step(&mj_env)) {
-            break;
-        }
+app-chain-runtime-step(serial_chain_solvers) ::= <<
+    // Closing the viewer ends the run, but it must end the same way S_DONE does. std::exit
+    // skips destructors, so the frame logger's writer thread never drained and the log was
+    // left with a half-written record and no health record -- break, and let teardown run.
+    if (!mj_kdl::step(&robot.mj_env)) {
+        return false;
+    }
 >>
 
 app-chain-telemetry-sample(serial_chain_solvers) ::= <<
 >>
 
 app-chain-control-apply(serial_chain_solvers) ::= <<
-        if (_ctrl.speed != _ctrl_speed_applied) {
-            // Only on change, so the viewer's own ,/. speed keys keep working in between.
-            _ctrl_speed_applied = _ctrl.speed;
-            if (!headless) mj_viewer.realtime_factor = _ctrl.speed;
-        \}
+        const bool _viewer_open = apply_run_control(robot, _ctrl.speed);
 >>
 
 app-chain-control-paused-step(serial_chain_solvers) ::= <<
-            // step() is the sole physics driver, so not calling it is the pause; the GUI's own
-            // render thread keeps the window drawing and responding. Only the window-close
-            // request still has to end the run, and that is readable without stepping.
-            if (!headless && !mj_kdl::is_running(&mj_viewer)) break;
+            if (!_viewer_open) break;
 >>
 
 // arrows at the CoM, where MuJoCo applies xfrc_applied; length is the magnitude
 perturbation-arrows(perturbations, scene) ::= <<
-        if (!headless) {
-            static constexpr float  kPerturbForceRGBA[4]  = {0.95f, 0.15f, 0.15f, 1.0f};
-            static constexpr float  kPerturbTorqueRGBA[4] = {0.15f, 0.45f, 0.95f, 1.0f};
-            static constexpr double kPerturbArrowScale    = 0.03; // m per N, m per Nm
-            static constexpr double kPerturbArrowMax      = 0.6;  // m
-            static constexpr float  kPerturbGuideRGBA[4]  = {0.95f, 0.45f, 0.45f, 0.35f};
-            static constexpr double kPerturbGuideDash     = 0.05; // m drawn, then as much skipped
-            mj_kdl::clear_trace(&mj_env);
-<perturbations:{p |            if (data.<p.active_id>) {
-                const mjModel *_pmodel<i0> = robot.<p.robot_id>.robot->model;
-                const mjData  *_pdata<i0>  = robot.<p.robot_id>.robot->data;
-                static const std::string _pbody_name<i0> = mj_ref({"<scene.elements.(p.body_uri).instance>", "<scene.elements.(p.body_uri).name>", mj_kdl::ElementKind::Body\});
-                const int      _pbody<i0>  = mj_name2id(_pmodel<i0>, mjOBJ_BODY, _pbody_name<i0>.c_str());
-                if (_pbody<i0> >= 0) {
-                    const KDL::Vector _pat<i0>(_pdata<i0>->xipos[3 * _pbody<i0> + 0],
-                                               _pdata<i0>->xipos[3 * _pbody<i0> + 1],
-                                               _pdata<i0>->xipos[3 * _pbody<i0> + 2]);
-                    const KDL::Wrench &_pw<i0> = data.<p.applied_id>;
-                    // Tail out in free air, tip at the body: a push reads as pushing, and the
-                    // shaft is not swallowed by the mesh it acts on.
-                    KDL::Vector _pfdir<i0> = _pw<i0>.force;
-                    if (_pfdir<i0>.Normalize() > 1e-9) {
-                        const double _pflen<i0> =
-                            std::min(_pw<i0>.force.Norm() * kPerturbArrowScale, kPerturbArrowMax);
-                        mj_kdl::add_overlay_arrow(&mj_env, _pat<i0> - _pfdir<i0> * _pflen<i0>,
-                            _pfdir<i0>, _pflen<i0>, kPerturbForceRGBA);
-                    \}
-                    KDL::Vector _ptdir<i0> = _pw<i0>.torque;
-                    if (_ptdir<i0>.Normalize() > 1e-9) {
-                        const double _ptlen<i0> =
-                            std::min(_pw<i0>.torque.Norm() * kPerturbArrowScale, kPerturbArrowMax);
-                        mj_kdl::add_overlay_arrow(&mj_env, _pat<i0> - _ptdir<i0> * _ptlen<i0>,
-                            _ptdir<i0>, _ptlen<i0>, kPerturbTorqueRGBA);
-                    \}<if(p.target_pose_id)>
-                    // The direction is normalized from this pose, so the pose still says how far
-                    // the target is: dashes along it show what the push is aimed at.
-                    const KDL::Vector _pray<i0> =
-                        robot.<p.robot_id>.world_to_root.M.Inverse() * data.<p.target_pose_id>.p;
-                    const double _praylen<i0> = _pray<i0>.Norm();
-                    if (_praylen<i0> > 1e-9) {
-                        const KDL::Vector _pstep<i0> = _pray<i0> / _praylen<i0>;
-                        for (double _pd<i0> = 0.0; _pd<i0> \< _praylen<i0>;
-                             _pd<i0> += 2.0 * kPerturbGuideDash) {
-                            mj_kdl::add_trace_segment(&mj_env,
-                                _pat<i0> + _pstep<i0> * _pd<i0>,
-                                _pat<i0> + _pstep<i0> * std::min(_pd<i0> + kPerturbGuideDash, _praylen<i0>),
-                                kPerturbGuideRGBA);
-                        \}
-                    \}<endif>
+    if (!robot.headless) {
+        static constexpr float  kPerturbForceRGBA[4]  = {0.95f, 0.15f, 0.15f, 1.0f};
+        static constexpr float  kPerturbTorqueRGBA[4] = {0.15f, 0.45f, 0.95f, 1.0f};
+        static constexpr double kPerturbArrowScale    = 0.03; // m per N, m per Nm
+        static constexpr double kPerturbArrowMax      = 0.6;  // m
+        static constexpr float  kPerturbGuideRGBA[4]  = {0.95f, 0.45f, 0.45f, 0.35f};
+        static constexpr double kPerturbGuideDash     = 0.05; // m drawn, then as much skipped
+        mj_kdl::clear_trace(&robot.mj_env);
+<perturbations:{p |        if (data.<p.active_id>) {
+            const mjModel *_pmodel<i0> = robot.<p.robot_id>.robot->model;
+            const mjData  *_pdata<i0>  = robot.<p.robot_id>.robot->data;
+            static const std::string _pbody_name<i0> = mj_ref(robot.mj_env, {"<scene.elements.(p.body_uri).instance>", "<scene.elements.(p.body_uri).name>", mj_kdl::ElementKind::Body\});
+            const int      _pbody<i0>  = mj_name2id(_pmodel<i0>, mjOBJ_BODY, _pbody_name<i0>.c_str());
+            if (_pbody<i0> >= 0) {
+                const KDL::Vector _pat<i0>(_pdata<i0>->xipos[3 * _pbody<i0> + 0],
+                                           _pdata<i0>->xipos[3 * _pbody<i0> + 1],
+                                           _pdata<i0>->xipos[3 * _pbody<i0> + 2]);
+                const KDL::Wrench &_pw<i0> = data.<p.applied_id>;
+                // Tail out in free air, tip at the body: a push reads as pushing, and the
+                // shaft is not swallowed by the mesh it acts on.
+                KDL::Vector _pfdir<i0> = _pw<i0>.force;
+                if (_pfdir<i0>.Normalize() > 1e-9) {
+                    const double _pflen<i0> =
+                        std::min(_pw<i0>.force.Norm() * kPerturbArrowScale, kPerturbArrowMax);
+                    mj_kdl::add_overlay_arrow(&robot.mj_env, _pat<i0> - _pfdir<i0> * _pflen<i0>,
+                        _pfdir<i0>, _pflen<i0>, kPerturbForceRGBA);
                 \}
+                KDL::Vector _ptdir<i0> = _pw<i0>.torque;
+                if (_ptdir<i0>.Normalize() > 1e-9) {
+                    const double _ptlen<i0> =
+                        std::min(_pw<i0>.torque.Norm() * kPerturbArrowScale, kPerturbArrowMax);
+                    mj_kdl::add_overlay_arrow(&robot.mj_env, _pat<i0> - _ptdir<i0> * _ptlen<i0>,
+                        _ptdir<i0>, _ptlen<i0>, kPerturbTorqueRGBA);
+                \}<if(p.target_pose_id)>
+                // The direction is normalized from this pose, so the pose still says how far
+                // the target is: dashes along it show what the push is aimed at.
+                const KDL::Vector _pray<i0> =
+                    robot.<p.robot_id>.world_to_root.M.Inverse() * data.<p.target_pose_id>.p;
+                const double _praylen<i0> = _pray<i0>.Norm();
+                if (_praylen<i0> > 1e-9) {
+                    const KDL::Vector _pstep<i0> = _pray<i0> / _praylen<i0>;
+                    for (double _pd<i0> = 0.0; _pd<i0> \< _praylen<i0>;
+                         _pd<i0> += 2.0 * kPerturbGuideDash) {
+                        mj_kdl::add_trace_segment(&robot.mj_env,
+                            _pat<i0> + _pstep<i0> * _pd<i0>,
+                            _pat<i0> + _pstep<i0> * std::min(_pd<i0> + kPerturbGuideDash, _praylen<i0>),
+                            kPerturbGuideRGBA);
+                    \}
+                \}<endif>
             \}
-}>        \}
+        \}
+}>    \}
 >>
 
 // mobile platform: the read and write ends resources/mobile_base.stg leaves to a backend
@@ -734,22 +775,22 @@ base-write(resources) ::= <<
 >>
 
 app-main-base-setup(resources, scene) ::= <<
-    robot.mobile_base.model = mj_env.model;
-    robot.mobile_base.data = mj_env.data;
+    robot.mobile_base.model = robot.mj_env.model;
+    robot.mobile_base.data = robot.mj_env.data;
 <resources.by_kind.mobile_base.drives:{drive |
-    robot.mobile_base.pivot_names.push_back(mj_ref({"<scene.elements.(drive.pivot_uri).instance>", "<scene.elements.(drive.pivot_uri).name>", mj_kdl::ElementKind::Joint\}));
+    robot.mobile_base.pivot_names.push_back(mj_ref(robot.mj_env, {"<scene.elements.(drive.pivot_uri).instance>", "<scene.elements.(drive.pivot_uri).name>", mj_kdl::ElementKind::Joint\}));
 <drive.wheel_uris:{wheel |
-    robot.mobile_base.wheel_names.push_back(mj_ref({"<scene.elements.(wheel).instance>", "<scene.elements.(wheel).name>", mj_kdl::ElementKind::Joint\}));}; separator="">}; separator="">
+    robot.mobile_base.wheel_names.push_back(mj_ref(robot.mj_env, {"<scene.elements.(wheel).instance>", "<scene.elements.(wheel).name>", mj_kdl::ElementKind::Joint\}));}; separator="">}; separator="">
 >>
 
 backend-runtime(resources) ::= ""
 
 // the scene's clock, not a chain's: a platform with no chain reads the same mjData
 clock-time-source() ::= <<
-mj_env.data->time
+robot.mj_env.data->time
 >>
 
 // 0.0 is uncapped; windowed, the viewer factor is the one setting the dashboard and ,/. keys write
 loop-rtf-source() ::= <<
-(headless ? _headless_rtf * _ctrl_speed_applied : mj_viewer.realtime_factor)
+(robot.headless ? robot.headless_rtf * robot.ctrl_speed_applied : robot.mj_viewer.realtime_factor)
 >>

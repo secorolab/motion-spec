@@ -6,7 +6,6 @@ are, and per motion the references, snapshots, pose-error groups and pose compon
 
 from __future__ import annotations
 
-import itertools
 from dataclasses import asdict
 
 from motion_spec_dsl.vocab import (
@@ -43,7 +42,6 @@ from motion_spec.classes.motion import (
     SnapshotCapture,
 )
 from motion_spec.classes.qudt import Quantity, Vector
-from motion_spec.rdf_parser.operations import function_output_ids, recorded_coord_policy
 from motion_spec.rdf_parser.quantities import (
     acceleration_twist,
     axis,
@@ -55,7 +53,7 @@ from motion_spec.rdf_parser.quantities import (
     pose_difference,
     position,
     quantity,
-    snapshot_target_ids,
+    snapshot_targets,
     subspace,
     velocity_twist,
     wrench,
@@ -142,17 +140,22 @@ def read_data_structures(model) -> list:
         pose coordinate is read as a pose rather than as its position half
     """
     own = model.node_by_id
+    registered = set(model.derived_iris.values())
     reader_by_node = {}
     for type_, read in DATA_STRUCTURE_READERS:
         for node in model.graph[: RDF["type"] : type_]:
-            if own.get(model.id(node)) != node or is_pooled_relation(model, node):
+            if (
+                own.get(model.id(node)) != node
+                or str(node) in registered
+                or is_pooled_relation(model, node)
+            ):
                 continue
             reader_by_node.setdefault(node, read)
     return [read(model, node) for node, read in reader_by_node.items()]
 
 
 def views_for_access(
-    views: dict, algorithm_data: list, motions, functions: dict, pose_components: dict
+    views: dict, algorithm_data: list, motions, function_output: dict, pose_components: dict
 ) -> dict:
     """Unambiguous MAP views by subobject, for the view's access expressions.
 
@@ -185,9 +188,7 @@ def views_for_access(
         )
     }
     direct_ids.update(snapshot.target_id for motion in motions for snapshot in motion.snapshots)
-    direct_ids.update(
-        output_id for function in functions.values() for output_id in function_output_ids(function)
-    )
+    direct_ids.update(function_output)
 
     indexed: dict[str, View | None] = {}
     for view in views.values():
@@ -225,15 +226,6 @@ def views_for_access(
     return indexed
 
 
-def views_by_subobject(views: dict) -> dict[str, list]:
-    """Every view onto each subobject id."""
-    indexed: dict[str, list] = {}
-    for view in views.values():
-        if view.subobject.id:
-            indexed.setdefault(view.subobject.id, []).append(view)
-    return indexed
-
-
 def expanded_constraints(model, nodes) -> set:
     """A phase's constraints, with any when/until aggregate replaced by its members."""
     return {
@@ -262,7 +254,6 @@ def pose_axis_error_groups_for_motion(model, evaluators_by_node: dict, indexes) 
         equality-constraint controller drives it
     """
     groups: dict[str, PoseErrorRegroup] = {}
-    indexed = indexes.axis_views_by_subobject
     for node, evaluator in evaluators_by_node.items():
         if (
             CSTR_HDL["ErrorEvaluator"] not in get_node_types(model.graph, node)
@@ -271,7 +262,11 @@ def pose_axis_error_groups_for_motion(model, evaluators_by_node: dict, indexes) 
         ):
             continue
         quantity_record = evaluator.constraint.quantity
-        matches = indexed.get(quantity_record.id, ())
+        matches = [
+            view
+            for view in indexes.views_by_subobject.get(quantity_record.id, ())
+            if view.axis is not None
+        ]
         if len(matches) > 1:
             raise ConstraintViolation(
                 "geometry",
@@ -312,12 +307,22 @@ def pose_axis_error_groups_for_motion(model, evaluators_by_node: dict, indexes) 
 
 
 def snapshots_for_motion(
-    evaluators, constraints, indexes, schedule, functions: dict, token, tokens
+    model,
+    evaluators,
+    constraints,
+    indexes,
+    subobjects_by_superobject: dict,
+    schedule,
+    accesses: dict,
+    token,
+    tokens,
 ) -> list:
     """A motion's sample-and-hold captures, from every reference value it reaches.
 
     Parameters:
-        token: the motion's own id, as `snapshot_owner` names declaring blocks
+        subobjects_by_superobject: per superobject id, the subobject ids its views select
+        accesses: `Computation.accesses`, what each scheduled function reads and writes
+        token: the motion's own id, as `snapshot_targets` names declaring blocks
         tokens: every motion's id, so a shared snapshot can be told from another motion's
 
     Returns:
@@ -332,18 +337,15 @@ def snapshots_for_motion(
         if isinstance(record.parameter, EqualityConstraint)
         and (reference := record.parameter.reference_value.id)
     }
-    subobjects_by_super = indexes.subobjects_by_super
-    supers_by_subobject = indexes.supers_by_subobject
-
     pending = list(referenced)
-    for value in itertools.chain.from_iterable(
-        (functions.get(step) or {}).values() for step in schedule
-    ):
-        pending += [
-            item
-            for item in (value if isinstance(value, list) else [value])
-            if isinstance(item, str)
-        ]
+    pending.extend(
+        value_id
+        for step in schedule
+        if step in accesses
+        for direction in accesses[step].values()
+        for ids in direction.values()
+        for value_id in ids
+    )
     seen = set()
     while pending:
         current = pending.pop()
@@ -352,8 +354,12 @@ def snapshots_for_motion(
         seen.add(current)
         referenced.add(current)
         # both directions: a composite snapshot is referenced only through its components
-        pending.extend(subobjects_by_super.get(current, ()))
-        pending.extend(supers_by_subobject.get(current, ()))
+        pending.extend(subobjects_by_superobject.get(current, ()))
+        pending.extend(
+            view.superobject.id
+            for view in indexes.views_by_subobject.get(current, ())
+            if view.superobject.id
+        )
         parts = indexes.pose_components.get(current)
         if parts is not None:
             pending.extend(
@@ -362,27 +368,29 @@ def snapshots_for_motion(
                 if isinstance(operand.get("pose"), str)
             )
 
+    targets = snapshot_targets(model)
     result = []
     for target_id in referenced:
-        owner = indexes.snapshot_owner.get(target_id)
+        if target_id not in targets:
+            continue
+        source_id, owner, trigger = targets[target_id]
         # re-capturing another motion's snapshot would overwrite its value
-        if target_id in indexes.snapshot_source and (owner not in tokens or owner == token):
-            result.append(snapshot_capture(target_id, indexes, tokens, supers_by_subobject))
+        if owner not in tokens or owner == token:
+            result.append(snapshot_capture(target_id, source_id, trigger, indexes))
 
     return result
 
 
-def snapshot_capture(target_id: str, indexes, tokens, supers_by_subobject: dict) -> SnapshotCapture:
+def snapshot_capture(target_id: str, source_id: str, trigger, indexes) -> SnapshotCapture:
     """How one snapshot target is captured: on every occurrence of its trigger event.
 
     Raises:
         ConstraintViolation: several functions write the captured source.
     """
-    owner = indexes.snapshot_owner.get(target_id)
-    trigger = indexes.snapshot_trigger.get((owner, target_id))
-    source_id = indexes.snapshot_source[target_id]
     writers = (
-        set() if source_id in supers_by_subobject else indexes.function_output.get(source_id, set())
+        set()
+        if source_id in indexes.views_by_subobject
+        else indexes.function_output.get(source_id, set())
     )
     if len(writers) > 1:
         raise ConstraintViolation(
@@ -486,7 +494,7 @@ def coordinate_pose_components(model, item, node) -> PoseComponents | None:
 
     A sampled position is a runtime value, so its pose has no fixed components either.
     """
-    coordinate = PoseCoordModel(node, model.graph, coord_policy=recorded_coord_policy)
+    coordinate = PoseCoordModel(node, model.graph)
     if URI_DISTRIB_TYPE_SAMPLED_QUANTITY in coordinate.position_coord.types:
         return None
     representation = item.orientation_representation or "quaternion"
@@ -567,7 +575,7 @@ def build_pose_components(model, views: dict, data: list) -> dict:
         if entry is not None:
             components[item.id] = entry
 
-    snapshot_ids = snapshot_target_ids(model)
+    snapshot_ids = snapshot_targets(model)
     for view in views.values():
         superobject = view.superobject
         # a snapshot pose is captured whole at runtime
@@ -604,7 +612,7 @@ def declared_pose_component_entries(
     """Authored declared-pose component entries, restricted to the ids a motion references."""
     data_by_id = indexes.data_by_id
     pose_components = indexes.pose_components
-    snapshot_ids = snapshot_target_ids(model)
+    snapshot_ids = snapshot_targets(model)
 
     # a base pose is reached only through its compose operator, and is built first
     ordered: list[str] = []

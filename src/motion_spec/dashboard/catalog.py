@@ -15,6 +15,7 @@ from pathlib import Path
 
 from coord_dsl.rdf.vocab import URI_FSM_PRED_DESCRIPTION
 from google.protobuf.message import DecodeError
+from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.prov import get_file_path
 from rdflib import RDF, BNode, Dataset, Literal
 from rdflib.namespace import PROV, TIME
@@ -414,18 +415,19 @@ def run_summary(path: Path) -> dict:
 
 def generation_platform(generation_dir: Path) -> dict:
     """What this generation is deployed on, as its model states it; empty while the generation
-    has not yet written its model."""
+    has not yet written its model, or when it is of a format this version no longer reads."""
     try:
-        return platform_facts(generation_model(generation_dir / "generated").graph)
-    except ValueError:
+        return platform_facts(generation_model(generation_dir / "generated"))
+    except (ValueError, ConstraintViolation):
         return {}
 
 
 def generation_cameras(generation_dir: Path) -> list[dict]:
-    """The cameras this generation can record, as its model's agents carry them."""
+    """The cameras this generation can record, as its model's agents carry them; none when its
+    model is missing or of a format this version no longer reads."""
     try:
         cameras = agent_cameras(generation_model(generation_dir / "generated"))
-    except ValueError:
+    except (ValueError, ConstraintViolation):
         return []
     return [
         {

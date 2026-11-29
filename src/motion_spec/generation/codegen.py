@@ -8,12 +8,8 @@ import os
 import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
-from itertools import chain
 from pathlib import Path
 
-from motion_spec.classes.dynamics import JointQuantity
-from motion_spec.classes.handlers import EdgeMonitor
-from motion_spec.classes.solvers import SolverWithInputAndOutput
 from motion_spec.telemetry import frame_log_pb
 
 CONFIG_CHECK = "check_config.py"
@@ -111,10 +107,10 @@ def generate_code(
     root: str,
     renders: list[tuple[str, dict | None, Path]],
     header_record: bytes | None,
-) -> list[Path]:
+) -> tuple[Path, list[Path]]:
     """Render RENDERS through the backend's ROOT group, compile the frame-log proto into
     OUTPUT_DIR, write the frame-log contract HEADER_RECORD into CONTRACT_DIR, and return the
-    files written.
+    header's file and the other files written.
 
     Each render is a template, its payload and the file it writes; a payload of None is the IR
     at IR_PATH, which is the complete template payload and is handed to StringTemplate as it
@@ -129,12 +125,12 @@ def generate_code(
             "Coordinate the model with an FSM to generate C++."
         )
     contract_dir.mkdir(parents=True, exist_ok=True)
-    with (contract_dir / frame_log_pb.HEADER_FILE).open("wb") as fh:
+    header = contract_dir / frame_log_pb.HEADER_FILE
+    with header.open("wb") as fh:
         frame_log_pb.write_delimited(fh, header_record)
-    written = [contract_dir / frame_log_pb.HEADER_FILE]
 
     frame_log_pb.run_protoc(f"--cpp_out={output_dir}")
-    written += [output_dir / "frame_log.pb.h", output_dir / "frame_log.pb.cc"]
+    written = [output_dir / "frame_log.pb.h", output_dir / "frame_log.pb.cc"]
     with tempfile.TemporaryDirectory(prefix="motion-spec-stst-") as scratch:
         jobs = []
         for index, (template_name, payload, output_path) in enumerate(renders):
@@ -146,55 +142,4 @@ def generate_code(
         # each render is its own JVM, start-up bound
         with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
             written += pool.map(lambda job: render_template(*job), jobs)
-    return written
-
-
-def computation_uses(ir: dict) -> set[str]:
-    """The runtime pieces the IR's functions and solvers use, by the names runtime.hpp tests."""
-    uses = set()
-    for function in ir["computation"]["functions"].values():
-        kind = function["type"]
-        uses.add(kind)
-        if kind == "ErrorEvaluator":
-            uses.add(f"ErrorEvaluator-{function['constraint']}")
-        if kind == "VelocityProfile":
-            uses.add(
-                "PathVelocityProfile" if function.get("path_parameter") else "TargetVelocityProfile"
-            )
-        if function.get("error_normalization"):
-            uses.add("JointNormalization")
-        if function.get("controller_type"):
-            uses.add(function["controller_type"])
-    for solver in ir["resources"]["by_id"].values():
-        if not isinstance(solver, SolverWithInputAndOutput):
-            continue
-        if solver.algorithm_name:
-            uses.add(f"Solver{solver.algorithm_name}")
-        if any(isinstance(out, JointQuantity) and out.normalization for out in solver.output):
-            uses.add("JointNormalization")
-    return uses
-
-
-def monitor_uses(ir: dict) -> set[str]:
-    """The runtime pieces the IR's monitors use, by the names runtime.hpp tests."""
-    composite = {
-        item.id for item in ir["computation"]["data"] if item.type in {"Pose", "VelocityTwist"}
-    }
-    monitors = (
-        monitor
-        for motion in ir["coordination"]["motions"]
-        for monitor in chain(motion.when_monitors, motion.while_monitors, motion.until_monitors)
-    )
-    uses = set()
-    for monitor in monitors:
-        if (monitor.error is not None and monitor.error.id in composite) or any(
-            term.get("error_id") in composite for term in monitor.active_terms
-        ):
-            uses.add("CompositeError")
-        if isinstance(monitor, EdgeMonitor):
-            uses.add("SustainedEdge" if monitor.debounce_id else "RisingEdge")
-            if not monitor.fsm_namespace:
-                uses.add("ProduceEvent")
-        elif monitor.flag:
-            uses.add("Flag")
-    return uses
+    return header, written

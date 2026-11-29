@@ -100,18 +100,21 @@ QUESTIONS = [
 
 def load_memory(run_dirs: list[Path]) -> Dataset:
     """The graph the questions are asked of: for every run, its generation's model, derivation
-    and provenance, its record, its memory, and the acceptance test's record of it."""
+    and provenance, its record with its memory, and the acceptance test's record of it."""
     from rdf_utils.resolver import install_resolver
 
     from motion_spec.runs.acceptance import ACCEPTANCE_DATASET
-    from motion_spec.runs.memory import MEMORY_DOCUMENT
     from motion_spec.runs.provenance import GENERATION_DOCUMENT, rec_run, run_generation
 
     install_resolver()
     dataset = Dataset(default_union=True)
     generations = set()
     for run_dir in map(Path, run_dirs):
-        generation = run_generation(run_dir)
+        recorded_run = rec_run(run_dir)
+        record = recorded_run.store.path(recorded_run.id)
+        if record.is_file():
+            dataset.parse(record, format="json-ld")
+        generation = run_generation(run_dir, dataset)
         if generation is None:
             raise ValueError(f"{run_dir}: its record names no generation")
         generated = generation / "generated"
@@ -119,14 +122,8 @@ def load_memory(run_dirs: list[Path]) -> Dataset:
             generations.add(generated)
             if (generated / GENERATION_DOCUMENT).is_file():
                 dataset.parse(generated / GENERATION_DOCUMENT, format="json-ld")
-        recorded_run = rec_run(run_dir)
-        for document in (
-            recorded_run.store.path(recorded_run.id),
-            run_dir / MEMORY_DOCUMENT,
-            run_dir / ACCEPTANCE_DATASET,
-        ):
-            if document.is_file():
-                dataset.parse(document, format="json-ld")
+        if (run_dir / ACCEPTANCE_DATASET).is_file():
+            dataset.parse(run_dir / ACCEPTANCE_DATASET, format="json-ld")
     return dataset
 
 

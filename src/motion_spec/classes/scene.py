@@ -38,8 +38,6 @@ class SceneObject:
     body_iri: str
     asset_iri: str
     fixed: bool
-    attach_kind: str
-    attach_name: str
     parent_iri: str | None = None
     pos: list[float] | None = None
     quat: list[float] | None = None

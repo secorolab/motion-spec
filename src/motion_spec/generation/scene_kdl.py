@@ -22,24 +22,6 @@ def chain_for_iri(chains: dict, chain_iri: str) -> dict:
             "kinematics", f"chain '{chain_iri}' is declared by no tree the scene builds"
         )
     tree, chain = chains[chain_iri]
-    # the world model binds measurements to segments, not joints
-    segment_by_joint = {
-        segment["joint"]["name"]: segment["name"]
-        for segment in tree["segments"]
-        if segment["joint"] is not None
-    }
-    iri_by_joint = {
-        segment["joint"]["name"]: segment["joint"]["iri"]
-        for segment in tree["segments"]
-        if segment["joint"] is not None
-    }
-    for joint in chain["joints"]:
-        if joint["name"] not in segment_by_joint:
-            raise ConstraintViolation(
-                "kinematics",
-                f"chain '{chain['name']}' articulates joint '{joint['name']}', which "
-                f"no segment of tree '{tree['name']}' carries",
-            )
     # a body's root frame has no segment: resolve it through its chain placement
     world_segments = {
         tree["root_iri"]: tree["root"],
@@ -56,8 +38,8 @@ def chain_for_iri(chains: dict, chain_iri: str) -> dict:
         "name": chain["cpp_name"],
         "tree": tree["cpp_name"],
         "namespace": tree["namespace"],
-        "joints": [Joint(joint["local_name"], iri_by_joint[joint["name"]]) for joint in chain["joints"]],
-        "joint_segments": [segment_by_joint[joint["name"]] for joint in chain["joints"]],
+        "joints": [Joint(joint["local_name"], joint["iri"]) for joint in chain["joints"]],
+        "joint_segments": [joint["segment"] for joint in chain["joints"]],
         "frames": chain["frames"],
         "bodies": chain["bodies"],
         "tip_segment": chain["tip_index"],

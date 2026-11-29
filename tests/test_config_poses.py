@@ -72,7 +72,7 @@ def test_the_platform_is_read_from_the_model_with_the_config_it_states() -> None
         """,
         format="turtle",
     )
-    assert platform_facts(graph) == {
+    assert platform_facts(Model(graph=graph)) == {
         "uri": f"{APP}demo-exec",
         "name": None,
         "simulated": False,

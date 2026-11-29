@@ -18,7 +18,6 @@ from rdf_utils.constraints import ConstraintViolation
 from motion_spec.classes.geometry import Axis, Subspace
 from motion_spec.rdf_parser.agents import agent_assemblies, scene_kinematics
 from motion_spec.rdf_parser.model import local_name
-from motion_spec.rdf_parser.views import views_by_subobject
 
 
 @dataclass
@@ -124,7 +123,7 @@ def platform_drives(model, world_trees: list[dict], platform_solvers) -> list[Dr
             "kinematics", f"the mobile-platform solvers drive {len(agents)} agents, and one platform runs"
         )
     owned_trees = {
-        tree for assembly in agent_assemblies(model) if str(assembly.agent) in agents for tree in assembly.owned_trees
+        tree for assembly in agent_assemblies(model) if str(assembly.agent) in agents for tree in assembly.runtime.owned_trees
     }
     _trees, holders = scene_kinematics(model)
     platform_bodies = {
@@ -227,7 +226,9 @@ def force_solvers_by_motion(motions, force_solvers) -> list[dict]:
     return rows
 
 
-def wrench_terms_by_motion(motions, views, velocity_solvers, force_solvers=()) -> list[dict]:
+def wrench_terms_by_motion(
+    motions, views_by_subobject: dict, velocity_solvers, force_solvers=()
+) -> list[dict]:
     """Per motion, the controller outputs that make up the platform wrench, by coordinate.
 
     Two kinds of term reach the platform. A controller closing on one of the platform's own
@@ -244,7 +245,6 @@ def wrench_terms_by_motion(motions, views, velocity_solvers, force_solvers=()) -
     platform_ids = {solver.velocity.id for solver in velocity_solvers} | {
         solver.force.id for solver in force_solvers
     }
-    by_subobject = views_by_subobject(views)
     wrench_by_controller = commanded_wrenches(force_solvers)
 
     rows = []
@@ -261,7 +261,7 @@ def wrench_terms_by_motion(motions, views, velocity_solvers, force_solvers=()) -
                     for index, (subspace, axis) in enumerate(PLATFORM_WRENCH_COMPONENTS)
                 )
                 continue
-            coordinate = platform_coordinate(controller, by_subobject, platform_ids)
+            coordinate = platform_coordinate(controller, views_by_subobject, platform_ids)
             if coordinate is not None:
                 terms.append({"signal": signal, "coordinate": coordinate})
         if terms:

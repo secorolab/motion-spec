@@ -2,11 +2,11 @@
 # SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de)
 """What runs when.
 
-In order: the readers for a handler and the evaluators, monitors and motion it binds; the
-handlers themselves; the four steps a motion is built in -- which constraints belong to each
-phase, the three schedules, the motion unit, and what is folded on once every motion exists; and
-the boolean terms a condition renders from. What a monitor publishes is ``ros_messages.py``'s,
-and the FSM wiring ``fsm.py``'s.
+In order: the readers for a handler and the evaluators, monitors and motion it binds; the four
+steps a motion is built in -- which constraints belong to each phase, the three schedules, the
+motion unit, and what is folded on once every motion exists; and the boolean terms a condition
+renders from. What a monitor publishes is ``ros_messages.py``'s, and the FSM wiring
+``fsm.py``'s.
 
 Nothing else in the package sequences anything.
 """
@@ -15,7 +15,6 @@ from __future__ import annotations
 
 from motion_spec_dsl.vocab import (
     ALGO_EXT,
-    APP,
     CSTR,
     CSTR_EXT,
     CSTR_HDL,
@@ -42,7 +41,6 @@ from motion_spec.classes.constraints import ConstraintTransition, GuardedMotion
 from motion_spec.classes.geometry import Wrench
 from motion_spec.classes.handlers import (
     ConstraintEvaluator,
-    ConstraintHandler,
     EdgeMonitor,
     EvaluatorType,
     LevelMonitor,
@@ -208,17 +206,16 @@ def constraint_evaluator(model, node) -> ConstraintEvaluator:
 
 
 @reader
-def monitor_record(model, node, served_status_id) -> Monitor:
+def monitor_record(model, node, motion, served_status_id) -> Monitor:
     """A monitor: a level flag its constraint sets continuously, or an edge event it fires once.
 
-    `served_status_id` is the served action's goal status (`action_server`'s), None when the
-    model serves none; a monitor comparing it is a goal monitor.
+    `motion` is the motion of the handler running the monitor. `served_status_id` is the served
+    action's goal status (`action_server`'s), None when the model serves none; a monitor
+    comparing it is a goal monitor.
     """
     graph = model.graph
-    handler = ensure_one_typed_subject_uri(
-        graph, node, CSTR_HDL.monitors, CSTR_HDL.ConstraintHandler
-    )
-    motion = graph.value(handler, CSTR_HDL.motion) if handler is not None else None
+    # one handler runs a monitor
+    ensure_one_typed_subject_uri(graph, node, CSTR_HDL.monitors, CSTR_HDL.ConstraintHandler)
     monitored = set(graph.objects(node, CSTR_HDL.constraint))
     expressions = [item for item in monitored if quantities.is_constraint_aggregate(model, item)]
     in_section = (len(monitored) > 1 or bool(expressions)) and motion is not None
@@ -319,90 +316,6 @@ def monitor_record(model, node, served_status_id) -> Monitor:
     )
 
 
-def build_constraint_handlers(model, schedule, derivation, served_status_id):
-    """The constraint handlers, and the calls their evaluators and controllers imply.
-
-    The controllers are attached here rather than read: an authored controller becomes one record
-    per axis, and `constraint_handler.py` is the only module that decides how many.
-    `served_status_id` is `monitor_record`'s.
-
-    Returns:
-        `(handlers, steps)`: the handler records in declaration order, and every call the
-        active scope emitted for them
-    """
-    graph = model.graph
-    handlers, steps = [], []
-    order_by_node = {
-        node: int(graph.value(node, APP.order).value)
-        for node in graph.subjects(RDF.type, CSTR_HDL["ConstraintHandler"])
-    }
-    for node in sorted(order_by_node, key=order_by_node.__getitem__):
-        handler = ConstraintHandler(
-            model.id(node),
-            guarded_motion(model, graph.value(node, CSTR_HDL["motion"])),
-            [constraint_evaluator(model, item) for item in graph[node : CSTR_HDL["evaluators"]]],
-            [],
-            [
-                monitor_record(model, item, served_status_id)
-                for item in graph[node : CSTR_HDL["monitors"]]
-            ],
-            order_by_node[node],
-        )
-        plans = derivation.controllers_by_handler.get(node, ())
-        handler.controllers = [
-            controller for plan in plans for controller in derivation.controllers_for(plan)
-        ]
-        handlers.append(handler)
-        steps.extend(
-            schedule.of(list(graph.objects(node, CSTR_HDL.evaluators)), OPS_GENERIC + OPS_HANDLER)
-        )
-        for plan in plans:
-            if len(plan.axes) > 1 or CSTR_HDL_EXT.FeedForwardController in get_node_types(
-                graph, plan.controller
-            ):
-                continue
-            error = graph.value(plan.controller, CSTR_HDL["error-signal"])
-            # a monitor carries cstr-hdl:error too
-            evaluator = (
-                next(
-                    (
-                        writer
-                        for writer in graph.subjects(CSTR_HDL.error, error)
-                        if (writer, RDF.type, CSTR_HDL.ErrorEvaluator) in graph
-                    ),
-                    None,
-                )
-                if error is not None
-                else None
-            )
-            if evaluator is not None and model.id(evaluator) not in steps:
-                steps.append(model.id(evaluator))
-        # reversed, so the emitted order is the authored one
-        steps.extend(
-            controller.id
-            for plan in reversed(plans)
-            for controller in reversed(derivation.controllers_for(plan))
-        )
-        steps.extend(
-            SolverIdFactory(model, plan.controller).pose_evaluator()
-            for plan in reversed(plans)
-            if len(plan.axes) > 1
-            and alignment_op(model, GEOM_OP_EXT.RotationVectorFromDirections, plan.quantity) is None
-        )
-
-    return handlers, steps
-
-
-def assign_event_indexes(handlers) -> None:
-    """Give every edge monitor a stable index into the run's event buffer."""
-    index = 0
-    for handler in handlers:
-        for monitor in handler.monitors:
-            if monitor.is_edge_triggered:
-                monitor.event_idx = index
-                index += 1
-
-
 class PhaseNodes:
     """Which constraints, evaluators and monitors of one handler belong to which phase.
 
@@ -432,7 +345,7 @@ class PhaseNodes:
                 self.errors[phase].add(error)
         self.monitors = {phase: [] for phase in MOTION_PHASES}
         for node in graph[handler_node : CSTR_HDL["monitors"]]:
-            record = monitor_record(model, node, served_status_id)
+            record = monitor_record(model, node, motion_node, served_status_id)
             phase = (
                 "until"
                 if record.message is not None or record.goal is not None
@@ -462,7 +375,7 @@ def append_new(steps: list, candidates) -> None:
             steps.append(step)
 
 
-def chain_solver_slices(handler, serial_chains, solver_ids: set) -> list[MotionSolverSlice]:
+def chain_solver_slices(handler_id, serial_chains, solver_ids: set) -> list[MotionSolverSlice]:
     """The serial-chain solvers a handler runs, each driven through its one motion driver there.
 
     Raises:
@@ -472,12 +385,12 @@ def chain_solver_slices(handler, serial_chains, solver_ids: set) -> list[MotionS
     for solver in serial_chains:
         if solver.id not in solver_ids or not solver.motion_drivers:
             continue
-        owned = [driver for driver in solver.motion_drivers if driver.handler == handler.id]
+        owned = [driver for driver in solver.motion_drivers if driver.handler == handler_id]
         if len(owned) != 1:
             raise ConstraintViolation(
                 "coordination",
                 f"solver '{solver.id}' carries {len(owned)} motion drivers of handler "
-                f"'{handler.id}' -- a handler drives a solver through one",
+                f"'{handler_id}' -- a handler drives a solver through one",
             )
         slices.append(
             MotionSolverSlice(
@@ -553,15 +466,16 @@ def append_alignment_steps(model, active: list, constraints, active_plans, scope
 
 
 def commanded_force_nodes(
-    model, handler, run_solvers, chain_solvers, function_input: dict
+    model, controllers, run_solvers, chain_solvers, function_input: dict
 ) -> list:
     """The cartesian-force rows of the handler's motion drivers whose force a control law of the
     handler computes, directly or through any chain of functions.
 
-    `run_solvers` are the solver nodes the handler runs.
+    `controllers` are every derived controller of the handler; `run_solvers` are the solver nodes
+    it runs.
     """
     graph = model.graph
-    control_outputs = {controller.control_signal.id for controller in handler.controllers}
+    control_outputs = {controller.control_signal.id for controller in controllers}
     force_nodes = []
     driver_nodes = [
         model.node_by_id[solver.motion_driver.id]
@@ -642,10 +556,11 @@ def forwarded_commands(
     return commands
 
 
-def build_motions(model, handlers, robots, computation, derivation, fsm, served_status_id):
+def build_motions(model, robots, computation, derivation, fsm, served_status_id):
     """Build one motion unit per handler, then fold on what only the whole set decides.
 
-    `served_status_id` is `monitor_record`'s.
+    `served_status_id` is `monitor_record`'s. Every edge monitor a motion runs gets its index into
+    the run's event buffer here.
 
     Returns:
         `(motions, fsm_meta)`: the motions in the order the handlers declare them, and the FSM
@@ -653,17 +568,22 @@ def build_motions(model, handlers, robots, computation, derivation, fsm, served_
     """
     graph = model.graph
     motions = []
-    tokens = {handler.motion.id for handler in handlers}
+    motion_nodes = derivation.motion_by_handler
+    tokens = {model.id(node) for node in motion_nodes.values()}
     solvers_by_id = robots.by_id
     function_input = computation.indexes.function_input
+    subobjects_by_superobject: dict[str, list[str]] = {}
+    for view in computation.views.values():
+        if view.superobject.id and view.subobject.id:
+            subobjects_by_superobject.setdefault(view.superobject.id, []).append(
+                view.subobject.id
+            )
     _trees, holders = scene_kinematics(model)
-    for handler in handlers:
-        handler_node = model.node_by_id[handler.id]
-        token = handler.motion.id
-        phase = PhaseNodes(
-            model, handler_node, graph.value(handler_node, CSTR_HDL["motion"]), served_status_id
-        )
-        plans = derivation.controllers_by_handler.get(handler_node, ())
+    event_index = 0
+    for handler_node, plans in derivation.controllers_by_handler.items():
+        handler_id = model.id(handler_node)
+        motion = guarded_motion(model, motion_nodes[handler_node])
+        phase = PhaseNodes(model, handler_node, motion_nodes[handler_node], served_status_id)
         active_plans = [plan for plan in plans if plan.constraint in phase.constraints["while"]]
         active_controllers = [
             controller for plan in active_plans for controller in derivation.controllers_for(plan)
@@ -672,7 +592,7 @@ def build_motions(model, handlers, robots, computation, derivation, fsm, served_
         solver_ids = {model.id(plan.solver) for plan in plans} | {
             model.id(solver) for solver in run_solvers
         }
-        chain_solvers = chain_solver_slices(handler, robots.serial_chains, solver_ids)
+        chain_solvers = chain_solver_slices(handler_id, robots.serial_chains, solver_ids)
         evaluators = {
             name: [constraint_evaluator(model, node) for node in phase.evaluators[name]]
             for name in MOTION_PHASES
@@ -731,7 +651,11 @@ def build_motions(model, handlers, robots, computation, derivation, fsm, served_
         )
         append_new(active, [model.id(node) for node in leading])
         force_nodes = commanded_force_nodes(
-            model, handler, run_solvers, chain_solvers, function_input
+            model,
+            [controller for plan in plans for controller in derivation.controllers_for(plan)],
+            run_solvers,
+            chain_solvers,
+            function_input,
         )
         # claimed here, emitted after the control laws it reads
         commanded_force = scope.of(force_nodes, OPS_GENERIC + OPS_SOLVER + OPS_HANDLER)
@@ -771,17 +695,23 @@ def build_motions(model, handlers, robots, computation, derivation, fsm, served_
         when_ages = observation_ages(evaluators["when"])
         active_ages = observation_ages(evaluators["while"] + evaluators["until"])
         monitors = {
-            name: [monitor_record(model, node, served_status_id) for node in phase.monitors[name]]
+            name: [
+                monitor_record(model, node, motion_nodes[handler_node], served_status_id)
+                for node in phase.monitors[name]
+            ]
             for name in MOTION_PHASES
         }
+        for phase_monitors in monitors.values():
+            for monitor in phase_monitors:
+                if monitor.is_edge_triggered:
+                    monitor.event_idx = event_index
+                    event_index += 1
         runs_in = graph.value(handler_node, CSTR_HDL_EXT["runs-in-state"])
         unit = MotionUnit(
-            id=handler.id,
-            motion_id=handler.motion.id,
-            name=handler.motion.name,
-            description=(
-                handler.motion.description.splitlines() if handler.motion.description else []
-            ),
+            id=handler_id,
+            motion_id=motion.id,
+            name=motion.name,
+            description=motion.description.splitlines() if motion.description else [],
             when_elapsed_ids=when_elapsed,
             active_elapsed_ids=active_elapsed,
             when_observation_ages=when_ages,
@@ -805,13 +735,15 @@ def build_motions(model, handlers, robots, computation, derivation, fsm, served_
                 model, derivation, active_plans, chain_solvers, solvers_by_id, holders
             ),
             snapshots=snapshots_for_motion(
+                model,
                 evaluators["while"] + evaluators["when"] + evaluators["until"],
-                handler.motion.while_ + handler.motion.when + handler.motion.until,
+                motion.while_ + motion.when + motion.until,
                 computation.indexes,
+                subobjects_by_superobject,
                 # while_pre too: its setpoint generators may read a snapshot
                 while_pre + active + when + until,
-                computation.functions,
-                token,
+                computation.accesses,
+                motion.id,
                 tokens,
             ),
             path_projections=path_projections_for_motion(while_pre + active, computation.functions),

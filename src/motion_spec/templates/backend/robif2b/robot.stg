@@ -87,11 +87,25 @@ robot-configure(solver) ::= <<
 robot-shutdown(solver) ::= <<
 <({robot-shutdown-<solver.hardware.model>})(solver)>
 >>
+robot-io-members(solver) ::= <<
+<({robot-io-members-<solver.hardware.model>})(solver)>
+>>
 
-// The robotiq driver headers ride in device_io.hpp, which includes them per bound device.
+// What each driven chain's runtime holds for the run: its driver handles and the state they
+// write through, which the driver keeps pointers into.
+backend-io-members(resources, scene, ros) ::= <<
+<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><robot-io-members(solver)><endif>}; separator="">
+>>
+
+// The robotiq driver headers ride in robot-device-io, which includes them per bound device.
 robot-driver-include-KinovaGen3(solver, resources) ::= <<
-<if(resources.device_kinds.("Robotiq2F85") || resources.device_kinds.("RobotiqFT300s"))>#include "device_io.hpp"
-<endif>#include \<robif2b/functions/kinova_gen3.h\>
+#include \<robif2b/functions/kinova_gen3.h\>
+>>
+
+robot-io-members-KinovaGen3(solver) ::= <<
+    kinova_state kinova_<solver.runtime.id>_state{};
+    KDL::Chain chain_<solver.runtime.id>{};
+<solver.devices:{device | <({<device-io-state-impl.(device.kind)>})(solver, device)><\n>}; separator="">
 >>
 
 robot-state-struct-KinovaGen3(solver) ::= <<
@@ -145,13 +159,13 @@ struct manipulator_robot {
 >>
 
 world-chain-port-address(solver, index) ::= <<
-world_ports{.position = &kinova_<solver.runtime.id>_state.pos_msr[<index>], .velocity = &kinova_<solver.runtime.id>_state.vel_msr[<index>], .effort = &kinova_<solver.runtime.id>_state.eff_msr[<index>], .effort_cmd = &kinova_<solver.runtime.id>_state.eff_cmd[<index>], .position_cmd = &kinova_<solver.runtime.id>_state.pos_cmd[<index>]\}
+world_ports{.position = &robot.kinova_<solver.runtime.id>_state.pos_msr[<index>], .velocity = &robot.kinova_<solver.runtime.id>_state.vel_msr[<index>], .effort = &robot.kinova_<solver.runtime.id>_state.eff_msr[<index>], .effort_cmd = &robot.kinova_<solver.runtime.id>_state.eff_cmd[<index>], .position_cmd = &robot.kinova_<solver.runtime.id>_state.pos_cmd[<index>]\}
 >>
 
 // off-chain joints are the gripper's, in radians; raw device units stay in the device update
-world-port-joint(port)          ::= "&gripper_<port.owner_id>_pos_rad"
-world-port-joint-velocity(port) ::= "&gripper_<port.owner_id>_vel_rads"
-world-port-aux-cmd(port)        ::= "&gripper_<port.owner_id>_cmd"
+world-port-joint(port)          ::= "&robot.gripper_<port.owner_id>_pos_rad"
+world-port-joint-velocity(port) ::= "&robot.gripper_<port.owner_id>_vel_rads"
+world-port-aux-cmd(port)        ::= "&robot.gripper_<port.owner_id>_cmd"
 
 // The frames are stated in the chain root, and so is the world's gravity, turned into its axes.
 wrench-gravity(solver, chain_solver) ::= <<
@@ -177,12 +191,11 @@ kinova-ctrl-mode ::= [
 
 // The driver's update switches every actuator when ctrl_mode changes.
 runtime-ctrl-mode-type() ::= "enum robif2b_ctrl_mode"
-runtime-ctrl-mode-address(solver) ::= "&kinova_<solver.runtime.id>_state.ctrl_mode"
+runtime-ctrl-mode-address(solver) ::= "&robot.kinova_<solver.runtime.id>_state.ctrl_mode"
 runtime-ctrl-mode(mode) ::= "<kinova-ctrl-mode.(mode)>"
 
 robot-state-init-KinovaGen3(solver) ::= <<
-<if(solver.runtime.owner)>    kinova_state kinova_<solver.runtime.id>_state{};
-    kinova_<solver.runtime.id>_state.ctrl_mode = <kinova-ctrl-mode.(solver.runtime.command_mode)>;
+<if(solver.runtime.owner)>    robot.kinova_<solver.runtime.id>_state.ctrl_mode = <kinova-ctrl-mode.(solver.runtime.command_mode)>;
 <solver.devices:{device | <({<device-state-init-impl.(device.kind)>})(solver, device)>}; separator="\n">
 <endif>
 >>
@@ -214,9 +227,9 @@ device-io-assign-impl ::= [
 ]
 
 device-io-assign-RobotiqFT300s(solver, device) ::= <<
-    robot.ft_<device.drives> = &ft_<device.drives>_io.sample;
-    robot.ft_<device.drives>_bias_samples = motion_spec::config::bias_samples(robot_config, "<device.config_key>");
-    robot.ft_<device.drives>_bias_max_drift = motion_spec::config::bias_max_drift(robot_config, "<device.config_key>");
+    robot.ft_<device.drives> = &robot.ft_<device.drives>_io.sample;
+    robot.ft_<device.drives>_bias_samples = motion_spec::config::bias_samples(robot.config, "<device.config_key>");
+    robot.ft_<device.drives>_bias_max_drift = motion_spec::config::bias_max_drift(robot.config, "<device.config_key>");
 >>
 
 device-state-init-impl ::= [
@@ -226,36 +239,66 @@ device-state-init-impl ::= [
     default: "device-nothing"
 ]
 
-device-state-init-KinovaGen3-2F85(solver, device) ::= <<
+// The driver handle comes before the state its thread runs against, so the thread is joined
+// while the handle still stands.
+device-io-state-impl ::= [
+    "KinovaGen3": "device-io-state-KinovaGen3",
+    "KinovaGen3-2F85": "device-io-state-KinovaGen3-2F85",
+    "Robotiq2F85": "device-io-state-Robotiq2F85",
+    "RobotiqFT300s": "device-io-state-RobotiqFT300s",
+    default: "device-nothing"
+]
+
+device-io-state-KinovaGen3(solver, device) ::= <<
+    motion_spec::config::Device cfg_<solver.runtime.id>;
+    robif2b_kinova_gen3_nbx kinova_<solver.runtime.id>{};
+>>
+
+device-io-state-KinovaGen3-2F85(solver, device) ::= <<
+<device-io-state-KinovaGen3(solver, device)>
+    robif2b_kg3_robotiq_gripper_nbx gripper_<solver.runtime.id>{};
     kg3_gripper_state gripper_<solver.runtime.id>_state{};
-    gripper_<solver.runtime.id>_state.vel_cmd = static_cast\<float\>(motion_spec::config::gripper_pct(robot_config, "<device.config_key>", "gripper_speed_pct"));
-    gripper_<solver.runtime.id>_state.frc_cmd = static_cast\<float\>(motion_spec::config::gripper_pct(robot_config, "<device.config_key>", "gripper_force_pct"));
     double gripper_<solver.runtime.id>_cmd = 0.0;
     double gripper_<solver.runtime.id>_pos_rad = 0.0;
     double gripper_<solver.runtime.id>_vel_rads = 0.0;
 >>
 
 // Modbus at 115200 baud misses a cycle: the device has its own thread, the loop only the handoffs
-device-state-init-Robotiq2F85(solver, device) ::= <<
+device-io-state-Robotiq2F85(solver, device) ::= <<
+    motion_spec::config::Serial cfg_gripper_<solver.runtime.id>;
+    robif2b_robotiq_gripper_nbx gripper_<solver.runtime.id>{};
     serial_gripper_io gripper_<solver.runtime.id>_io{};
-    gripper_<solver.runtime.id>_io.state.speed_cmd = motion_spec::config::gripper_pct_byte(robot_config, "<device.config_key>", "gripper_speed_pct");
-    gripper_<solver.runtime.id>_io.state.force_cmd = motion_spec::config::gripper_pct_byte(robot_config, "<device.config_key>", "gripper_force_pct");
-    gripper_<solver.runtime.id>_io.stale.limit = motion_spec::io::stale_after_cycles(
-        motion_spec::config::stale_after_ms(robot_config, "<device.config_key>"),
-        motion_spec::runtime::kControlPeriodS);
     double gripper_<solver.runtime.id>_cmd = 0.0;
     double gripper_<solver.runtime.id>_pos_rad = 0.0;
     double gripper_<solver.runtime.id>_vel_rads = 0.0;
 >>
 
-device-state-init-RobotiqFT300s(solver, device) ::= <<
+device-io-state-RobotiqFT300s(solver, device) ::= <<
+    motion_spec::config::Serial cfg_ft_<device.drives>;
+    robif2b_robotiq_ft_sensor_nbx ft_<device.drives>_driver{};
     ft_sensor_io ft_<device.drives>_io{};
     bool ft_<device.drives>_configured = false;
-    ft_<device.drives>_io.stale.limit = motion_spec::io::stale_after_cycles(
-        motion_spec::config::stale_after_ms(robot_config, "<device.config_key>"),
+>>
+
+device-state-init-KinovaGen3-2F85(solver, device) ::= <<
+    robot.gripper_<solver.runtime.id>_state.vel_cmd = static_cast\<float\>(motion_spec::config::gripper_pct(robot.config, "<device.config_key>", "gripper_speed_pct"));
+    robot.gripper_<solver.runtime.id>_state.frc_cmd = static_cast\<float\>(motion_spec::config::gripper_pct(robot.config, "<device.config_key>", "gripper_force_pct"));
+>>
+
+device-state-init-Robotiq2F85(solver, device) ::= <<
+    robot.gripper_<solver.runtime.id>_io.state.speed_cmd = motion_spec::config::gripper_pct_byte(robot.config, "<device.config_key>", "gripper_speed_pct");
+    robot.gripper_<solver.runtime.id>_io.state.force_cmd = motion_spec::config::gripper_pct_byte(robot.config, "<device.config_key>", "gripper_force_pct");
+    robot.gripper_<solver.runtime.id>_io.stale.limit = motion_spec::io::stale_after_cycles(
+        motion_spec::config::stale_after_ms(robot.config, "<device.config_key>"),
         motion_spec::runtime::kControlPeriodS);
-    ft_<device.drives>_io.stale.invalid_limit = motion_spec::io::stale_after_cycles(
-        motion_spec::config::invalid_after_ms(robot_config, "<device.config_key>"),
+>>
+
+device-state-init-RobotiqFT300s(solver, device) ::= <<
+    robot.ft_<device.drives>_io.stale.limit = motion_spec::io::stale_after_cycles(
+        motion_spec::config::stale_after_ms(robot.config, "<device.config_key>"),
+        motion_spec::runtime::kControlPeriodS);
+    robot.ft_<device.drives>_io.stale.invalid_limit = motion_spec::io::stale_after_cycles(
+        motion_spec::config::invalid_after_ms(robot.config, "<device.config_key>"),
         motion_spec::runtime::kControlPeriodS);
 >>
 
@@ -279,8 +322,8 @@ device-prime-impl ::= [
     default: "device-nothing"
 ]
 
-device-update(solver, device, active_motion) ::= <<
-<({device-update-<device.kind>})(solver, device, active_motion)>
+device-update(solver, device) ::= <<
+<({device-update-<device.kind>})(solver, device)>
 >>
 
 device-shutdown(solver, device) ::= <<
@@ -291,80 +334,76 @@ device-shutdown(solver, device) ::= <<
 gripper-travel-Robotiq2F85() ::= "0.8"
 
 device-init-KinovaGen3(solver, device) ::= <<
-<if(solver.runtime.owner)>    const auto cfg_<solver.runtime.id> = motion_spec::config::device(robot_config, "<device.config_key>");
-    robif2b_kinova_gen3_nbx kinova_<solver.runtime.id>{};
-    kinova_<solver.runtime.id>.conf.ip_address = cfg_<solver.runtime.id>.ip.c_str();
-    kinova_<solver.runtime.id>.conf.port = cfg_<solver.runtime.id>.port;
-    kinova_<solver.runtime.id>.conf.port_real_time = cfg_<solver.runtime.id>.port_real_time;
-    kinova_<solver.runtime.id>.conf.user = cfg_<solver.runtime.id>.user.c_str();
-    kinova_<solver.runtime.id>.conf.password = cfg_<solver.runtime.id>.password.c_str();
-    kinova_<solver.runtime.id>.conf.session_timeout = cfg_<solver.runtime.id>.session_timeout_ms;
-    kinova_<solver.runtime.id>.conf.connection_timeout = cfg_<solver.runtime.id>.connection_timeout_ms;
+<if(solver.runtime.owner)>    robot.cfg_<solver.runtime.id> = motion_spec::config::device(robot.config, "<device.config_key>");
+    robot.kinova_<solver.runtime.id>.conf.ip_address = robot.cfg_<solver.runtime.id>.ip.c_str();
+    robot.kinova_<solver.runtime.id>.conf.port = robot.cfg_<solver.runtime.id>.port;
+    robot.kinova_<solver.runtime.id>.conf.port_real_time = robot.cfg_<solver.runtime.id>.port_real_time;
+    robot.kinova_<solver.runtime.id>.conf.user = robot.cfg_<solver.runtime.id>.user.c_str();
+    robot.kinova_<solver.runtime.id>.conf.password = robot.cfg_<solver.runtime.id>.password.c_str();
+    robot.kinova_<solver.runtime.id>.conf.session_timeout = robot.cfg_<solver.runtime.id>.session_timeout_ms;
+    robot.kinova_<solver.runtime.id>.conf.connection_timeout = robot.cfg_<solver.runtime.id>.connection_timeout_ms;
     // The arm integrates a velocity command over this, and asserts on it every update: it is
     // the period the model declares, the same one the loop sleeps to.
-    kinova_<solver.runtime.id>.cycle_time = &motion_spec::runtime::kControlPeriodS;
-    kinova_<solver.runtime.id>.ctrl_mode = &kinova_<solver.runtime.id>_state.ctrl_mode;
-    kinova_<solver.runtime.id>.jnt_pos_msr = &kinova_<solver.runtime.id>_state.pos_msr[0];
-    kinova_<solver.runtime.id>.jnt_vel_msr = &kinova_<solver.runtime.id>_state.vel_msr[0];
-    kinova_<solver.runtime.id>.jnt_trq_msr = &kinova_<solver.runtime.id>_state.eff_msr[0];
-    kinova_<solver.runtime.id>.act_cur_msr = &kinova_<solver.runtime.id>_state.cur_msr[0];
-    kinova_<solver.runtime.id>.imu_ang_vel_msr = &kinova_<solver.runtime.id>_state.imu_ang_vel_msr[0];
-    kinova_<solver.runtime.id>.imu_lin_acc_msr = &kinova_<solver.runtime.id>_state.imu_lin_acc_msr[0];
-    kinova_<solver.runtime.id>.jnt_pos_cmd = &kinova_<solver.runtime.id>_state.pos_cmd[0];
-    kinova_<solver.runtime.id>.jnt_vel_cmd = &kinova_<solver.runtime.id>_state.vel_cmd[0];
-    kinova_<solver.runtime.id>.jnt_trq_cmd = &kinova_<solver.runtime.id>_state.eff_cmd[0];
-    kinova_<solver.runtime.id>.act_cur_cmd = &kinova_<solver.runtime.id>_state.cur_cmd[0];
-    kinova_<solver.runtime.id>.error = &kinova_<solver.runtime.id>_state.error;
-    kinova_<solver.runtime.id>.success = &kinova_<solver.runtime.id>_state.success;
+    robot.kinova_<solver.runtime.id>.cycle_time = &motion_spec::runtime::kControlPeriodS;
+    robot.kinova_<solver.runtime.id>.ctrl_mode = &robot.kinova_<solver.runtime.id>_state.ctrl_mode;
+    robot.kinova_<solver.runtime.id>.jnt_pos_msr = &robot.kinova_<solver.runtime.id>_state.pos_msr[0];
+    robot.kinova_<solver.runtime.id>.jnt_vel_msr = &robot.kinova_<solver.runtime.id>_state.vel_msr[0];
+    robot.kinova_<solver.runtime.id>.jnt_trq_msr = &robot.kinova_<solver.runtime.id>_state.eff_msr[0];
+    robot.kinova_<solver.runtime.id>.act_cur_msr = &robot.kinova_<solver.runtime.id>_state.cur_msr[0];
+    robot.kinova_<solver.runtime.id>.imu_ang_vel_msr = &robot.kinova_<solver.runtime.id>_state.imu_ang_vel_msr[0];
+    robot.kinova_<solver.runtime.id>.imu_lin_acc_msr = &robot.kinova_<solver.runtime.id>_state.imu_lin_acc_msr[0];
+    robot.kinova_<solver.runtime.id>.jnt_pos_cmd = &robot.kinova_<solver.runtime.id>_state.pos_cmd[0];
+    robot.kinova_<solver.runtime.id>.jnt_vel_cmd = &robot.kinova_<solver.runtime.id>_state.vel_cmd[0];
+    robot.kinova_<solver.runtime.id>.jnt_trq_cmd = &robot.kinova_<solver.runtime.id>_state.eff_cmd[0];
+    robot.kinova_<solver.runtime.id>.act_cur_cmd = &robot.kinova_<solver.runtime.id>_state.cur_cmd[0];
+    robot.kinova_<solver.runtime.id>.error = &robot.kinova_<solver.runtime.id>_state.error;
+    robot.kinova_<solver.runtime.id>.success = &robot.kinova_<solver.runtime.id>_state.success;
 <endif>
 >>
 
 // one connection: the gripper rides the arm's interconnect
 device-init-KinovaGen3-2F85(solver, device) ::= <<
 <device-init-KinovaGen3(solver, device)>
-<if(solver.runtime.owner)>    robif2b_kg3_robotiq_gripper_nbx gripper_<solver.runtime.id>{};
-    gripper_<solver.runtime.id>.gripper_pos_msr = &gripper_<solver.runtime.id>_state.pos_msr;
-    gripper_<solver.runtime.id>.gripper_vel_msr = &gripper_<solver.runtime.id>_state.vel_msr;
-    gripper_<solver.runtime.id>.gripper_cur_msr = &gripper_<solver.runtime.id>_state.cur_msr;
-    gripper_<solver.runtime.id>.gripper_pos_cmd = &gripper_<solver.runtime.id>_state.pos_cmd;
-    gripper_<solver.runtime.id>.gripper_vel_cmd = &gripper_<solver.runtime.id>_state.vel_cmd;
-    gripper_<solver.runtime.id>.gripper_frc_cmd = &gripper_<solver.runtime.id>_state.frc_cmd;
-    gripper_<solver.runtime.id>.success = &gripper_<solver.runtime.id>_state.success;
+<if(solver.runtime.owner)>    robot.gripper_<solver.runtime.id>.gripper_pos_msr = &robot.gripper_<solver.runtime.id>_state.pos_msr;
+    robot.gripper_<solver.runtime.id>.gripper_vel_msr = &robot.gripper_<solver.runtime.id>_state.vel_msr;
+    robot.gripper_<solver.runtime.id>.gripper_cur_msr = &robot.gripper_<solver.runtime.id>_state.cur_msr;
+    robot.gripper_<solver.runtime.id>.gripper_pos_cmd = &robot.gripper_<solver.runtime.id>_state.pos_cmd;
+    robot.gripper_<solver.runtime.id>.gripper_vel_cmd = &robot.gripper_<solver.runtime.id>_state.vel_cmd;
+    robot.gripper_<solver.runtime.id>.gripper_frc_cmd = &robot.gripper_<solver.runtime.id>_state.frc_cmd;
+    robot.gripper_<solver.runtime.id>.success = &robot.gripper_<solver.runtime.id>_state.success;
 <endif>
 >>
 
 device-init-Robotiq2F85(solver, device) ::= <<
-<if(solver.runtime.owner)>    const auto cfg_gripper_<solver.runtime.id> = motion_spec::config::serial(robot_config, "<device.config_key>");
-    robif2b_robotiq_gripper_nbx gripper_<solver.runtime.id>{};
-    gripper_<solver.runtime.id>.serial.port = cfg_gripper_<solver.runtime.id>.port.c_str();
-    gripper_<solver.runtime.id>.serial.baudrate = cfg_gripper_<solver.runtime.id>.baudrate;
-    gripper_<solver.runtime.id>.serial.timeout_ms = cfg_gripper_<solver.runtime.id>.timeout_ms;
-    gripper_<solver.runtime.id>.serial.slave_address = cfg_gripper_<solver.runtime.id>.slave_address;
-    gripper_<solver.runtime.id>.position_msr = &gripper_<solver.runtime.id>_io.state.position_msr;
-    gripper_<solver.runtime.id>.current_msr = &gripper_<solver.runtime.id>_io.state.current_msr;
-    gripper_<solver.runtime.id>.is_gripper_moving = &gripper_<solver.runtime.id>_io.state.is_moving;
-    gripper_<solver.runtime.id>.obj_detection_status = &gripper_<solver.runtime.id>_io.state.obj_status;
-    gripper_<solver.runtime.id>.gripper_status = &gripper_<solver.runtime.id>_io.state.status;
-    gripper_<solver.runtime.id>.position_cmd = &gripper_<solver.runtime.id>_io.state.position_cmd;
-    gripper_<solver.runtime.id>.speed_cmd = &gripper_<solver.runtime.id>_io.state.speed_cmd;
-    gripper_<solver.runtime.id>.force_cmd = &gripper_<solver.runtime.id>_io.state.force_cmd;
-    gripper_<solver.runtime.id>.error = &gripper_<solver.runtime.id>_io.state.error;
-    gripper_<solver.runtime.id>.success = &gripper_<solver.runtime.id>_io.state.success;
+<if(solver.runtime.owner)>    robot.cfg_gripper_<solver.runtime.id> = motion_spec::config::serial(robot.config, "<device.config_key>");
+    robot.gripper_<solver.runtime.id>.serial.port = robot.cfg_gripper_<solver.runtime.id>.port.c_str();
+    robot.gripper_<solver.runtime.id>.serial.baudrate = robot.cfg_gripper_<solver.runtime.id>.baudrate;
+    robot.gripper_<solver.runtime.id>.serial.timeout_ms = robot.cfg_gripper_<solver.runtime.id>.timeout_ms;
+    robot.gripper_<solver.runtime.id>.serial.slave_address = robot.cfg_gripper_<solver.runtime.id>.slave_address;
+    robot.gripper_<solver.runtime.id>.position_msr = &robot.gripper_<solver.runtime.id>_io.state.position_msr;
+    robot.gripper_<solver.runtime.id>.current_msr = &robot.gripper_<solver.runtime.id>_io.state.current_msr;
+    robot.gripper_<solver.runtime.id>.is_gripper_moving = &robot.gripper_<solver.runtime.id>_io.state.is_moving;
+    robot.gripper_<solver.runtime.id>.obj_detection_status = &robot.gripper_<solver.runtime.id>_io.state.obj_status;
+    robot.gripper_<solver.runtime.id>.gripper_status = &robot.gripper_<solver.runtime.id>_io.state.status;
+    robot.gripper_<solver.runtime.id>.position_cmd = &robot.gripper_<solver.runtime.id>_io.state.position_cmd;
+    robot.gripper_<solver.runtime.id>.speed_cmd = &robot.gripper_<solver.runtime.id>_io.state.speed_cmd;
+    robot.gripper_<solver.runtime.id>.force_cmd = &robot.gripper_<solver.runtime.id>_io.state.force_cmd;
+    robot.gripper_<solver.runtime.id>.error = &robot.gripper_<solver.runtime.id>_io.state.error;
+    robot.gripper_<solver.runtime.id>.success = &robot.gripper_<solver.runtime.id>_io.state.success;
 <endif>
 >>
 
 device-init-RobotiqFT300s(solver, device) ::= <<
-<if(solver.runtime.owner)>    const auto cfg_ft_<device.drives> = motion_spec::config::serial(robot_config, "<device.config_key>");
-    robif2b_robotiq_ft_sensor_nbx ft_<device.drives>{};
-    ft_<device.drives>.serial.port = cfg_ft_<device.drives>.port.c_str();
-    ft_<device.drives>.serial.baudrate = cfg_ft_<device.drives>.baudrate;
-    ft_<device.drives>.serial.timeout_ms = cfg_ft_<device.drives>.timeout_ms;
-    ft_<device.drives>.serial.slave_address = cfg_ft_<device.drives>.slave_address;
-    ft_<device.drives>.force_msr = &ft_<device.drives>_io.state.force[0];
-    ft_<device.drives>.force_offset = &ft_<device.drives>_io.state.force_offset[0];
-    ft_<device.drives>.moment_msr = &ft_<device.drives>_io.state.moment[0];
-    ft_<device.drives>.moment_offset = &ft_<device.drives>_io.state.moment_offset[0];
-    ft_<device.drives>.success = &ft_<device.drives>_io.state.success;
+<if(solver.runtime.owner)>    robot.cfg_ft_<device.drives> = motion_spec::config::serial(robot.config, "<device.config_key>");
+    robot.ft_<device.drives>_driver.serial.port = robot.cfg_ft_<device.drives>.port.c_str();
+    robot.ft_<device.drives>_driver.serial.baudrate = robot.cfg_ft_<device.drives>.baudrate;
+    robot.ft_<device.drives>_driver.serial.timeout_ms = robot.cfg_ft_<device.drives>.timeout_ms;
+    robot.ft_<device.drives>_driver.serial.slave_address = robot.cfg_ft_<device.drives>.slave_address;
+    robot.ft_<device.drives>_driver.force_msr = &robot.ft_<device.drives>_io.state.force[0];
+    robot.ft_<device.drives>_driver.force_offset = &robot.ft_<device.drives>_io.state.force_offset[0];
+    robot.ft_<device.drives>_driver.moment_msr = &robot.ft_<device.drives>_io.state.moment[0];
+    robot.ft_<device.drives>_driver.moment_offset = &robot.ft_<device.drives>_io.state.moment_offset[0];
+    robot.ft_<device.drives>_driver.success = &robot.ft_<device.drives>_io.state.success;
 <endif>
 >>
 
@@ -386,7 +425,7 @@ device-disconnect-check(handle, config_key) ::= <<
 device-configure-check(handle, config_key) ::= <<
     if (!<handle>.success) {
         std::cerr \<\< "[run] device '<config_key>' failed to configure\n";
-        return 1;
+        return false;
     \}
 >>
 
@@ -394,144 +433,143 @@ device-configure-KinovaGen3(solver, device) ::= <<
     <robif2b-configure-kinova(solver.runtime.id)>
     <robif2b-recover-kinova(solver.runtime.id)>
     <robif2b-start-kinova(solver.runtime.id)>
-<device-configure-check({kinova_<solver.runtime.id>_state}, device.config_key)>
+<device-configure-check({robot.kinova_<solver.runtime.id>_state}, device.config_key)>
     // Held where configure found the arm until a position command moves it; torque ignores it.
     for (int i = 0; i \< ROBIF2B_KINOVA_GEN3_NR_JOINTS; ++i) {
-        kinova_<solver.runtime.id>_state.pos_cmd[i] = kinova_<solver.runtime.id>_state.pos_msr[i];
+        robot.kinova_<solver.runtime.id>_state.pos_cmd[i] = robot.kinova_<solver.runtime.id>_state.pos_msr[i];
     \}
 >>
 
 device-configure-KinovaGen3-2F85(solver, device) ::= <<
 <device-configure-KinovaGen3(solver, device)>
-    robif2b_kg3_robotiq_gripper_configure(&gripper_<solver.runtime.id>, &kinova_<solver.runtime.id>);
-    robif2b_kg3_robotiq_gripper_start(&gripper_<solver.runtime.id>);
-<device-configure-check({gripper_<solver.runtime.id>_state}, device.config_key)>
+    robif2b_kg3_robotiq_gripper_configure(&robot.gripper_<solver.runtime.id>, &robot.kinova_<solver.runtime.id>);
+    robif2b_kg3_robotiq_gripper_start(&robot.gripper_<solver.runtime.id>);
+<device-configure-check({robot.gripper_<solver.runtime.id>_state}, device.config_key)>
 >>
 
 device-configure-Robotiq2F85(solver, device) ::= <<
-    robif2b_robotiq_gripper_configure(&gripper_<solver.runtime.id>);
-<device-configure-check({gripper_<solver.runtime.id>_io.state}, device.config_key)>
-    gripper_<solver.runtime.id>_io.start(gripper_<solver.runtime.id>);
+    robif2b_robotiq_gripper_configure(&robot.gripper_<solver.runtime.id>);
+<device-configure-check({robot.gripper_<solver.runtime.id>_io.state}, device.config_key)>
+    robot.gripper_<solver.runtime.id>_io.start(robot.gripper_<solver.runtime.id>);
 >>
 
 device-configure-RobotiqFT300s(solver, device) ::= <<
-    robif2b_robotiq_ft_configure(&ft_<device.drives>);
-    if (!ft_<device.drives>_io.state.success) {
+    robif2b_robotiq_ft_configure(&robot.ft_<device.drives>_driver);
+    if (!robot.ft_<device.drives>_io.state.success) {
         std::cerr \<\< "[run] device '<device.config_key>' failed to configure\n";
     \} else {
-        ft_<device.drives>_configured = true;
-        ft_<device.drives>_io.start(
-            ft_<device.drives>,
-            motion_spec::config::ft_poll_interval_ms(robot_config, "<device.config_key>"));
+        robot.ft_<device.drives>_configured = true;
+        robot.ft_<device.drives>_io.start(
+            robot.ft_<device.drives>_driver,
+            motion_spec::config::ft_poll_interval_ms(robot.config, "<device.config_key>"));
     \}
 >>
 
 // seed position and command from where the gripper is, so the first cycle opens nothing held
 device-prime-KinovaGen3-2F85(solver, device) ::= <<
-    publish_gripper_measurement(&gripper_<solver.runtime.id>);
-    gripper_<solver.runtime.id>_pos_rad =
-        <gripper-travel-Robotiq2F85()> * (gripper_<solver.runtime.id>_state.pos_msr / 100.0);
-    gripper_<solver.runtime.id>_cmd = gripper_<solver.runtime.id>_pos_rad;
+    publish_gripper_measurement(&robot.gripper_<solver.runtime.id>);
+    robot.gripper_<solver.runtime.id>_pos_rad =
+        <gripper-travel-Robotiq2F85()> * (robot.gripper_<solver.runtime.id>_state.pos_msr / 100.0);
+    robot.gripper_<solver.runtime.id>_cmd = robot.gripper_<solver.runtime.id>_pos_rad;
 >>
 
 // waits for the thread's first transaction, within the loop's staleness bound
 device-prime-Robotiq2F85(solver, device) ::= <<
-    const auto gripper_<solver.runtime.id>_first = gripper_<solver.runtime.id>_io.sample.await(
-        motion_spec::config::stale_after_ms(robot_config, "<device.config_key>"));
+    const auto gripper_<solver.runtime.id>_first = robot.gripper_<solver.runtime.id>_io.sample.await(
+        motion_spec::config::stale_after_ms(robot.config, "<device.config_key>"));
     if (gripper_<solver.runtime.id>_first.seq == 0) {
         std::cerr \<\< "[run] device '<device.config_key>' completed no transaction\n";
-        return 1;
+        return false;
     \}
-    gripper_<solver.runtime.id>_pos_rad =
+    robot.gripper_<solver.runtime.id>_pos_rad =
         <gripper-travel-Robotiq2F85()> * (gripper_<solver.runtime.id>_first.value.position_msr / 255.0);
-    gripper_<solver.runtime.id>_cmd = gripper_<solver.runtime.id>_pos_rad;
+    robot.gripper_<solver.runtime.id>_cmd = robot.gripper_<solver.runtime.id>_pos_rad;
 >>
 
-device-update-KinovaGen3(solver, device, active_motion) ::= <<
-            <robif2b-update-kinova(solver.runtime.id)>
-            motion_spec::runtime::require_driver(kinova_<solver.runtime.id>_state.success, "<device.config_key>");
+device-update-KinovaGen3(solver, device) ::= <<
+        <robif2b-update-kinova(solver.runtime.id)>
+        motion_spec::runtime::require_driver(robot.kinova_<solver.runtime.id>_state.success, "<device.config_key>");
 >>
 
-device-update-KinovaGen3-2F85(solver, device, active_motion) ::= <<
-<device-update-KinovaGen3(solver, device, active_motion)>
-            gripper_<solver.runtime.id>_state.pos_cmd = static_cast\<float\>(
-                100.0 * motion_spec::runtime::gripper_closed_fraction(
-                    gripper_<solver.runtime.id>_cmd, <gripper-travel-Robotiq2F85()>));
-            robif2b_kg3_robotiq_gripper_update(&gripper_<solver.runtime.id>);
-            motion_spec::runtime::require_driver(gripper_<solver.runtime.id>_state.success, "<device.config_key>");
-            gripper_<solver.runtime.id>_pos_rad =
-                <gripper-travel-Robotiq2F85()> * (gripper_<solver.runtime.id>_state.pos_msr / 100.0);
-            // The interconnect route reports velocity as a percentage; scaling it needs the Kortex
-            // spec, so a model on this route thresholds the percentage.
-            gripper_<solver.runtime.id>_vel_rads = gripper_<solver.runtime.id>_state.vel_msr;
+device-update-KinovaGen3-2F85(solver, device) ::= <<
+<device-update-KinovaGen3(solver, device)>
+        robot.gripper_<solver.runtime.id>_state.pos_cmd = static_cast\<float\>(
+            100.0 * motion_spec::runtime::gripper_closed_fraction(
+                robot.gripper_<solver.runtime.id>_cmd, <gripper-travel-Robotiq2F85()>));
+        robif2b_kg3_robotiq_gripper_update(&robot.gripper_<solver.runtime.id>);
+        motion_spec::runtime::require_driver(robot.gripper_<solver.runtime.id>_state.success, "<device.config_key>");
+        robot.gripper_<solver.runtime.id>_pos_rad =
+            <gripper-travel-Robotiq2F85()> * (robot.gripper_<solver.runtime.id>_state.pos_msr / 100.0);
+        // The interconnect route reports velocity as a percentage; scaling it needs the Kortex
+        // spec, so a model on this route thresholds the percentage.
+        robot.gripper_<solver.runtime.id>_vel_rads = robot.gripper_<solver.runtime.id>_state.vel_msr;
 >>
 
 // no bus transaction: hand over the scaled command, read the thread's last reading
-device-update-Robotiq2F85(solver, device, active_motion) ::= <<
-            gripper_<solver.runtime.id>_io.wire_cmd = static_cast\<std::uint8_t\>(std::lround(
-                255.0 * motion_spec::runtime::gripper_closed_fraction(
-                    gripper_<solver.runtime.id>_cmd, <gripper-travel-Robotiq2F85()>)));
-            const auto gripper_<solver.runtime.id>_msr = gripper_<solver.runtime.id>_io.sample.read();
-            motion_spec::io::require_fresh(gripper_<solver.runtime.id>_io.stale, gripper_<solver.runtime.id>_msr.seq, gripper_<solver.runtime.id>_msr.value.success, true, "<device.config_key>");
-            gripper_<solver.runtime.id>_pos_rad =
-                <gripper-travel-Robotiq2F85()> * (gripper_<solver.runtime.id>_msr.value.position_msr / 255.0);
-            gripper_<solver.runtime.id>_vel_rads =
-                <gripper-travel-Robotiq2F85()> * (gripper_<solver.runtime.id>_msr.value.velocity_counts_per_s / 255.0);
+device-update-Robotiq2F85(solver, device) ::= <<
+        robot.gripper_<solver.runtime.id>_io.wire_cmd = static_cast\<std::uint8_t\>(std::lround(
+            255.0 * motion_spec::runtime::gripper_closed_fraction(
+                robot.gripper_<solver.runtime.id>_cmd, <gripper-travel-Robotiq2F85()>)));
+        const auto gripper_<solver.runtime.id>_msr = robot.gripper_<solver.runtime.id>_io.sample.read();
+        motion_spec::io::require_fresh(robot.gripper_<solver.runtime.id>_io.stale, gripper_<solver.runtime.id>_msr.seq, gripper_<solver.runtime.id>_msr.value.success, true, "<device.config_key>");
+        robot.gripper_<solver.runtime.id>_pos_rad =
+            <gripper-travel-Robotiq2F85()> * (gripper_<solver.runtime.id>_msr.value.position_msr / 255.0);
+        robot.gripper_<solver.runtime.id>_vel_rads =
+            <gripper-travel-Robotiq2F85()> * (gripper_<solver.runtime.id>_msr.value.velocity_counts_per_s / 255.0);
 >>
 
-device-update-RobotiqFT300s(solver, device, active_motion) ::= <<
-            const auto ft_<device.drives>_msr = ft_<device.drives>_io.sample.read();
-            // The FT wrench is a world observation: annotate_runtime puts it in world_output, so
-            // world-state-block reads and tares it once per tick, in every state, whether or not
-            // the active motion consumes ext_force. A thread that stops advancing therefore
-            // freezes the tare and every consumer downstream of it, in any state -- so freshness
-            // is required for the whole run, not per motion.
-            motion_spec::io::require_fresh(
-                ft_<device.drives>_io.stale,
-                ft_<device.drives>_msr.seq,
-                ft_<device.drives>_msr.value.success,
-                true,
-                "<device.config_key>");
+device-update-RobotiqFT300s(solver, device) ::= <<
+        const auto ft_<device.drives>_msr = robot.ft_<device.drives>_io.sample.read();
+        // The FT wrench is a world observation: annotate_runtime puts it in world_output, so
+        // world-state-block reads and tares it once per tick, in every state, whether or not
+        // the active motion consumes ext_force. A thread that stops advancing therefore
+        // freezes the tare and every consumer downstream of it, in any state -- so freshness
+        // is required for the whole run, not per motion.
+        motion_spec::io::require_fresh(
+            robot.ft_<device.drives>_io.stale,
+            ft_<device.drives>_msr.seq,
+            ft_<device.drives>_msr.value.success,
+            true,
+            "<device.config_key>");
 >>
 
 device-shutdown-KinovaGen3(solver, device) ::= <<
     <robif2b-stop-kinova(solver.runtime.id)>
     <robif2b-shutdown-kinova(solver.runtime.id)>
-<device-disconnect-check({kinova_<solver.runtime.id>_state}, device.config_key)>
+<device-disconnect-check({robot.kinova_<solver.runtime.id>_state}, device.config_key)>
 >>
 
 device-shutdown-KinovaGen3-2F85(solver, device) ::= <<
-    robif2b_kg3_robotiq_gripper_stop(&gripper_<solver.runtime.id>);
+    robif2b_kg3_robotiq_gripper_stop(&robot.gripper_<solver.runtime.id>);
 <device-shutdown-KinovaGen3(solver, device)>
 >>
 
 // Join before the driver goes: a thread must not reach a connection that has been torn down.
 device-shutdown-Robotiq2F85(solver, device) ::= <<
-    gripper_<solver.runtime.id>_io.stop();
-    robif2b_robotiq_gripper_shutdown(&gripper_<solver.runtime.id>);
+    robot.gripper_<solver.runtime.id>_io.stop();
+    robif2b_robotiq_gripper_shutdown(&robot.gripper_<solver.runtime.id>);
 <device-disconnected(device.config_key)>
 >>
 
 device-shutdown-RobotiqFT300s(solver, device) ::= <<
-    if (ft_<device.drives>_configured) {
-        ft_<device.drives>_io.stop();
-        robif2b_robotiq_ft_shutdown(&ft_<device.drives>);
+    if (robot.ft_<device.drives>_configured) {
+        robot.ft_<device.drives>_io.stop();
+        robif2b_robotiq_ft_shutdown(&robot.ft_<device.drives>_driver);
     <device-disconnected(device.config_key)>
     \}
 >>
 
 robot-chain-KinovaGen3(solver) ::= <<
-<if(solver.runtime.owner)>    KDL::Chain chain_<solver.runtime.id>{};
-    if (!<solver.chain.namespace>::make_chain_<solver.chain.name>(world_tree_<solver.chain.tree>, &chain_<solver.runtime.id>)) {
+<if(solver.runtime.owner)>    if (!<solver.chain.namespace>::make_chain_<solver.chain.name>(world_tree_<solver.chain.tree>, &robot.chain_<solver.runtime.id>)) {
         std::cerr \<\< "make_chain_<solver.chain.name>() failed for runtime <solver.runtime.id>\n";
-        return 1;
+        return false;
     \}
 <endif>
 >>
 
 robot-assign-KinovaGen3(solver) ::= <<
     robot.<solver.id> = manipulator_robot{
-        .chain = &chain_<solver.runtime.id>,
+        .chain = &robot.chain_<solver.runtime.id>,
     };
 >>
 
@@ -548,17 +586,19 @@ robot-shutdown-KinovaGen3(solver) ::= <<
 app-chain-includes(has_serial_chain, resources, ros, cameras) ::= <<
 <if(has_serial_chain)>
 #include \<iostream\>
-#include "robot_config.hpp"<if(resources.device_kinds.("Robotiq2F85") || resources.device_kinds.("RobotiqFT300s"))>
-#include "device_io.hpp"<endif><endif>
+#include "robot_config.hpp"<endif>
 >>
 
-app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= <<
+app-args-check() ::= <<
     if (argc > 1) {
         std::cerr \<\< "[run] '" \<\< argv[1] \<\< "' is not an option here -- this program drives "
                   \<\< "hardware and takes none\n";
         return 1;
     }
-    const auto robot_config = motion_spec::config::load("<config_path>");
+>>
+
+app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= <<
+    robot.config = motion_spec::config::load("<config_path>");
 <serial_chain_solvers:{solver |
 
 <robot-state-init(solver)>
@@ -572,7 +612,10 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
 }; separator="\n">
 >>
 
-app-chain-post-setup(serial_chain_solvers, motions, agent_homes) ::= <<
+// Primed at configure, after every device is up: nothing resets a real robot.
+app-chain-post-setup(serial_chain_solvers, motions, agent_homes) ::= ""
+
+robot-prime(serial_chain_solvers) ::= <<
 <serial_chain_solvers:{solver | <if(solver.runtime.owner)><solver.devices:{device | <device-prime(solver, device)>}; separator=""><endif>}; separator="">
 >>
 
@@ -585,11 +628,11 @@ app-chain-provider-update(serial_chain_solvers) ::= <<
 >>
 
 // a stop-requested cycle must not reach the hardware: its staged command is a substitute
-app-chain-runtime-step(serial_chain_solvers, active_motion) ::= <<
-        if (!motion_spec::runtime::stop_requested()) {
-<serial_chain_solvers:{solver | <if(solver.runtime.owner)><solver.devices:{device | <device-update(solver, device, active_motion)>
+app-chain-runtime-step(serial_chain_solvers) ::= <<
+    if (!motion_spec::runtime::stop_requested()) {
+<serial_chain_solvers:{solver | <if(solver.runtime.owner)><solver.devices:{device | <device-update(solver, device)>
 }; separator=""><endif>}; separator="">
-        \}
+    \}
 >>
 
 device-telemetry-sample-impl ::= [
@@ -598,7 +641,7 @@ device-telemetry-sample-impl ::= [
 ]
 
 device-telemetry-sample-RobotiqFT300s(solver, device) ::= <<
-        { const auto health = ft_<device.drives>_io.sample.read(); _telemetry.device_sample(<device.health_index>, health.seq, health.value.success); \}
+        { const auto health = robot.ft_<device.drives>_io.sample.read(); _telemetry.device_sample(<device.health_index>, health.seq, health.value.success); \}
 >>
 
 app-chain-telemetry-sample(serial_chain_solvers) ::= <<
@@ -633,27 +676,27 @@ cmake-device-link-RobotiqFT300s() ::= <<
 >>
 
 robif2b-configure-kinova(side) ::= <<
-robif2b_kinova_gen3_configure(&kinova_<side>);
+robif2b_kinova_gen3_configure(&robot.kinova_<side>);
 >>
 
 robif2b-recover-kinova(side) ::= <<
-robif2b_kinova_gen3_recover(&kinova_<side>);
+robif2b_kinova_gen3_recover(&robot.kinova_<side>);
 >>
 
 robif2b-start-kinova(side) ::= <<
-robif2b_kinova_gen3_start(&kinova_<side>);
+robif2b_kinova_gen3_start(&robot.kinova_<side>);
 >>
 
 robif2b-update-kinova(side) ::= <<
-robif2b_kinova_gen3_update(&kinova_<side>);
+robif2b_kinova_gen3_update(&robot.kinova_<side>);
 >>
 
 robif2b-stop-kinova(side) ::= <<
-robif2b_kinova_gen3_stop(&kinova_<side>);
+robif2b_kinova_gen3_stop(&robot.kinova_<side>);
 >>
 
 robif2b-shutdown-kinova(side) ::= <<
-robif2b_kinova_gen3_shutdown(&kinova_<side>);
+robif2b_kinova_gen3_shutdown(&robot.kinova_<side>);
 >>
 
 app-chain-loop-reset(serial_chain_solvers, fsm) ::= ""

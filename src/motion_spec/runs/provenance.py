@@ -31,7 +31,6 @@ from rdf_utils.models.prov import (
     load_transformation_prov,
 )
 from rdf_utils.models.vocab import URI_AGN_TYPE_MOD_AGN, URI_PROV_EXT_TYPE_EXECUTION
-from rdf_utils.namespace import NS_MM_QUDT
 from rdflib import Dataset, Graph, Literal, URIRef
 from rdflib.namespace import DCTERMS, PROV, RDF, SDO, TIME
 from rdflib.term import Node
@@ -97,12 +96,39 @@ def built_executable(generated: Path) -> Path | None:
     return generation_file(graph, executable, generated.parent) if executable is not None else None
 
 
+def generation_header(generated: Path) -> Path:
+    """The frame-log header of the generation: the protobuf file its code generation wrote, where
+    its document locates it.
+
+    Raises:
+        RecordError: the generation's document records no header.
+    """
+    from motion_spec.telemetry.frame_log_pb import RecordError
+
+    document = generated / GENERATION_DOCUMENT
+    graph = read_generation_dataset(document)
+    header = graph.value(None, DCTERMS.format, MediaType.PROTOBUF.iri)
+    if header is None:
+        raise RecordError(document, "records no frame-log header")
+    return generation_file(graph, header, generated.parent)
+
+
+def run_frame_log(record: Graph, run: URIRef, generation: Path) -> tuple[URIRef, Path] | None:
+    """RUN's frame log as its RECORD states it: the protobuf file the run generated, its entity
+    and its file, found in GENERATION as `generation_file` finds it; None for a run recorded
+    without one."""
+    for log in record.subjects(DCTERMS.format, MediaType.PROTOBUF.iri):
+        if (log, PROV.wasGeneratedBy, run) in record:
+            return log, generation_file(record, log, generation)
+    return None
+
+
 @lru_cache(maxsize=64)
 def generation_model(generated: Path):
     """The model a generation was made from, as the RDF its tools wrote: the generation's one
     document, each graph and bundle a named graph, read as a `Model` for the `rdf_parser`
-    readers. Kept per generation, which no step changes once written; parsed apart from
-    `read_generation_dataset`'s shared copy, since a `Model` adds its derived graph.
+    readers over `read_generation_dataset`'s shared copy. Kept per generation, which no step
+    changes once written.
 
     Raises:
         ValueError: the generation has no document.
@@ -112,7 +138,7 @@ def generation_model(generated: Path):
     document = generated / GENERATION_DOCUMENT
     if not document.is_file():
         raise ValueError(f"{generated}: it has no generation document")
-    return Model(graph=parse_generation_dataset(document))
+    return Model(graph=read_generation_dataset(document))
 
 
 def kept_sources(provenance: Graph, generation: Path) -> dict[Path, Node]:
@@ -188,18 +214,14 @@ def run_process(graph: Graph, run: URIRef) -> URIRef | None:
     )
 
 
-def parse_generation_dataset(document: Path) -> Dataset:
-    """The generation document as a fresh dataset to edit; empty when it has not been written yet."""
-    dataset = Dataset(default_union=True)
-    if Path(document).is_file():
-        dataset.parse(document, format="json-ld")
-    return dataset
-
-
 @lru_cache(maxsize=64)
 def cached_generation_dataset(document: str, mtime_ns: int | None) -> Dataset:
-    """`parse_generation_dataset`, once per version of the file: MTIME_NS keys the version."""
-    return parse_generation_dataset(Path(document))
+    """The generation document parsed once per version of the file: MTIME_NS keys the version,
+    None when it has not been written yet and the dataset is empty."""
+    dataset = Dataset(default_union=True)
+    if mtime_ns is not None:
+        dataset.parse(document, format="json-ld")
+    return dataset
 
 
 def read_generation_dataset(document: Path) -> Dataset:
@@ -251,15 +273,17 @@ def record_code_generation(
     bundle: Graph,
     generation: Path,
     inputs: list[URIRef],
+    header: Path,
     written: list[Path],
     *,
     started: datetime,
     ended: datetime,
 ) -> None:
-    """The transformation that turned INPUTS, the IR and the FSM graph, into the controller
-    sources and the contract."""
+    """The transformation that turned INPUTS, the IR and the FSM graph, into the contract's
+    frame-log HEADER, a protobuf file, and the controller sources WRITTEN."""
     roots = {generation.resolve(): add_directory_location(bundle, generation)}
-    targets = [capture_file_prov(bundle, path, roots=roots) for path in written]
+    targets = [capture_file_prov(bundle, header, roots=roots, fmt=MediaType.PROTOBUF)]
+    targets += [capture_file_prov(bundle, path, roots=roots) for path in written]
     activity = load_transformation_prov(
         bundle, inputs, targets, add_package(bundle, "motion_spec"), started=started, ended=ended
     )
@@ -272,7 +296,10 @@ def record_build(
     """The transformation that compiled the generated sources into the controller executable,
     in a bundle of its own in the generation's document."""
     document = generated / GENERATION_DOCUMENT
-    dataset = parse_generation_dataset(document)
+    # a fresh copy: the shared one is never edited
+    dataset = Dataset(default_union=True)
+    if document.is_file():
+        dataset.parse(document, format="json-ld")
     # sources from any tool, as long as they are in the controller tree
     sources = {
         entity
@@ -292,60 +319,22 @@ def record_build(
     )
 
 
-def record_derivations(
-    derivations: list, derived: Graph, authored: list[Graph], activity: URIRef
-) -> None:
-    """Declare in DERIVED what IR generation added: every derived entity of DERIVATIONS, with what
-    it is and what it is computed from, and every node it materialized there.
-
-    A frame-log slot names its value by IRI, and most of those values have no node in the
-    AUTHORED graphs; without this a run graph could make no statement about them. ACTIVITY is the
-    IR's generation, as the generation document names it.
-    """
-    materialized = set(derived.subjects())
-    for entry in derivations:
-        add_derivation(derived, entry, activity)
-    for subject in materialized:
-        if isinstance(subject, URIRef) and not any(
-            (subject, None, None) in graph for graph in authored
-        ):
-            add_entity(derived, subject)
-            derived.add((subject, PROV.wasGeneratedBy, activity))
-
-
-def add_derivation(graph: Graph, entry: dict, activity: URIRef) -> None:
-    """Declare in GRAPH the derived entity ENTRY of the IR's provenance describes: generated by
-    ACTIVITY, its types, what it specializes or is derived from, and its quantity kind and unit."""
-    node = URIRef(entry["uri"])
-    add_entity(graph, node)
-    graph.add((node, PROV.wasGeneratedBy, activity))
-    for type_ in entry["types"]:
-        graph.add((node, RDF.type, URIRef(type_)))
-    if entry["relation"] == "specializationOf":
-        add_entity(graph, URIRef(entry["parent"]))
-        graph.add((node, PROV.specializationOf, URIRef(entry["parent"])))
-    sources = entry.get("sources") or (
-        [entry["parent"]] if entry["relation"] == "wasDerivedFrom" else []
-    )
-    for source in sources:
-        add_entity(graph, URIRef(source))
-        graph.add((node, PROV.wasDerivedFrom, URIRef(source)))
-    if entry.get("kind"):
-        graph.add((node, RDF.type, NS_MM_QUDT["Quantity"]))
-        graph.add((node, NS_MM_QUDT["hasQuantityKind"], URIRef(entry["kind"])))
-    if entry.get("unit"):
-        graph.add((node, NS_MM_QUDT["unit"], URIRef(entry["unit"])))
-
-
 def record_run_file(
-    bundle: Graph, run: URIRef, generation: Path, path: Path, *, generated: bool
+    bundle: Graph,
+    run: URIRef,
+    generation: Path,
+    path: Path,
+    *,
+    generated: bool,
+    fmt: MediaType | None = None,
 ) -> URIRef:
     """Add to BUNDLE the file at PATH, with its hash, as an entity RUN used, or GENERATED, located
     under the GENERATION directory when it is in it, and return the entity. A qualified usage is
     at the time it is recorded, when the run uses the file; a qualified generation at the file's
-    modification time, when its writing completed."""
+    modification time, when its writing completed. FMT is its media type when its extension does
+    not give it."""
     roots = {generation.resolve(): add_directory_location(bundle, generation)}
-    entity = capture_file_prov(bundle, path, roots=roots)
+    entity = capture_file_prov(bundle, path, roots=roots, fmt=fmt)
     # not blank, see add_delegation
     qualified = URIRef(uuid4().urn)
     if generated:
@@ -492,19 +481,22 @@ def run_outputs(run_dir: Path) -> list[Path]:
     return [path for path in paths if path is not None]
 
 
-def run_generation(run_dir: Path) -> Path | None:
+def run_generation(run_dir: Path, graph: Graph | None = None) -> Path | None:
     """The generation directory of the run in RUN_DIR: the one whose provenance the run's
     document names for the executable the run used, found as `generation_file` finds it from
     the generation the run is in; None before motion-spec has recorded the run.
+
+    GRAPH is the run's document when the caller has already read it, as a union of its graphs.
 
     Raises:
         ValueError: the run's document names the generation's record but not where it is.
     """
     run = rec_run(run_dir)
-    graph = run.store.load(run.id)
     if graph is None:
-        return None
-    graph.default_union = True
+        graph = run.store.load(run.id)
+        if graph is None:
+            return None
+        graph.default_union = True
     for used in graph.objects(run.node, PROV.used):
         for record in graph.objects(used, PROV.has_provenance):
             location = graph.value(record, PROV.atLocation)

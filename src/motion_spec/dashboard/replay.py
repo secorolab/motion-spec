@@ -17,7 +17,7 @@ from motion_spec.runs.provenance import (
     read_generation_dataset,
     run_generation,
 )
-from motion_spec.runs.replay import resolve_run, validate_header
+from motion_spec.runs.replay import resolve_run
 from motion_spec.telemetry import frame_log_pb
 from motion_spec.telemetry.frame_log_pb import RecordError, read_health
 
@@ -300,7 +300,7 @@ def replay_metadata(run_dir: Path) -> dict:
             for slot in motion.monitors
         },
         "videos": [path.stem for path in (run_dir / "logs").glob("*.mp4")],
-        "header": validate_header(log, contract),
+        "header": {"schema_hash": contract.header.schema_hash},
         "health": health,
         "pending": pending,
     }

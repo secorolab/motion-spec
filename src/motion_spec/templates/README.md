@@ -36,7 +36,7 @@ table that differs per backend lives in the backend group, beside the rules it n
 emit something need a rule.
 
 **Sections the spec does not use are not rendered.** Runtime classes and overloads are gated on
-`uses` (controller kinds, operators, `CompositeError`), which codegen derives from the IR.
+`computation.uses` (controller kinds, operators, `CompositeError`), which `generate_ir` states.
 
 ## Layout
 
@@ -44,25 +44,26 @@ Folders follow the IR sections.
 
 | folder | group | holds |
 |---|---|---|
-| `entry/` | `program.stg` | `main_source`, `algorithm_data_header`, shared hook defaults |
-| | `motion.stg` | `motion_header` |
+| `entry/` | `program.stg` | `main_source` (orchestration only), `algorithm_data_header` |
+| | `robot.stg` | `robot_header`: `robot_io`, every resource's state and config reads, the world model's setup and wiring, and the setup, configure, read, write, step and shutdown functions; shared hook defaults |
+| | `motion.stg` | `motion_header`, with the motion's FSM step function |
 | | `telemetry.stg` | `frame_layout.h`, the frame-log and shared-memory writer, model samples |
 | | `build.stg` | `cmake_project`, `robot_config.hpp` |
-| | `runtime.stg` | `runtime_header`: the loop core, then each section's runtime the spec uses |
+| | `runtime.stg` | `runtime_header`: the loop core, then each section's runtime the spec uses, and the run's sampling draws |
 | `resources/` | `serial_chain.stg` | Vereshchagin/RNE solver state, init, run stages, outputs |
 | | `world.stg` | the world model every chain reads its poses from |
-| | `mobile_base.stg` | the hddc2b platform cycle and its runtime constants |
+| | `mobile_base.stg` | the hddc2b platform state and cycle (rendered into `robot.hpp`) and its runtime constants |
 | `computation/` | `values.stg` | access expressions, data members, saturation, lookups |
 | | `functions.stg` | function library: trajectories, geometry, expression operators |
 | | `controllers.stg` | controller classes, state, tuning, per-tick call |
 | | `monitors.stg` | conditions, edges, flags |
 | | `poses.stg` | pose composition: rotation, position, deltas |
-| `coordination/` | `fsm.stg` | FSM dispatch and per-state step functions |
+| `coordination/` | `fsm.stg` | `coordination_header`: FSM dispatch, state tracking, event recording; per-state step functions |
 | | `motion.stg` | schedules, motion cycle, chain and device members |
-| `communication/` | `ros.stg` | the ROS node, executor, publishers, per-cycle tick |
+| `communication/` | `ros.stg` | `ros_header`: the ROS node, executor, publishers, per-cycle tick, shutdown |
 | `backend/mj_kdl/` | `main.stg` | root: imports `robot.stg`, then the entry groups |
 | | `robot.stg` | MuJoCo+KDL robot, camera, simulated mobile base |
 | `backend/robif2b/` | `main.stg` | root: imports `robot.stg`, `kelo.stg`, then the entry groups |
 | | `robot.stg` | robif2b robot; imports `devices.stg` |
-| | `devices.stg` | bound devices |
+| | `devices.stg` | bound serial devices' threads and handoffs (rendered into `robot.hpp`) |
 | | `kelo.stg` | KELO mobile base over EtherCAT |

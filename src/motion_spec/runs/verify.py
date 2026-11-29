@@ -16,12 +16,12 @@ from motion_spec.runs.provenance import (
     GENERATION_DOCUMENT,
     PROVENANCE_DIR,
     generation_file,
+    generation_header,
     rec_run,
     run_generation,
 )
-from motion_spec.telemetry.frame_log_pb import HEADER_FILE, RecordError
+from motion_spec.telemetry.frame_log_pb import RecordError
 
-FRAME_LOG = "logs/frame_log.pb"
 PROV_TYPES = (PROV.Entity, PROV.Activity, PROV.Agent)
 PROV_SHAPES = {URL_MM_PROV_SHACL: "turtle", URL_MM_PROV_EXT_SHACL: "turtle"}
 
@@ -53,10 +53,12 @@ def verify_run(run_dir: Path | str) -> Path:
     provenance_path = generated / GENERATION_DOCUMENT
     recorded_run = rec_run(run_dir)
     rec_path = FileStore(run_dir / PROVENANCE_DIR).path(recorded_run.id)
-    required = (generated / "contract" / HEADER_FILE, provenance_path, rec_path)
-    errors = [f"{path}: missing" for path in required if not path.is_file()]
+    errors = [f"{path}: missing" for path in (provenance_path, rec_path) if not path.is_file()]
     if errors:
         raise RecordError(run_dir, *errors)
+    header = generation_header(generated)
+    if not header.is_file():
+        raise RecordError(run_dir, f"{header}: missing")
 
     provenance = generation_provenance(provenance_path)
     rec = parse_rdf(rdflib.Dataset(default_union=True), rec_path)

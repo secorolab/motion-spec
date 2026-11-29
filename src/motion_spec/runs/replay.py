@@ -5,45 +5,40 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from motion_spec.runs.provenance import run_outputs
-from motion_spec.runs.verify import FRAME_LOG, verify_run
+from motion_spec.runs.provenance import generation_header, rec_run, run_frame_log
+from motion_spec.runs.verify import verify_run
 from motion_spec.telemetry import frame_log_pb
 from motion_spec.telemetry.frame_log_pb import RecordError
 
 
 def resolve_run(path: Path | str) -> tuple[Path, Path, frame_log_pb.LogContract]:
-    """A run directory or frame log PATH as (run directory, frame log, the log's contract).
+    """A run directory or frame log PATH as (run directory, frame log, the log's contract): a run
+    directory's log is the one its record states the run generated.
 
     Raises:
-        RecordError: the run has no frame log -- by choice when its provenance records the
-            files it generated and the log is not among them.
+        RecordError: the run directory has no record, its record states no frame log, or the
+            log is not where the record locates it.
     """
     input_path = Path(path)
     if not input_path.exists():
         raise RecordError(input_path, "does not exist")
     if input_path.is_dir():
         run_dir = input_path
+        run = rec_run(run_dir)
+        record = run.store.load(run.id)
+        if record is None:
+            raise RecordError(run_dir, "the run has no record")
+        record.default_union = True
+        recorded_log = run_frame_log(record, run.node, run_dir.resolve().parents[1])
+        if recorded_log is None:
+            raise RecordError(run_dir, "the run recorded no frame log")
+        _entity, log_path = recorded_log
+        if not log_path.exists():
+            raise RecordError(log_path, "missing frame log")
     else:
         run_dir = input_path.parent.parent if input_path.parent.name == "logs" else input_path.parent
-    log_path = run_dir / FRAME_LOG if input_path.is_dir() else input_path
-    if not log_path.exists():
-        outputs = run_outputs(run_dir)
-        if outputs and log_path.resolve() not in [output.resolve() for output in outputs]:
-            raise RecordError(run_dir, "the run recorded no frame log")
-        raise RecordError(log_path, "missing frame log")
+        log_path = input_path
     return run_dir, log_path, frame_log_pb.read_contract(log_path)
-
-
-def validate_header(log_path: Path | str, contract: frame_log_pb.LogContract) -> dict:
-    """The log states its own identity, so there is nothing left to cross-check it against.
-
-    A mismatch used to mean the log and schema.json had drifted apart; with the contract
-    inside the log that class of error cannot arise. What can still fail is a log written by
-    a runtime older than the embedded descriptor, which read_contract rejects.
-    """
-    if not contract.header.schema_hash:
-        raise RecordError(log_path, "frame log header carries no schema hash")
-    return {"schema_hash": contract.header.schema_hash}
 
 
 def verify_recording(path: Path | str) -> int:
@@ -54,8 +49,7 @@ def verify_recording(path: Path | str) -> int:
             than its generation's, or the log holds other than the frames the writer reported.
     """
     run_dir, log_path, contract = resolve_run(path)
-    validate_header(log_path, contract)
-    header_path = verify_run(run_dir) / "generated" / "contract" / frame_log_pb.HEADER_FILE
+    header_path = generation_header(verify_run(run_dir) / "generated")
     expected = frame_log_pb.read_contract(header_path).header.schema_hash
     if contract.header.schema_hash != expected:
         raise RecordError(
@@ -76,13 +70,11 @@ def verify_recording(path: Path | str) -> int:
 
 def decode_frames(log_path: Path | str) -> list[dict]:
     _, log_path, contract = resolve_run(log_path)
-    validate_header(log_path, contract)
     return list(frame_log_pb.frame_records(log_path, contract))
 
 
 def summarize(log_path: Path | str) -> str:
     run_dir, log_path, contract = resolve_run(log_path)
-    meta = validate_header(log_path, contract)
     count = 0
     last = None
     periods = []
@@ -102,7 +94,7 @@ def summarize(log_path: Path | str) -> str:
         f"log         {log_path}",
         f"run         {run_dir}",
         f"frames      {count}",
-        f"schema      {meta['schema_hash']}",
+        f"schema      {contract.header.schema_hash}",
         f"final state {final_name}",
     ]
     if frame_log_pb.tail_is_partial(log_path):

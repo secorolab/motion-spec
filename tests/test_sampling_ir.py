@@ -4,6 +4,9 @@
 
 """What the controller draws at startup, and the two ways the scene and the draw disagree."""
 
+import shutil
+from types import SimpleNamespace
+
 import pytest
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.vocab import (
@@ -15,8 +18,12 @@ from rdf_utils.models.vocab import (
     URI_DISTRIB_TYPE_UNIFORM,
     URI_GEOM_TYPE_VECTOR_XYZ,
 )
-from rdflib import Dataset
+from rdflib import Dataset, URIRef
+from scene_dsl.langs import scenex_metamodel
+from scene_dsl.rdf.scenex import create_scenex_model_graph
+from support import EXAMPLES
 
+from motion_spec.rdf_parser.agents import segment_index, world_trees
 from motion_spec.rdf_parser.model import Model
 from motion_spec.rdf_parser.sampling import sampled_quantities
 
@@ -126,3 +133,26 @@ def test_a_frame_drawn_and_placed_by_anything_but_exactly_one_source_is_an_error
             Model(graph=graph, namespaces=(NS,)),
             [{"name": "arm", "cpp_name": "arm", "unplaced_frames": unplaced}],
         )
+
+
+def test_a_drawn_frame_is_a_segment_a_motion_can_read(tmp_path) -> None:
+    """The run adds a drawn frame to its tree at start, so generation finds it there: the
+    pick_and_place scene with its pick spot drawn instead of placed."""
+    for name in ("01_pick_and_place", "common"):
+        shutil.copytree(EXAMPLES["pick_and_place"].parent / name, tmp_path / name)
+    path = tmp_path / "01_pick_and_place" / "pick_and_place.scenex"
+    authored = path.read_text()
+    path.write_text(authored.replace("xyz: (0.50, 0.0, 0.04) m", "xyz: sample <cube-start> m"))
+    model = SimpleNamespace(graph=Dataset(default_union=True), cache={}, scene_headers={})
+    document = model.graph.graph(URIRef(path.as_uri()))
+    document += create_scenex_model_graph(scenex_metamodel().model_from_file(path))
+    [drawn] = [
+        frame
+        for tree in world_trees(model)
+        for frame in tree["unplaced_frames"]
+        if frame["iri"].endswith("/pick_spot")
+    ]
+
+    segment_by_iri, _segment_by_joint = segment_index(model)
+
+    assert segment_by_iri[drawn["iri"]] == drawn["name"]

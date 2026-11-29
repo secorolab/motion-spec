@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import os
 import socket
-import tomllib
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -55,14 +54,15 @@ def probe_devices(generation_dir: Path) -> dict:
     All of them at the same time. Every unanswered address costs its own connect timeout, and
     waiting them out one after another is how a refusal takes as long as the robot has ports.
     """
-    from motion_spec.rdf_parser.deployment import platform_facts
+    from motion_spec.rdf_parser.deployment import platform_config, platform_facts
     from motion_spec.runs.provenance import generation_model
 
-    config = platform_facts(generation_model(Path(generation_dir) / "generated").graph)["config"]
+    model = generation_model(Path(generation_dir) / "generated")
+    config = platform_facts(model)["config"]
     if not config:
         return {"devices": [], "config": None}
     toml_path = Path(config)
-    found = list(endpoints(tomllib.loads(toml_path.read_text()), ""))
+    found = list(endpoints(platform_config(model), ""))
     # flat: a probe waiting on another in the same pool can deadlock it
     jobs = [
         (endpoint, port)

@@ -120,12 +120,14 @@ ros-io-members(ros) ::= <<
     std::mutex ros_context_id_mutex;
     std::array\<std::uint8_t, 16\> ros_context_id{};
 <endif>
+    std::array\<std::uint8_t, 16\> scenario_context_id{};
 <endif>
 <if(ros.action_server)>
     rclcpp_action::Server\<motion_spec::ros::ServedAction\>::SharedPtr goal_server = nullptr;
     std::mutex goal_mutex;
     std::shared_ptr\<motion_spec::ros::ServedGoalHandle\> staged_goal = nullptr;
     std::atomic\<bool\> goal_taken{false\};
+    std::shared_ptr\<motion_spec::ros::ServedGoalHandle\> active_goal = nullptr;
 <endif>
 <ros.publishers:{p |     std::shared_ptr\<realtime_tools::RealtimePublisher\<<p.cpp_type>\>\> <p.pub_id> = nullptr;
     <p.cpp_type> <p.pub_id>_msg{\};}; separator="\n">
@@ -392,10 +394,10 @@ ros-spin-start() ::= <<
 ros-joint-states-setup(ros) ::= <<
 <if(ros.joint_states)>
     {
-        // Named, not a literal: `section` returns a reference into robot_config, and gcc reads a
+        // Named, not a literal: `section` returns a reference into robot.config, and gcc reads a
         // temporary argument as the thing the reference could dangle to.
         const std::string _js_key = "<ros.joint_states.config_key>";
-        const toml::table &_js_cfg = motion_spec::config::section(robot_config, _js_key);
+        const toml::table &_js_cfg = motion_spec::config::section(robot.config, _js_key);
         robot.joint_states_divider =
             motion_spec::ros::publish_divider(_js_cfg["rate"].value_or(0.0));
         robot.joint_states_msg.name = {
@@ -422,51 +424,51 @@ ros-tf-setup(ros, resources) ::= <<
 <if(ros.tf)>
     {
         const std::string _tf_key = "<ros.tf.config_key>";
-        const toml::table &_tf_cfg = motion_spec::config::section(robot_config, _tf_key);
+        const toml::table &_tf_cfg = motion_spec::config::section(robot.config, _tf_key);
         robot.tf_divider = motion_spec::ros::publish_divider(_tf_cfg["rate"].value_or(0.0));
         // The trees the driven chains stand in and those of the free roots the program measures;
         // a tree perception places is its publisher's.
         std::vector\<int\> _tf_trees;
-<resources.by_kind.serial_chain:{solver |<if(solver.runtime.owner)>        _tf_trees.push_back(world.tree_of(robot.<solver.id>.world_root));
+<resources.by_kind.serial_chain:{solver |<if(solver.runtime.owner)>        _tf_trees.push_back(robot.world->tree_of(robot.<solver.id>.world_root));
 <endif>}>
-<ros.tf.free_roots:{name |         _tf_trees.push_back(world.tree_of(world.index_of("<name>")));}; separator="\n">
+<ros.tf.free_roots:{name |         _tf_trees.push_back(robot.world->tree_of(robot.world->index_of("<name>")));}; separator="\n">
         // A free root hangs from the anchor at the pose its provider bound; every placed root
         // stands on the anchor already.
 <ros.tf.free_roots:{name |         {
             geometry_msgs::msg::TransformStamped t;
             t.header.frame_id = "<ros.tf.anchor>";
             t.child_frame_id = "<name>";
-            robot.tf_roots.push_back(world.index_of("<name>"));
+            robot.tf_roots.push_back(robot.world->index_of("<name>"));
             robot.tf_msg.transforms.push_back(t);
         \}}; separator="\n">
         // Perception places what the run observes; the tree stops above each such frame.
-        std::vector\<char\> _tf_observed(world.count(), 0);
+        std::vector\<char\> _tf_observed(robot.world->count(), 0);
 <ros.tf.observed:{name |         {
-            const int observed = world.index_of("<name>");
+            const int observed = robot.world->index_of("<name>");
             if (observed \< 0) {
                 std::cerr \<\< "[world] no segment is named '<name>'" \<\< std::endl;
-                return 1;
+                return false;
             \}
             _tf_observed[observed] = 1;
         \}}; separator="\n">
         tf2_msgs::msg::TFMessage _tf_static;
-        for (int i = 0; i \< world.count(); ++i) {
-            const int parent = world.parent_of(i);
+        for (int i = 0; i \< robot.world->count(); ++i) {
+            const int parent = robot.world->parent_of(i);
             if (parent >= 0 && _tf_observed[parent]) {
                 _tf_observed[i] = 1;
             \}
-            if (parent \< 0 || _tf_observed[i] || std::find(_tf_trees.begin(), _tf_trees.end(), world.tree_of(i)) == _tf_trees.end()) {
+            if (parent \< 0 || _tf_observed[i] || std::find(_tf_trees.begin(), _tf_trees.end(), robot.world->tree_of(i)) == _tf_trees.end()) {
                 continue;
             \}
             geometry_msgs::msg::TransformStamped t;
-            t.header.frame_id = world.name_of(parent);
-            t.child_frame_id = world.name_of(i);
-            if (world.moving(i)) {
+            t.header.frame_id = robot.world->name_of(parent);
+            t.child_frame_id = robot.world->name_of(i);
+            if (robot.world->moving(i)) {
                 robot.tf_moving.push_back(i);
                 robot.tf_msg.transforms.push_back(t);
             \} else {
                 t.header.stamp = robot.stamp_now();
-                motion_spec::ros::write_transform(world.local_pose(i), t.transform);
+                motion_spec::ros::write_transform(robot.world->local_pose(i), t.transform);
                 _tf_static.transforms.push_back(t);
             \}
         \}
@@ -485,7 +487,7 @@ ros-clock-setup(ros) ::= <<
 <if(ros.clock)>
     {
         const std::string _clk_key = "<ros.clock.config_key>";
-        const toml::table &_clk_cfg = motion_spec::config::section(robot_config, _clk_key);
+        const toml::table &_clk_cfg = motion_spec::config::section(robot.config, _clk_key);
         robot.clock_divider = motion_spec::ros::publish_divider(_clk_cfg["rate"].value_or(0.0));
         // ClockQoS: best-effort keep-last-1, so a late subscriber reads now, not a stale queue.
         robot.clock_pub =
@@ -502,7 +504,7 @@ ros-publish-tick(coordination, communication, views) ::= <<
 <if(communication.ros.scenario_context_id)>
 <if(!communication.ros.action_server)>
         if (robot.ros_context_id_mutex.try_lock()) {
-            _scenario_context_id = robot.ros_context_id;
+            robot.scenario_context_id = robot.ros_context_id;
             robot.ros_context_id_mutex.unlock();
         \}
 <endif>
@@ -525,7 +527,7 @@ ros-standing-tick(ros, views) ::= <<
 }>}>
 <s.fields:{f |             robot.<s.pub_id>_msg.<f.path> = <access-expr(f.ref, views)>;}; separator="\n">
 <s.auto_time:{p |             robot.<s.pub_id>_msg.<p> = robot.stamp_now();}; separator="\n">
-<s.auto_context_id:{p |             robot.<s.pub_id>_msg.<p>.uuid = _scenario_context_id;}; separator="\n">
+<s.auto_context_id:{p |             robot.<s.pub_id>_msg.<p>.uuid = robot.scenario_context_id;}; separator="\n">
             robot.<s.pub_id>->try_publish(robot.<s.pub_id>_msg);
         \}}; separator="\n">
 >>
@@ -594,10 +596,10 @@ standing-payload-Transform(s) ::= <<
 ros-goal-take-tick(server) ::= <<
         if (robot.goal_mutex.try_lock()) {
             if (robot.staged_goal) {
-                _active_goal = robot.staged_goal;
+                robot.active_goal = robot.staged_goal;
                 robot.staged_goal.reset();
                 data.<server.status_id> = action_msgs::msg::GoalStatus::STATUS_EXECUTING;
-<server.goal_context_id:{p |                 _scenario_context_id = _active_goal->get_goal()-><p>.uuid;}; separator="\n">
+<server.goal_context_id:{p |                 robot.scenario_context_id = robot.active_goal->get_goal()-><p>.uuid;}; separator="\n">
             \}
             robot.goal_mutex.unlock();
         \}
@@ -607,7 +609,7 @@ ros-goal-take-tick(server) ::= <<
 
 ros-goal-result-own(server) ::= <<
 <server.result_auto_time:{p | _result-><p> = robot.stamp_now();}; separator="\n">
-<server.result_auto_context_id:{p | _result-><p>.uuid = _scenario_context_id;}; separator="\n">
+<server.result_auto_context_id:{p | _result-><p>.uuid = robot.scenario_context_id;}; separator="\n">
 >>
 
 // stopping early states nothing the model authored: fields keep their message defaults
@@ -617,14 +619,6 @@ auto _result = std::make_shared\<<server.result_cpp_type>\>();
 <ros-goal-result-own(server)>
 >>
 
-ros-publish-tick-locals(ros) ::= <<
-<if(ros.scenario_context_id)>
-    std::array\<std::uint8_t, 16\> _scenario_context_id{};
-<endif>
-<if(ros.action_server)>
-    std::shared_ptr\<motion_spec::ros::ServedGoalHandle\> _active_goal = nullptr;
-<endif>
->>
 
 // rides the event, not the constraint: one message per event, carrying the FSM's declared IRI
 
@@ -633,7 +627,7 @@ ros-monitor-announce(monitor, event) ::= <<
             robot.<monitor.ros.pub_id>_msg.<monitor.ros.occurrence_path> =
                 <monitor.ros.occurrence_namespace>::EVENT_URIS[<monitor.ros.occurrence_namespace>::<event>];
 <monitor.ros.auto_time:{p |             robot.<monitor.ros.pub_id>_msg.<p> = robot.stamp_now();}; separator="\n">
-<monitor.ros.auto_context_id:{p |             robot.<monitor.ros.pub_id>_msg.<p>.uuid = _scenario_context_id;}; separator="\n">
+<monitor.ros.auto_context_id:{p |             robot.<monitor.ros.pub_id>_msg.<p>.uuid = robot.scenario_context_id;}; separator="\n">
             robot.<monitor.ros.pub_id>->try_publish(robot.<monitor.ros.pub_id>_msg);
         \}
 >>
@@ -645,18 +639,18 @@ answer-condition(monitor) ::= <<
 
 // answered once on reaching this state; an accepted cancel reports CANCELED whatever the model says
 ros-monitor-answer(motion, monitor) ::= <<
-        if (_active_goal && <motion.id>_state_instance.active
+        if (robot.active_goal && <motion.id>_state_instance.active
                 && <answer-condition(monitor)>) {
             auto _result = std::make_shared\<<monitor.answer.result_cpp_type>\>();
 <monitor.answer.fields:{f |             _result-><f.path> = <f.cpp_value>;}; separator="\n">
 <monitor.answer.auto_time:{p |             _result-><p> = robot.stamp_now();}; separator="\n">
-<monitor.answer.auto_context_id:{p |             _result-><p>.uuid = _scenario_context_id;}; separator="\n">
-            if (_active_goal->is_canceling()) {
-                _active_goal->canceled(_result);
+<monitor.answer.auto_context_id:{p |             _result-><p>.uuid = robot.scenario_context_id;}; separator="\n">
+            if (robot.active_goal->is_canceling()) {
+                robot.active_goal->canceled(_result);
             \} else {
-                _active_goal-><monitor.answer.method>(_result);
+                robot.active_goal-><monitor.answer.method>(_result);
             \}
-            _active_goal.reset();
+            robot.active_goal.reset();
         \}
 >>
 
@@ -683,7 +677,7 @@ ros-monitor-publish(motion, monitor) ::= <<
 <endif>
             if (_authored) {
 <monitor.ros.auto_time:{p |                 robot.<monitor.ros.pub_id>_msg.<p> = robot.stamp_now();}; separator="\n">
-<monitor.ros.auto_context_id:{p |                 robot.<monitor.ros.pub_id>_msg.<p>.uuid = _scenario_context_id;}; separator="\n">
+<monitor.ros.auto_context_id:{p |                 robot.<monitor.ros.pub_id>_msg.<p>.uuid = robot.scenario_context_id;}; separator="\n">
                 robot.<monitor.ros.pub_id>->try_publish(robot.<monitor.ros.pub_id>_msg);
             \}
         \}
@@ -737,16 +731,16 @@ ros-clock-tick(ros) ::= <<
 
 ros-shutdown(ros) ::= <<
 <if(ros.action_server)>
-    if (_active_goal && _active_goal->is_active()) {
+    if (robot.active_goal && robot.active_goal->is_active()) {
         // Stopping before the end state: the run never reached what the model calls done.
         <ros-goal-result-unset(ros.action_server)>
-        if (_active_goal->is_canceling()) {
-            _active_goal->canceled(_result);
+        if (robot.active_goal->is_canceling()) {
+            robot.active_goal->canceled(_result);
         \} else {
-            _active_goal->abort(_result);
+            robot.active_goal->abort(_result);
         \}
     \}
-    _active_goal.reset();
+    robot.active_goal.reset();
 <endif>
     if (robot.ros_executor) {
         robot.ros_executor->cancel();
@@ -771,4 +765,45 @@ ros-shutdown(ros) ::= <<
     robot.ros_executor.reset();
     robot.ros_node.reset();
     rclcpp::shutdown();
+>>
+
+// The program's ROS side: the node and everything it serves, the per-cycle publishing, and the
+// shutdown. Rendered without ROS too, then holding nothing.
+ros_header(configuration, resources, composition, computation, coordination, communication) ::= <<
+#pragma once
+
+#include "robot.hpp"
+<if(communication.ros)>
+<coordination.motions:{motion | <motion-include(motion)>}; separator="\n">
+
+inline void ros_setup(robot_io &robot, int argc, char **argv) {
+<ros-setup(communication.ros)>
+}
+
+inline bool ros_start(robot_io &robot) {
+<ros-joint-states-setup(communication.ros)>
+<ros-clock-setup(communication.ros)>
+<ros-tf-setup(communication.ros, resources)>
+<ros-spin-start()>
+    return true;
+}
+
+inline void ros_stop_before_loop(robot_io &robot) {
+    <ros-stop-before-loop(communication.ros)>
+}
+<if(communication.ros.action_server)>
+
+inline void ros_take_goal(robot_io &robot, algorithm_data &data) {
+<ros-goal-take-tick(communication.ros.action_server)>
+}
+<endif>
+
+inline void ros_publish([[maybe_unused]] robot_io &robot, [[maybe_unused]] algorithm_data &data, [[maybe_unused]] int _step<motion-state-params(coordination.motions)>) {
+<ros-publish-tick(coordination, communication, computation.views)>
+}
+
+inline void ros_shutdown(robot_io &robot) {
+<ros-shutdown(communication.ros)>
+}
+<endif>
 >>

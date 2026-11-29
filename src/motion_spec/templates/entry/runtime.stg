@@ -9,8 +9,13 @@ import "../resources/mobile_base.stg"
 import "../computation/functions.stg"
 import "../computation/monitors.stg"
 
-runtime_header(resources, configuration, computation) ::= <<
+runtime_header(resources, configuration, computation, composition) ::= <<
 #pragma once
+<if(composition.sampling)>
+
+#include "robot_config.hpp"
+#include \<random\>
+<endif>
 
 #include \<cassert\>
 #include \<algorithm\>
@@ -142,5 +147,31 @@ inline void sleep_until_next(timespec &next, long period_ns) {
 
 <endif><function-runtime(computation.uses)><monitor-runtime(computation.uses)><if(resources.by_kind.mobile_base)>
 
-<mobile-base-runtime(resources.by_kind.mobile_base)><endif><\n>}  // namespace motion_spec::runtime
+<mobile-base-runtime(resources.by_kind.mobile_base)><endif><if(composition.sampling)>
+
+<sampling-draws(composition.sampling, configuration.platform.config)><endif><\n>}  // namespace motion_spec::runtime
+>>
+
+// Drawn once, before anything reads them. A draw is scaled to SI here, so the program sees the
+// quantity as it sees an authored one.
+sampling-draws(sampling, config_path) ::= <<
+struct SamplingDraws {
+    std::uint64_t seed = 0;
+    std::int64_t drawn_at_ns = 0;
+<sampling:{s |     double <s.id>_draw[<s.size>] = {\};}; separator="\n">
+};
+
+inline SamplingDraws draw_sampling() {
+    SamplingDraws draws;
+    draws.seed = motion_spec::config::sampling_seed("<config_path>");
+    std::mt19937_64 sampling_rng(draws.seed);
+    draws.drawn_at_ns = std::chrono::duration_cast\<std::chrono::nanoseconds\>(
+        std::chrono::system_clock::now().time_since_epoch()).count();
+<sampling:{s | <sampling-draw(s)>}; separator="\n">
+    return draws;
+}
+>>
+
+sampling-draw(s) ::= <<
+<s.components:{c |     draws.<s.id>_draw[<i0>] = <s.scale> * std::<s.dist>_distribution\<double\>(<c.a>, <c.b>)(sampling_rng);}; separator="\n">
 >>

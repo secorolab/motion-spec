@@ -9,7 +9,6 @@ import pytest
 from rdf_utils.models.prov import get_file_path, get_py_pkg_info
 from rdf_utils.models.vocab import URI_PROV_EXT_TYPE_TRANSFORMATION
 from rdf_utils.resolver import install_resolver
-from rdflib import Dataset
 from rdflib.namespace import DCTERMS, PROV, RDF
 from rec.provenance import RUN_BASE
 from support import EXAMPLES
@@ -21,7 +20,7 @@ from motion_spec.runs.provenance import (
     read_generation_dataset,
     rec_run,
 )
-from motion_spec.runs.replay import decode_frames, summarize, validate_header
+from motion_spec.runs.replay import decode_frames, summarize
 from motion_spec.runs.runner import record_outputs, start_rec_run
 from motion_spec.runs.verify import verify_run
 from motion_spec.telemetry.frame_log_pb import RecordError
@@ -79,17 +78,23 @@ def test_verify_requires_the_run_to_be_its_recorded_execution(run_dir: Path, old
 def test_replay_works_on_a_run_killed_before_its_outputs_were_recorded(
     tmp_path: Path, source_tree: Path
 ) -> None:
-    # A run killed mid-run leaves its log and no record of it; the log carries its contract.
+    # A run killed mid-run leaves its log and no record of its outputs; the log carries its
+    # contract, and the run's start already located it.
     run_dir = tmp_path / "runs" / "aborted-run"
     (run_dir / "logs").mkdir(parents=True)
     frame_log = run_dir / "logs" / "frame_log.pb"
+    start_rec_run(
+        run_dir,
+        source_tree,
+        tmp_path / "main",
+        {"simulated": True, "backend": "mj_kdl"},
+        frame_log=frame_log,
+    )
     shutil.copyfile(source_tree / "frame_log.pb", frame_log)
 
     assert decode_frames(frame_log)[0]["step"] == 7
     assert decode_frames(run_dir)[0]["step"] == 7
     assert f"run         {run_dir}" in summarize(frame_log)
-    _, log_path, schema = replay.resolve_run(frame_log)
-    validate_header(log_path, schema)
 
 
 def test_a_logless_run_verifies_and_its_provenance_says_it_kept_no_log(
@@ -123,17 +128,16 @@ def test_generated_sources_are_kept_as_alternates_of_the_originals_the_dsl_read(
     pick_and_place = EXAMPLES["pick_and_place"] / "pick_and_place.robmot"
     generated = generate_model(pick_and_place, tmp_path, stage="ir")
     install_resolver()
-    dataset = Dataset().parse(generated / "model" / "pick_and_place.ld.json", format="json-ld")
+    generation = read_generation_dataset(generated / GENERATION_DOCUMENT)
     dsl = get_py_pkg_info("motion_spec_dsl").purl
     (provenance,) = [
         graph
-        for graph in dataset.graphs()
+        for graph in generation.graphs()
         if (graph.identifier, PROV.wasAttributedTo, dsl) in graph
     ]
     (transformation,) = provenance.subjects(RDF.type, URI_PROV_EXT_TYPE_TRANSFORMATION)
     originals = set(provenance.objects(transformation, PROV.used))
     assert pick_and_place.resolve() in {get_file_path(provenance, source) for source in originals}
-    generation = read_generation_dataset(generated / GENERATION_DOCUMENT)
     for original in originals:
         (copy,) = generation.subjects(PROV.alternateOf, original)
         assert get_file_path(generation, copy).is_relative_to((generated / "source").resolve())

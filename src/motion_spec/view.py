@@ -18,11 +18,11 @@ from motion_spec.rdf_parser import agents, deployment
 def view(model_path: Path, headless: bool, backend) -> None:
     """Compose MODEL_PATH's scene in BACKEND, describe it, and open its viewer unless HEADLESS."""
     model = load_model(model_path).model
-    robot_config = deployment.platform_config(deployment.read_platform(model))
+    robot_config = deployment.platform_config(model)
     poses = []
     for assembly in agents.agent_assemblies(model):
         section = robot_config
-        for key in assembly.config_key.split("."):
+        for key in assembly.runtime.config_key.split("."):
             section = section.get(key, {}) if isinstance(section, dict) else {}
         home = section.get("home") if isinstance(section, dict) else None
         if home and assembly.tip_body is not None:

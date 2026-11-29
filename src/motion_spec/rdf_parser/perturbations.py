@@ -97,7 +97,7 @@ def read(model, node, chains) -> Perturbation:
 
     for _, solver in chains:
         if str(body) in (solver.chain.world_segments or {}):
-            body_name = f"{solver.runtime.prefix}{model_name(graph, body)}"
+            body_name = f"{solver.runtime.prefix}{model_name(model, body) or local_name(body)}"
             break
     else:
         raise ConstraintViolation(

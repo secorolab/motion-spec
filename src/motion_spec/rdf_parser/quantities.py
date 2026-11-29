@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from typing import NamedTuple
 
 import rdflib
+from motion_spec_dsl.policies import COMPONENT_LINKS
 from motion_spec_dsl.vocab import (
     AGN,
     ALGO_EXT,
@@ -133,7 +134,6 @@ from motion_spec.rdf_parser.model import (
     si,
     si_unit,
 )
-from motion_spec.rdf_parser.operations import recorded_component, recorded_coord_policy
 
 
 def duration_seconds(model, node) -> float:
@@ -570,7 +570,7 @@ def derived_reference_frames(model, node) -> ReferenceFrames:
 def pose(model, node) -> Pose:
     """A Pose quantity: its endpoints, its position and how its orientation arrives."""
     graph = model.graph
-    coordinate = PoseCoordModel(node, graph, coord_policy=recorded_coord_policy)
+    coordinate = PoseCoordModel(node, graph)
     relation = coordinate.relation
     orientation_node = coordinate.orientation_coord.id
     representation = orientation_representation(model, orientation_node)
@@ -877,12 +877,8 @@ def viewed_node(model, node):
         return superobject
     if subspace not in (MAP_EXT.position, MAP_EXT.orientation):
         return viewed
-    chosen = recorded_component(graph, superobject, local_name(subspace))
-    if len(chosen) > 1:
-        raise ConstraintViolation(
-            "geometry", f"pose '{superobject}' records {len(chosen)} {local_name(subspace)} selections"
-        )
-    return chosen[0] if chosen else viewed
+    chosen = graph.value(superobject, COMPONENT_LINKS[local_name(subspace)], any=False)
+    return chosen if chosen is not None else viewed
 
 
 @reader
@@ -1051,30 +1047,39 @@ def value_provenance(model, node) -> Provenance:
     """Whether a quantity's value was authored: never for a runtime sample-and-hold capture
     target, whose literal is only its value before the first capture.
 
-    A snapshot derives from its source (`prov:wasDerivedFrom`) and is sampled on a scheduled
-    event (a time constraint stated `of-constraint` the quantity); a sensor tare carries the
-    schedule but no derivation, and a derived slot the derivation but no schedule.
+    The capture targets are `snapshot_targets`'.
     """
-    graph = model.graph
-    snapshot = (node, PROV.wasDerivedFrom, None) in graph and any(
-        (schedule, RDF.type, URI_TIME_TYPE_AFTER_EVT) in graph
-        for schedule in graph.subjects(URI_TIME_PRED_OF_CONSTRAINT, node)
-    )
+    snapshot = model.id(node) in snapshot_targets(model)
     return Provenance(authored=not snapshot and is_authored(model, node))
 
 
 @reader
-def snapshot_target_ids(model) -> set:
-    """Every id whose node is a snapshot target, for readers that hold a record id rather than a
-    graph node and so cannot call `value_provenance` directly.
+def snapshot_targets(model) -> dict[str, tuple]:
+    """Every sample-and-hold capture target, by id, as `(source id, owner id, trigger IRI)`.
+
+    A snapshot derives from its source (`prov:wasDerivedFrom`) and is sampled on a scheduled
+    event (a time constraint stated `of-constraint` the quantity); a sensor tare carries the
+    schedule but no derivation, and a derived slot the derivation but no schedule. Snapshots
+    share one slot, so each names its owner -- the block whose context declares it: a motion, a
+    handler or a shared context -- or a motion would retarget another's. The trigger is None when
+    the schedule states no event.
     """
     graph = model.graph
-    return {
-        model.id(node)
-        for schedule in graph.subjects(RDF.type, URI_TIME_TYPE_AFTER_EVT)
-        if (node := graph.value(schedule, URI_TIME_PRED_OF_CONSTRAINT)) is not None
-        and (node, PROV.wasDerivedFrom, None) in graph
-    }
+    targets = {}
+    for schedule in graph.subjects(RDF.type, URI_TIME_TYPE_AFTER_EVT):
+        target = graph.value(schedule, URI_TIME_PRED_OF_CONSTRAINT)
+        source = graph.value(target, PROV.wasDerivedFrom)
+        if source is None:
+            continue
+        (declaring_block,) = graph.subjects(PROV.hadMember, target)
+        trigger = graph.value(schedule, URI_TIME_PRED_AFTER_EVT)
+        targets[model.id(target)] = (
+            model.id(source),
+            model.id(declaring_block),
+            str(trigger) if trigger is not None else None,
+        )
+
+    return targets
 
 
 @reader

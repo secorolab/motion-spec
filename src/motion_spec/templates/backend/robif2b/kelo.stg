@@ -7,14 +7,14 @@
 // this group supplies only what the fieldbus adds.
 
 app-main-base-start() ::= <<
-    robif2b_ethercat_configure(robot.mobile_base.ethercat);
-    robif2b_ethercat_start(robot.mobile_base.ethercat);
+    robif2b_ethercat_configure(&robot.mobile_base.ethercat);
+    robif2b_ethercat_start(&robot.mobile_base.ethercat);
 >>
 
 app-main-base-stop() ::= <<
-    robif2b_kelo_drive_actuator_stop(robot.mobile_base.wheel_actuator);
-    robif2b_ethercat_stop(robot.mobile_base.ethercat);
-    robif2b_ethercat_shutdown(robot.mobile_base.ethercat);<\n>
+    robif2b_kelo_drive_actuator_stop(&robot.mobile_base.wheel_actuator);
+    robif2b_ethercat_stop(&robot.mobile_base.ethercat);
+    robif2b_ethercat_shutdown(&robot.mobile_base.ethercat);<\n>
 >>
 
 // The hubs read back the way hddc2b writes them: a unit runs its two channels against each
@@ -22,101 +22,84 @@ app-main-base-stop() ::= <<
 // velocity_1/2 out of the PDO and writes setpoint1/2 into it untouched. The sign is one
 // convention, so it applies to the rates read and the setpoints sent alike.
 base-read(resources) ::= <<
-    robif2b_ethercat_update(robot.mobile_base.ethercat);
-    robif2b_kelo_drive_encoder_update(robot.mobile_base.drive_encoder);
+    robif2b_ethercat_update(&robot.mobile_base.ethercat);
+    robif2b_kelo_drive_encoder_update(&robot.mobile_base.drive_encoder);
     for (int i = 0; i \< NUM_DRIVES; ++i) {
-        state.pvt_pos[i] = robot.mobile_base.measurement->pvt_pos[i] + state.pivot_offset[i];
+        state.pvt_pos[i] = robot.mobile_base.measurement.pvt_pos[i] + state.pivot_offset[i];
         for (int w = 0; w \< NUM_WHL_COORD; ++w) {
             const int channel = i * NUM_WHL_COORD + w;
-            state.whl_vel[channel] = robot.mobile_base.measurement->whl_vel[channel];
+            state.whl_vel[channel] = robot.mobile_base.measurement.whl_vel[channel];
         \}
     \}
 >>
 
 base-write(resources) ::= <<
     for (int i = 0; i \< NUM_DRIVES * NUM_WHL_COORD; ++i) {
-        robot.mobile_base.command->trq[i] = state.trq[i];
+        robot.mobile_base.command.trq[i] = state.trq[i];
     \}
-    robif2b_kelo_drive_actuator_update(robot.mobile_base.wheel_actuator);
+    robif2b_kelo_drive_actuator_update(&robot.mobile_base.wheel_actuator);
 >>
 
 app-main-base-setup(resources, scene) ::= <<
-    int num_drives = NUM_DRIVES;
-    ecat_comm ecat_comm{};
-    ecat_state ethercat_state{};
-    // the fieldbus keeps a pointer into the interface name for the whole run
-    static const motion_spec::config::Ethercat ethercat_config = motion_spec::config::ethercat(
-        motion_spec::config::load("<configuration.platform.config>"), "ethercat", NUM_SLAVES);
-    ethercat_state.ethernet_if = ethercat_config.interface.c_str();
-    ethercat_state.num_exposed_slaves = NUM_SLAVES;
+    {
+        mobile_base_robot &base = robot.mobile_base;
+        // the fieldbus keeps a pointer into the interface name for the whole run
+        static const motion_spec::config::Ethercat ethercat_config = motion_spec::config::ethercat(
+            motion_spec::config::load("<configuration.platform.config>"), "ethercat", NUM_SLAVES);
+        base.ethercat_state.ethernet_if = ethercat_config.interface.c_str();
+        base.ethercat_state.num_exposed_slaves = NUM_SLAVES;
 
-    void *input_array[NUM_SLAVES];
-    const void *output_array[NUM_SLAVES];
-    for (int i = 0; i \< NUM_DRIVES; ++i) {
-        ethercat_state.slave_idx[i] = ethercat_config.slave_index[i];
-        ethercat_state.name[i] = "KELOD105";
-        ethercat_state.prod_code[i] = 0x02001001;
-        ethercat_state.input_size[i] = sizeof(ecat_comm.drv_msr_pdo[i]);
-        ethercat_state.output_size[i] = sizeof(ecat_comm.drv_cmd_pdo[i]);
-        input_array[i] = &ecat_comm.drv_msr_pdo[i];
-        output_array[i] = &ecat_comm.drv_cmd_pdo[i];
+        for (int i = 0; i \< NUM_DRIVES; ++i) {
+            base.ethercat_state.slave_idx[i] = ethercat_config.slave_index[i];
+            base.ethercat_state.name[i] = "KELOD105";
+            base.ethercat_state.prod_code[i] = 0x02001001;
+            base.ethercat_state.input_size[i] = sizeof(base.ethercat_comm.drv_msr_pdo[i]);
+            base.ethercat_state.output_size[i] = sizeof(base.ethercat_comm.drv_cmd_pdo[i]);
+            base.ethercat_input[i] = &base.ethercat_comm.drv_msr_pdo[i];
+            base.ethercat_output[i] = &base.ethercat_comm.drv_cmd_pdo[i];
+        }
+
+        base.ethercat.ethernet_if = &base.ethercat_state.ethernet_if[0];
+        base.ethercat.num_exposed_slaves = &base.ethercat_state.num_exposed_slaves;
+        base.ethercat.slave_idx = &base.ethercat_state.slave_idx[0];
+        base.ethercat.name = &base.ethercat_state.name[0];
+        base.ethercat.product_code = &base.ethercat_state.prod_code[0];
+        base.ethercat.input_size = &base.ethercat_state.input_size[0];
+        base.ethercat.output_size = &base.ethercat_state.output_size[0];
+        base.ethercat.error_code = &base.ethercat_state.error_code;
+        base.ethercat.num_initial_slaves = &base.ethercat_state.num_found_slaves;
+        base.ethercat.num_current_slaves = &base.ethercat_state.num_active_slaves;
+        base.ethercat.is_connected = &base.ethercat_state.is_connected[0];
+        base.ethercat.input = base.ethercat_input;
+        base.ethercat.output = base.ethercat_output;
+
+        base.drive_encoder.num_drives = &base.num_drives;
+        base.drive_encoder.msr_pdo = &base.ethercat_comm.drv_msr_pdo[0];
+        base.drive_encoder.wheel_pos_msr = &base.measurement.whl_pos[0];
+        base.drive_encoder.wheel_vel_msr = &base.measurement.whl_vel[0];
+        base.drive_encoder.pivot_pos_msr = &base.measurement.pvt_pos[0];
+        base.drive_encoder.pivot_vel_msr = &base.measurement.pvt_vel[0];
+        base.drive_encoder.pivot_pos_off = &base.measurement.pvt_off[0];
+
+        for (int i = 0; i \< NUM_DRIVES; ++i) {
+            base.command.ctrl_mode[i] = ROBIF2B_CTRL_MODE_FORCE;
+            base.command.max_current[i * 2 + 0] = 10.0;
+            base.command.max_current[i * 2 + 1] = 10.0;
+            base.command.trq_const[i * 2 + 0] = 0.29;
+            base.command.trq_const[i * 2 + 1] = 0.29;
+        }
+
+        base.wheel_actuator = robif2b_kelo_drive_actuator{
+            .num_drives = &base.num_drives,
+            .cmd_pdo = &base.ethercat_comm.drv_cmd_pdo[0],
+            .ctrl_mode = &base.command.ctrl_mode[0],
+            .act_vel_cmd = &base.command.vel[0],
+            .act_trq_cmd = &base.command.trq[0],
+            .act_cur_cmd = &base.command.cur[0],
+            .max_current = &base.command.max_current[0],
+            .trq_const = &base.command.trq_const[0],
+        };
     }
-
-    robif2b_ethercat ecat{};
-    ecat.ethernet_if = &ethercat_state.ethernet_if[0];
-    ecat.num_exposed_slaves = &ethercat_state.num_exposed_slaves;
-    ecat.slave_idx = &ethercat_state.slave_idx[0];
-    ecat.name = &ethercat_state.name[0];
-    ecat.product_code = &ethercat_state.prod_code[0];
-    ecat.input_size = &ethercat_state.input_size[0];
-    ecat.output_size = &ethercat_state.output_size[0];
-    ecat.error_code = &ethercat_state.error_code;
-    ecat.num_initial_slaves = &ethercat_state.num_found_slaves;
-    ecat.num_current_slaves = &ethercat_state.num_active_slaves;
-    ecat.is_connected = &ethercat_state.is_connected[0];
-    ecat.input = input_array;
-    ecat.output = output_array;
-
-    kelo_msr kelo_msr{};
-    robif2b_kelo_drive_encoder drive_enc{};
-    drive_enc.num_drives = &num_drives;
-    drive_enc.msr_pdo = &ecat_comm.drv_msr_pdo[0];
-    drive_enc.wheel_pos_msr = &kelo_msr.whl_pos[0];
-    drive_enc.wheel_vel_msr = &kelo_msr.whl_vel[0];
-    drive_enc.pivot_pos_msr = &kelo_msr.pvt_pos[0];
-    drive_enc.pivot_vel_msr = &kelo_msr.pvt_vel[0];
-    drive_enc.pivot_pos_off = &kelo_msr.pvt_off[0];
-
-    kelo_cmd kelo_cmd{};
-    for (int i = 0; i \< NUM_DRIVES; ++i) {
-        kelo_cmd.ctrl_mode[i] = ROBIF2B_CTRL_MODE_FORCE;
-        kelo_cmd.max_current[i * 2 + 0] = 10.0;
-        kelo_cmd.max_current[i * 2 + 1] = 10.0;
-        kelo_cmd.trq_const[i * 2 + 0] = 0.29;
-        kelo_cmd.trq_const[i * 2 + 1] = 0.29;
-    }
-
-    robif2b_kelo_drive_actuator wheel_act{
-        .num_drives = &num_drives,
-        .cmd_pdo = &ecat_comm.drv_cmd_pdo[0],
-        .ctrl_mode = &kelo_cmd.ctrl_mode[0],
-        .act_vel_cmd = &kelo_cmd.vel[0],
-        .act_trq_cmd = &kelo_cmd.trq[0],
-        .act_cur_cmd = &kelo_cmd.cur[0],
-        .max_current = &kelo_cmd.max_current[0],
-        .trq_const = &kelo_cmd.trq_const[0],
-    };
-
-    robot.mobile_base = mobile_base_robot{
-        .num_drives = &num_drives,
-        .ethercat_state = &ethercat_state,
-        .ethercat_comm = &ecat_comm,
-        .ethercat = &ecat,
-        .measurement = &kelo_msr,
-        .command = &kelo_cmd,
-        .drive_encoder = &drive_enc,
-        .wheel_actuator = &wheel_act,
-    };
 >>
 
 mobile-base-driver-include() ::= <<
@@ -167,14 +150,17 @@ struct kelo_cmd {
     double trq_const[NUM_DRIVES * 2] = {0.0};
 };
 
+// The fieldbus and drive handles hold pointers into the rest, so it all lives as long as the run.
 struct mobile_base_robot {
-    int *num_drives = nullptr;
-    ecat_state *ethercat_state = nullptr;
-    ecat_comm *ethercat_comm = nullptr;
-    robif2b_ethercat *ethercat = nullptr;
-    kelo_msr *measurement = nullptr;
-    kelo_cmd *command = nullptr;
-    robif2b_kelo_drive_encoder *drive_encoder = nullptr;
-    robif2b_kelo_drive_actuator *wheel_actuator = nullptr;
+    int num_drives = NUM_DRIVES;
+    ecat_state ethercat_state{};
+    ecat_comm ethercat_comm{};
+    void *ethercat_input[NUM_SLAVES] = {nullptr};
+    const void *ethercat_output[NUM_SLAVES] = {nullptr};
+    robif2b_ethercat ethercat{};
+    kelo_msr measurement{};
+    kelo_cmd command{};
+    robif2b_kelo_drive_encoder drive_encoder{};
+    robif2b_kelo_drive_actuator wheel_actuator{};
 };
 >>

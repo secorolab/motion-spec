@@ -61,23 +61,23 @@ chain-prepare-block(serial_chain_solvers, solvers) ::= <<
 // motions, arm 1 would read forward kinematics from before arm 2 had been read.
 world-state-block(observations, serial_chain_solvers, solvers, world_poses) ::= <<
 <app-chain-provider-update(serial_chain_solvers)>
-        robot.world->update(robot.control_cycle);
+    robot.world->update(robot.control_cycle);
 <serial_chain_solvers:{solver | <world-to-root(solver)>}; separator="\n"><if(observations)>
 
 <observations:{obs |
-        <solver-output(solvers.(obs.solver_id), solvers.(obs.solver_id), obs.out)>}; separator="\n\n"><endif><if(world_poses)>
+    <solver-output(solvers.(obs.solver_id), solvers.(obs.solver_id), obs.out)>}; separator="\n\n"><endif><if(world_poses)>
 
 <world_poses:{pose |
-        data.<pose.id> = robot.world->pose(robot.world_<pose.owner>_<pose.wrt>, robot.control_cycle).Inverse()
-            * robot.world->pose(robot.world_<pose.owner>_<pose.of>, robot.control_cycle);}; separator="\n"><endif>
+    data.<pose.id> = robot.world->pose(robot.world_<pose.owner>_<pose.wrt>, robot.control_cycle).Inverse()
+        * robot.world->pose(robot.world_<pose.owner>_<pose.of>, robot.control_cycle);}; separator="\n"><endif>
 >>
 
 // The chain root inverted once per runtime: every record on it stands on the same root, so the
 // rest copy that one frame rather than each inverting it again.
 world-to-root(solver) ::= <<
-<if(solver.runtime.owner)>        // This chain's root is not the tree's, so every pose it reports is relative to that root.
-        robot.<solver.id>.world_to_root =
-            robot.world->pose(robot.<solver.id>.world_root, robot.control_cycle).Inverse();<else>        robot.<solver.id>.world_to_root = robot.<solver.runtime.owner_id>.world_to_root;<endif>
+<if(solver.runtime.owner)>    // This chain's root is not the tree's, so every pose it reports is relative to that root.
+    robot.<solver.id>.world_to_root =
+        robot.world->pose(robot.<solver.id>.world_root, robot.control_cycle).Inverse();<else>    robot.<solver.id>.world_to_root = robot.<solver.runtime.owner_id>.world_to_root;<endif>
 >>
 
 chain-run-block(serial_chain_solvers, solvers) ::= <<
@@ -139,7 +139,7 @@ perturbation-clear-block(perturbations) ::= <<
 // zero rather than erasing a live push, and the port is written every tick rather than left
 // alone, since the platform holds an applied wrench until something clears it.
 perturbation-write-block(bodies) ::= <<
-<bodies:{b |         *robot.wrench_cmd_<b.slot> = <b.members:{p|data.<p.applied_id>}; separator=" + ">;}; separator="\n">
+<bodies:{b |     *robot.wrench_cmd_<b.slot> = <b.members:{p|data.<p.applied_id>}; separator=" + ">;}; separator="\n">
 >>
 
 emit-snapshot(snap, functions, views) ::= <<

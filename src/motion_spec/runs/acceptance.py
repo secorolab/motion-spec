@@ -14,7 +14,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from rdflib import Graph, URIRef
-from rdflib.namespace import PROV
+from rdflib.namespace import PROV, RDF
 
 ACCEPTANCE_DIR = "acceptance"
 ACCEPTANCE_DATASET = f"{ACCEPTANCE_DIR}/execution.ld.json"
@@ -34,4 +34,6 @@ def link_acceptance(bundle: Graph, run: URIRef, run_dir: Path) -> None:
             "bag_start_failed",
         ):
             continue
-        bundle.add((run, PROV.wasInformedBy, records[0]["execution_id"]))
+        execution = records[0]["execution_id"]
+        bundle.add((execution, RDF.type, PROV.Activity))
+        bundle.add((run, PROV.wasInformedBy, execution))

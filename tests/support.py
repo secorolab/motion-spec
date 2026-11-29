@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Shared test data: the shipped examples, a minimal schema, a dashboard schema, a stub PROV
-document, and the generation loader."""
+"""Shared test data: the shipped examples, the inputs of a minimal and of a dashboard frame-log
+header, a stub PROV document, and the generation loader."""
 
 from __future__ import annotations
 
@@ -27,43 +27,45 @@ DSL_MODELS = Path(str(files("motion_spec_dsl") / "models"))
 EXAMPLES = {path.name[3:]: path for path in DSL_MODELS.glob("[0-9][0-9]_*")}
 
 
-# Nothing recomputes a schema hash after generation; it only has to agree across the files.
-SCHEMA = {
-    "frame_layout_version": 1,
-    "runtime_rdf_contract_version": 1,
-    "generated_by": "test",
-    "ir_path": "ir.json",
-    "pools": {
-        "constraints": 1,
-        "monitors": 1,
-        "quantities": 1,
-        "devices": 0,
-        "triggers": 2,
-        "poses": 0,
-        "twists": 0,
-        "wrenches": 0,
-    },
-    "timing": {"nominal_period_ns": 1_000_000},
-    "control_period_ns": 1_000_000,
-    "fsm": {
-        "namespace": "https://example.test/",
-        "start": 0,
-        "end": 0,
-        "states": [{"index": 0, "id": "S_START", "uri": "https://example.test/S_START"}],
-        "events": [],
-        "transitions": [],
-    },
-    "by_motion": {},
-    "platform": {"name": "MuJoCo", "simulated": True, "backend": "mj_kdl"},
-    "quantities": [{"index": 0, "id": "q0"}],
-    "devices": [],
-    "cameras": [],
-    "constants": [],
-    "spatial": {"poses": [], "twists": [], "wrenches": []},
-    "schema_hash": "0123456789abcdef",
+# The FSM of a one-state coordination, as coord-dsl frames it.
+FSM_IR = {
+    "namespace_uri": "https://example.test/",
+    "states": ["S_START"],
+    "events": [],
+    "end_state": "S_START",
+    "state_uris": {"S_START": "https://example.test/S_START"},
+    "event_uris": {},
+    "reactions_table": [],
+    "transitions_table": [],
 }
 
-# The one logged frame of a run of SCHEMA.
+# A minimal generation's telemetry: one quantity logged every tick, as `telemetry_artifacts`
+# takes it; the frame-log header is built from these.
+HEADER_INPUTS = {
+    "telemetry": {
+        "quantity_samples": [
+            {
+                "id": "q0",
+                "uri": None,
+                "sample_descriptor": {"kind": "data", "id": "q0"},
+                "cadence": "tick",
+            }
+        ],
+        "spatial_samples": {"poses": [], "twists": [], "wrenches": []},
+        "constants": [],
+    },
+    "functions": {},
+    "motions": [],
+    "data_access": {},
+    "algorithm_data": [],
+    "serial_chains": [],
+    "platform": {"name": "MuJoCo", "simulated": True},
+    "control_period_ns": 1_000_000,
+    "iri_of": {}.get,
+    "fsm_ir": FSM_IR,
+}
+
+# The one logged frame of a run of HEADER_INPUTS.
 FRAME = {
     "t": 1.25,
     "step": 7,
@@ -75,73 +77,30 @@ FRAME = {
     "wall_ns": 100,
     "period_ns": 1_000_000,
     "compute_ns": 25_000,
-    "c0.active": 1,
-    "c0.satisfied": 1,
-    "m0.active": 1,
-    "m0.satisfied": 1,
     "q0": 42.0,
 }
 
-# A schema with constraint, monitor, quantity, trigger and spatial slots, for the dashboard.
-DASHBOARD_SCHEMA = {
-    "frame_layout_version": 1,
-    "runtime_rdf_contract_version": 1,
-    "pools": {
-        "constraints": 1,
-        "monitors": 1,
-        "quantities": 1,
-        "devices": 0,
-        "triggers": 2,
-        "poses": 1,
-        "twists": 0,
-        "wrenches": 0,
-    },
-    "control_period_ns": 1_000_000,
-    "devices": [],
-    "cameras": [],
-    "constants": [],
-    "spatial": {
-        "poses": [{"index": 0, "id": "tcp_pose", "uri": "https://example.test/tcp_pose"}],
-        "twists": [],
-        "wrenches": [],
-    },
-    "quantities": [{"index": 0, "id": "dist", "uri": "https://example.test/dist"}],
-    "fsm": {
-        "namespace": "https://example.test/",
-        "start": 0,
-        "end": 0,
-        "states": [{"index": 0, "id": "S_MOVE", "uri": "https://example.test/S_MOVE"}],
-        "events": [],
-        "transitions": [],
-    },
-    "by_motion": {
-        "move": {
-            "index": 0,
-            "uri": "https://example.test/move",
-            "fsm_state": "S_MOVE",
-            "controllers": [
-                {
-                    "index": 0,
-                    "id": "ctrl_x",
-                    "uri": "https://example.test/ctrl_x",
-                    "constraint_uri": "https://example.test/constraint_x",
-                    "gains": {},
-                }
+# A generation's telemetry with a quantity and a pose slot, for the dashboard.
+DASHBOARD_HEADER_INPUTS = {
+    **HEADER_INPUTS,
+    "telemetry": {
+        "quantity_samples": [
+            {
+                "id": "dist",
+                "uri": "https://example.test/dist",
+                "sample_descriptor": {"kind": "data", "id": "dist"},
+                "cadence": "tick",
+            }
+        ],
+        "spatial_samples": {
+            "poses": [
+                {"id": "tcp_pose", "uri": "https://example.test/tcp_pose", "cadence": "tick"}
             ],
-            "monitors": [
-                {
-                    "index": 0,
-                    "id": "done_mon",
-                    "uri": "https://example.test/done_mon",
-                    "event_uri": None,
-                    "phase": "until",
-                    "watched": [],
-                }
-            ],
-        }
+            "twists": [],
+            "wrenches": [],
+        },
+        "constants": [],
     },
-    "platform": {"name": "MuJoCo", "simulated": True, "backend": "mj_kdl"},
-    "schema_hash": "fedcba9876543210",
 }
 
 # The DSL's model document in miniature, beside its bundle: a model deployed on MuJoCo.

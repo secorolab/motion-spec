@@ -74,6 +74,7 @@ from motion_spec.classes.solvers import (
 )
 from motion_spec.rdf_parser import quantities
 from motion_spec.rdf_parser.model import Model, identifier, local_name, reader
+from motion_spec.rdf_parser.operations import bound_ids
 
 MOBILE_PLATFORM_FAMILY = SolverFamily()
 # the runtime's own damped least squares, or the KDL method the solver names
@@ -564,6 +565,7 @@ class SolverDerivationContext:
     """
 
     model: Model
+    motion_by_handler: dict
     controllers_by_handler: dict
     solvers_by_handler: dict
     controllers_by_solver: dict
@@ -644,21 +646,28 @@ def check_handler_domains(model, handler, plans: tuple, algorithms: dict) -> Non
 def solver_derivation_context(model) -> SolverDerivationContext:
     """Resolve controller ownership and command shape, before any solver node is generated.
 
+    The handlers are keyed in their `app:order`, the one order solvers and motions are built in.
+
     Raises:
         ConstraintViolation: a controller lacks its solver, constraint or quantity, or a handler's
             controllers cannot be assigned to solvers that can run them.
     """
     graph = model.graph
     axes_by_controller = authored_controller_axes(model)
+    motion_by_handler = {}
     by_handler = {}
     by_solver = collections.defaultdict(list)
     joint_impedances = {}
-    for handler in graph.subjects(RDF.type, CSTR_HDL.ConstraintHandler):
+    for handler in sorted(
+        graph.subjects(RDF.type, CSTR_HDL.ConstraintHandler),
+        key=lambda node: int(graph.value(node, APP.order).value),
+    ):
         motion = ensure_one_obj_uri(graph, handler, CSTR_HDL.motion)
         if motion is None:
             raise ConstraintViolation(
                 "control", f"Constraint handler '{handler}' is missing its motion."
             )
+        motion_by_handler[handler] = motion
         authored = sorted(
             set(graph.objects(handler, CSTR_HDL.controllers)),
             key=lambda node: int(graph.value(node, APP.order).value),
@@ -725,6 +734,7 @@ def solver_derivation_context(model) -> SolverDerivationContext:
 
     return SolverDerivationContext(
         model=model,
+        motion_by_handler=motion_by_handler,
         controllers_by_handler=by_handler,
         solvers_by_handler={
             handler: tuple(graph.objects(handler, CSTR_HDL_EXT["runs-solver"]))
@@ -1178,7 +1188,7 @@ def motion_drivers(model, context, solver: URIRef, chain) -> list:
             has_cartesian_force=(node, SLV["cartesian-force"], None) in model.graph,
             handler=model.id(model.graph.value(node, PROV.wasDerivedFrom)),
             pose_target=(
-                pose_target(model, solver, node, chain) if family.name == "IPK" else None
+                pose_target(model, context, solver, node, chain) if family.name == "IPK" else None
             ),
             acceleration_constraint=driver_slots["acceleration_constraint"],
             cartesian_acceleration=driver_slots["cartesian_acceleration"],
@@ -1234,7 +1244,7 @@ def velocity_ik(model, solver: URIRef, chain) -> VelocityIk | None:
     )
 
 
-def pose_target(model, solver: URIRef, driver: URIRef, chain) -> PoseTarget:
+def pose_target(model, context, solver: URIRef, driver: URIRef, chain) -> PoseTarget:
     """What an IPK solver solves for in its handler's motion.
 
     The target is the pose its driver's pose constraint specification states; what is solved is
@@ -1260,7 +1270,7 @@ def pose_target(model, solver: URIRef, driver: URIRef, chain) -> PoseTarget:
     target = graph.value(specifications[0], SLV.constraints)
     held = {
         graph.value(graph.value(constraint, CSTR.quantity), MAP.superobject)
-        for constraint in graph.objects(graph.value(handler, CSTR_HDL.motion), MOT["while"])
+        for constraint in graph.objects(context.motion_by_handler[handler], MOT["while"])
         if graph.value(graph.value(constraint, CSTR["reference-value"]), MAP.superobject) == target
     }
     if len(held) != 1:
@@ -1304,19 +1314,21 @@ def set_alignment_band(model, rotation_function: dict | None, constraint) -> Non
     rotation_function["band"] = band
 
 
-def augment_functions(model, context, functions: dict) -> None:
+def augment_functions(model, context, functions: dict, accesses: dict) -> None:
     """Replace the graph-expanded controller functions with the authored semantic derivations.
 
-    In place: the controller nodes the operator walk found are removed, and one function per
-    derived controller takes their place, plus the pose-difference evaluator a per-axis command
-    needs.
+    In place, on the functions and what they read and write (`build_functions`): the controller
+    nodes the operator walk found are removed, and one function per derived controller takes
+    their place, plus the pose-difference evaluator a per-axis command needs.
     """
     graph = model.graph
     # a joint impedance runs inside the IPK solver
     for controller in context.joint_impedance_by_handler.values():
         functions.pop(model.id(controller), None)
+        accesses.pop(model.id(controller), None)
     for plan in itertools.chain.from_iterable(context.controllers_by_handler.values()):
         functions.pop(model.id(plan.controller), None)
+        accesses.pop(model.id(plan.controller), None)
         for controller in context.controllers_for(plan):
             functions.pop(controller.id, None)
             error = controller.error_signal
@@ -1328,7 +1340,7 @@ def augment_functions(model, context, functions: dict) -> None:
             derivative = (
                 controller.measured_derivative if isinstance(controller, PIDController) else None
             )
-            functions[controller.id] = {
+            function = functions[controller.id] = {
                 "id": controller.id,
                 "type": "Controller",
                 "error_signal": error.id if isinstance(error, Quantity) else None,
@@ -1336,6 +1348,19 @@ def augment_functions(model, context, functions: dict) -> None:
                 "measured_derivative": derivative.id if derivative is not None else None,
                 "control_signal": controller.control_signal.id,
                 "gradient_norm": controller.gradient_norm,
+            }
+            accesses[controller.id] = {
+                "read": {
+                    port: [function[port]]
+                    for port in (
+                        "error_signal",
+                        "reference_signal",
+                        "measured_derivative",
+                        "gradient_norm",
+                    )
+                    if function[port] is not None
+                },
+                "write": {"control_signal": [function["control_signal"]]},
             }
         if len(plan.axes) <= 1:
             continue
@@ -1351,7 +1376,7 @@ def augment_functions(model, context, functions: dict) -> None:
             reference = graph.value(reference_view, MAP.superobject)
         ids = SolverIdFactory(model, plan.controller)
         evaluator_id = ids.pose_evaluator()
-        functions[evaluator_id] = {
+        function = functions[evaluator_id] = {
             "id": evaluator_id,
             "type": "PoseDiffEvaluator",
             "in1": model.id(target),
@@ -1359,6 +1384,10 @@ def augment_functions(model, context, functions: dict) -> None:
             "out": ids.pose_difference(),
             # unmaterialized axis views would read a never-written 0.0
             "errors": [ids.component_error(axis) for axis in plan.axes],
+        }
+        accesses[evaluator_id] = {
+            "read": {"in1": [function["in1"]], "in2": [function["in2"]]},
+            "write": {"out": [function["out"]]},
         }
 
 
@@ -1492,12 +1521,14 @@ CONTROLLER_GAIN_FIELDS = {
 }
 
 
-def add_controller_state(model, functions: dict, algorithm_data: list, motions) -> None:
+def add_controller_state(model, computation, algorithm_data: list, motions) -> None:
     """Give each stateful controller the D-blocks it keeps between ticks.
 
     A value the controller integrates is a runtime value like any other: without a slot it cannot
-    be reported, and its step call has nowhere to keep it.
+    be reported, and its step call has nowhere to keep it. The controller writes each, from what
+    its control signal is computed from.
     """
+    indexes = computation.indexes
     state_by_controller = {
         controller.id: CONTROLLER_STATE_FIELDS[controller.type]
         for motion in motions
@@ -1505,7 +1536,7 @@ def add_controller_state(model, functions: dict, algorithm_data: list, motions) 
         if controller.type in CONTROLLER_STATE_FIELDS
     }
     present = {item.id for item in algorithm_data}
-    for function in functions.values():
+    for function in computation.functions.values():
         fields = (
             state_by_controller.get(function["id"])
             if function.get("type") == "Controller"
@@ -1535,10 +1566,15 @@ def add_controller_state(model, functions: dict, algorithm_data: list, motions) 
                 )
             model.register_derived(member_id, parent, state.name, PROV.wasDerivedFrom)
             samples.append({"id": member_id, "getter": state.getter})
+            indexes.function_output[member_id] = {function["id"]}
+            indexes.function_input[member_id] = indexes.function_input[function["control_signal"]]
         function["internal_state_samples"] = samples
+        computation.accesses[function["id"]]["write"]["internal_state_samples"] = [
+            sample["id"] for sample in samples
+        ]
 
 
-def add_control_parameters(model, functions: dict, algorithm_data: list, motions) -> None:
+def add_control_parameters(model, computation, algorithm_data: list, motions) -> None:
     """Give every authored control parameter a D-block the step call reads.
 
     A gain baked into a constructor can neither be reported nor vary; as a D-block it has a
@@ -1548,7 +1584,7 @@ def add_control_parameters(model, functions: dict, algorithm_data: list, motions
         controller.id: controller for motion in motions for controller in motion.controllers
     }
     present = {item.id for item in algorithm_data}
-    for function in functions.values():
+    for function in computation.functions.values():
         controller = controller_by_id.get(function.get("id"))
         # admittance parameters are already D-blocks
         if (
@@ -1562,6 +1598,7 @@ def add_control_parameters(model, functions: dict, algorithm_data: list, motions
         parent = model.iri_of(owner_id)
         if parent is None:
             raise RuntimeError(f"control parameter: '{owner_id}' has no IRI to derive from")
+        reads = computation.accesses[owner_id]["read"]
         function["controller_type"] = controller.type
         function["gains"] = {}
         for name, source in gains:
@@ -1581,11 +1618,15 @@ def add_control_parameters(model, functions: dict, algorithm_data: list, motions
                 )
             model.register_derived(member_id, parent, name, PROV.wasDerivedFrom)
             function["gains"][name] = member_id
+            reads[f"gains.{name}"] = [member_id]
         # a bound left on the controller record never reaches the robot
         function["integral_saturation"] = (
             controller.integral_saturation if isinstance(controller, PIDController) else None
         )
         function["output_saturation"] = controller.output_saturation
+        for bound in ("integral_saturation", "output_saturation"):
+            for value, port in bound_ids(function[bound], bound):
+                reads.setdefault(port, []).append(value)
 
 
 def saturation(model, node) -> Saturation:

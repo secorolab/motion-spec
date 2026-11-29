@@ -232,9 +232,10 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
     if missing:
         raise MissingAssets(missing)
 
+    merged_scene, _documents = scene_graph(model)
     static_bodies = {
         body.id: body
-        for kgraph in kinematic_graphs(scene_graph(model), scene_trees)
+        for kgraph in kinematic_graphs(merged_scene, scene_trees)
         for body in (
             *kgraph.free_bodies.values(),
             *(body for tree in kgraph.trees for body in tree.bodies.values()),
@@ -254,23 +255,25 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
         instance = instance_of(body)
         mjcf.elements[str(body)] = {
             "instance": instance,
-            "name": model_name(graph, body) if instance else local_name(body),
+            "name": (instance and model_name(model, body)) or local_name(body),
         }
     for joint in joints:
         mjcf.elements[str(joint)] = {
             "instance": instance_of(child_of_joint[joint]),
             "name": local_name(joint),
         }
+    added_cameras = {camera.name for camera in mjcf.static_cameras}
     for assembly in agent_assemblies(model):
         for sensor in assembly.sensors:
             frame_body = body_of_frame(graph.value(URIRef(sensor.uri), SENSORS.frame), graph)
             mjcf.elements[sensor.uri] = {"instance": instance_of(frame_body), "name": sensor.id}
         for camera in assembly.cameras:
             instance = instance_of(body_of_frame(URIRef(camera.frame_uri), graph))
-            # a model's own camera keeps its authored name; the scene adds the others by theirs
+            # a camera the scene adds keeps its id; a model's own, its authored name
+            authored = instance and camera.id not in added_cameras
             mjcf.elements[camera.uri] = {
                 "instance": instance,
-                "name": local_name(URIRef(camera.uri)) if instance else camera.id,
+                "name": local_name(URIRef(camera.uri)) if authored else camera.id,
             }
 
     return mjcf
@@ -299,10 +302,16 @@ def scene_frames(
     drawn_frames = {
         entry["iri"]: (tree["cpp_name"], entry) for tree in trees for entry in tree["unplaced_frames"]
     }
+    anchor_body = body_of_frame(quantities.anchor_frame(model), graph)
     for body, frame in marked:
         name = local_name(frame)
         instance = instance_of(body)
-        body_name = model_name(graph, body) if instance else local_name(body)
+        # the body the scene is anchored at is MuJoCo's worldbody
+        body_name = (
+            "world"
+            if body == anchor_body
+            else (instance and model_name(model, body)) or local_name(body)
+        )
         site = f"{body_name}_{name}" if counts[name] > 1 else name
         if str(frame) in drawn_frames:
             tree, entry = drawn_frames[str(frame)]
@@ -529,12 +538,11 @@ def mj_kdl_view(model, poses: list, title: str, headless: bool) -> None:
     print what was composed, and open the viewer titled TITLE unless HEADLESS."""
     import mj_kdl_wrapper as mjk
 
-    from motion_spec.rdf_parser.agents import robot_setups
+    from motion_spec.rdf_parser.agents import world_trees
     from motion_spec.rdf_parser.scene import read_scene
 
-    _setups, trees = robot_setups(model)
     scene = mjcf_scene(
-        model, read_scene(model), trees, [body for pose in poses for body in pose[:2]]
+        model, read_scene(model), world_trees(model), [body for pose in poses for body in pose[:2]]
     )
     spec = mjk_scene_spec(scene)
     env = mjk.Env.build(spec)

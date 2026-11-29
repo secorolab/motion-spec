@@ -20,8 +20,6 @@ from typing import NamedTuple
 from motion_spec_dsl.vocab import (
     AGN,
     ALGO_EXT,
-    APP,
-    CSTR_HDL,
     EST,
     EXEC,
     GEOM_COORD,
@@ -48,7 +46,7 @@ from rdf_utils.namespace import NS_MM_QUDT_QTY
 from rdf_utils.naming import get_valid_var_name
 from rdflib import Graph, URIRef
 from rdflib.namespace import DCTERMS, PROV, RDF, SDO
-from rdflib.paths import AlternativePath, SequencePath
+from rdflib.paths import SequencePath
 from scene_dsl.kdl_tree import build_kdl_trees
 from scene_dsl.rdf.sensors import (
     CAMERA_TYPES,
@@ -102,7 +100,6 @@ from motion_spec.classes.solvers import (
 from motion_spec.rdf_parser import constraint_handler, quantities
 from motion_spec.rdf_parser.devices import DEVICES
 from motion_spec.rdf_parser.model import local_name, reader, si
-from motion_spec.rdf_parser.operations import OPS_GENERIC, OPS_SOLVER
 
 SENSOR_KINDS = {SENSORS.ForceTorqueSensor: "ForceTorque"}
 
@@ -132,34 +129,25 @@ def config_key(model, element, agent, drives: str) -> str:
 
 @dataclass(frozen=True)
 class AgentAssembly:
-    """One agent's runtime assets: the chain it drives, what is mounted on it, and where it sits.
+    """One agent's runtime assets: the chain it drives and what is mounted on it.
 
-    Builder-local machinery, not published -- but its fields are named after the bindings' own,
-    so no third naming scheme survives: `urdf`, `owned_trees`, `tip`.
+    Builder-local machinery, not published: it carries the hardware and runtime bindings a
+    chain setup hands its solvers, and the chain's root and tip a `ChainBinding` is named by.
     """
 
     agent: URIRef
-    device: str
-    config_key: str
     sensors: list
     cameras: list
     devices: list
-    urdf: str
+    hardware: HardwareBinding
+    runtime: RuntimeBinding
     tree: object
-    prefix: str
-    owned_trees: list
     serial_chain: object
     root_body: object
     root_frame: object
     chain_root: str
     tip: str
     tip_body: object
-    tool_body: str
-    tcp_frame: str
-    attach_kind: str
-    attach_name: str
-    pos: list | None
-    quat: list | None
 
 
 @reader
@@ -287,48 +275,31 @@ def cameras(model, hosted, runtime_prefix) -> list:
     return cameras
 
 
-def mounting(model, attach_by_body, root_body, root_frame) -> tuple:
-    """How an agent's root is mounted: the attach kind and name, then its position and orientation."""
-    attachment = attach_by_body.get(root_body, ("World", "", root_frame, None, None))
-    attach_kind, attach_name, _frame, _parent_body, _parent_frame = attachment
-    position, orientation = quantities.placement_of(
-        model, attachment, quantities.anchor_frame(model)
-    )
-    return attach_kind, attach_name, position, orientation
-
-
-def platform_assembly(model, agent, own: list, hosted: list, attach_by_body) -> AgentAssembly:
+def platform_assembly(model, agent, own: list, hosted: list) -> AgentAssembly:
     """A mobile platform: no serial chain, but the scene still spawns its asset."""
     graph = model.graph
     root_binding = own[0]
     root_frame = root_frame_of(root_binding["tree"], graph).id
-    root_body = body_of_frame(root_frame, graph)
-    attach_kind, attach_name, position, orientation = mounting(
-        model, attach_by_body, root_body, root_frame
-    )
     return AgentAssembly(
         agent=agent,
-        device="",
-        config_key=config_key(model, agent, agent, ""),
         sensors=[],
         cameras=cameras(model, hosted, ""),
         devices=[],
-        urdf=root_binding["path"],
+        hardware=HardwareBinding(urdf=root_binding["path"], model="", tool_body="", tcp_frame=""),
+        runtime=RuntimeBinding(
+            id="",
+            owner=False,
+            prefix="",
+            owned_trees=[binding["tree"] for binding in own],
+            config_key=config_key(model, agent, agent, ""),
+        ),
         tree=root_binding["tree"],
-        prefix="",
-        owned_trees=[binding["tree"] for binding in own],
         serial_chain=None,
-        root_body=root_body,
+        root_body=body_of_frame(root_frame, graph),
         root_frame=root_frame,
         chain_root="",
         tip="",
         tip_body=None,
-        tool_body="",
-        tcp_frame="",
-        attach_kind=attach_kind,
-        attach_name=attach_name,
-        pos=position,
-        quat=orientation,
     )
 
 
@@ -343,12 +314,19 @@ def root_model_tip(root_body, path: list, tree, holders):
     return tip_body
 
 
-def model_name(graph, body) -> str:
-    """The name the model mapping BODY knows it by, as scene-dsl's `mapped_model` states: a
-    mapping of the body names it; a body under a tree's mapping keeps its own name."""
-    mapping = graph.value(None, URI_EXEC_PRED_MAPS, body)
-    entity = graph.value(mapping, URI_EXEC_PRED_MODEL_ENTITY) if mapping is not None else None
-    return str(entity) if entity else local_name(body)
+def model_name(model, body) -> str | None:
+    """The name a model mapping knows BODY by: a mapping of the body names it, and so does the
+    mapping of the innermost tree BODY is the root of -- a tree mapping names the tree's root;
+    any other body under it keeps its own name. None when nothing maps BODY."""
+    graph = model.graph
+    _trees, holders = scene_kinematics(model)
+    body = URIRef(body)
+    for node in (body, *holders.get(body, ())):
+        mapping = graph.value(None, URI_EXEC_PRED_MAPS, node)
+        entity = graph.value(mapping, URI_EXEC_PRED_MODEL_ENTITY) if mapping is not None else None
+        if entity and (node == body or body_of_frame(root_frame_of(node, graph).id, graph) == body):
+            return str(entity)
+    return None
 
 
 @reader
@@ -423,7 +401,7 @@ def agent_assemblies(model) -> list[AgentAssembly]:
                 "one serial chain",
             )
         if not serials:
-            result.append(platform_assembly(model, agent, own, hosted, attach_by_body))
+            result.append(platform_assembly(model, agent, own, hosted))
             source_by_agent[agent] = own[0]["source"]
             continue
         scene_tree, chain = serials[0]
@@ -437,15 +415,12 @@ def agent_assemblies(model) -> list[AgentAssembly]:
             )
         root_binding = root_bindings[0]
         root_frame, root_body = chain.root_frame, chain.root_body
-        attach_kind, attach_name, position, orientation = mounting(
-            model, attach_by_body, root_body, root_frame
-        )
         tip_binding = next(
             (binding_by_tree[tree] for tree in holders[chain.tip_body] if tree in binding_by_tree),
             root_binding,
         )
         tip_frame, tip_body = chain.tip_frame, chain.tip_body
-        root_name = model_name(graph, root_body)
+        root_name = model_name(model, root_body) or local_name(root_body)
         source_by_agent[agent] = root_binding["source"]
         shared_source = len(assets_by_source[root_binding["source"]]) > 1
         runtime_prefix = f"{local_name(root_binding['tree'])}_" if shared_source else ""
@@ -481,6 +456,7 @@ def agent_assemblies(model) -> list[AgentAssembly]:
                 "each bound element",
             )
         agent_device = next(iter(realized_by[agent]), None)
+        device_kind = str(graph.value(agent_device, SDO.model) or "") if agent_device else ""
         devices = [
             DeviceBinding(
                 kind=str(graph.value(device, SDO.model) or ""),
@@ -500,8 +476,6 @@ def agent_assemblies(model) -> list[AgentAssembly]:
         result.append(
             AgentAssembly(
                 agent=agent,
-                device=str(graph.value(agent_device, SDO.model) or "") if agent_device else "",
-                config_key=agent_key,
                 sensors=[
                     SensorBinding(
                         id=runtime_ids[sensor],
@@ -537,26 +511,31 @@ def agent_assemblies(model) -> list[AgentAssembly]:
                 ],
                 cameras=hosted_cameras,
                 devices=devices,
-                urdf=root_binding["path"],
+                hardware=HardwareBinding(
+                    urdf=root_binding["path"],
+                    # the bound device states the model; with none, only a simulator drives it
+                    model=DEVICES[device_kind].robot_model if device_kind else "",
+                    tool_body=(
+                        f"{runtime_prefix}{model_name(model, tip_body) or local_name(tip_body)}"
+                        if mounted_tool
+                        else ""
+                    ),
+                    tcp_frame=f"{runtime_prefix}{local_name(tip_frame)}" if mounted_tool else "",
+                ),
+                runtime=RuntimeBinding(
+                    id="",
+                    owner=False,
+                    prefix=runtime_prefix,
+                    owned_trees=[binding["tree"] for binding in chain_bindings],
+                    config_key=agent_key,
+                ),
                 tree=root_binding["tree"],
-                prefix=runtime_prefix,
-                owned_trees=[binding["tree"] for binding in chain_bindings],
                 serial_chain=chain.id,
                 root_body=root_body,
                 root_frame=root_frame,
                 chain_root=f"{runtime_prefix}{root_name}",
-                tip=f"{runtime_prefix}{model_name(graph, chain_tip_body)}",
+                tip=f"{runtime_prefix}{model_name(model, chain_tip_body) or local_name(chain_tip_body)}",
                 tip_body=chain_tip_body,
-                tool_body=(
-                    f"{runtime_prefix}{model_name(graph, tip_body)}"
-                    if mounted_tool
-                    else ""
-                ),
-                tcp_frame=f"{runtime_prefix}{local_name(tip_frame)}" if mounted_tool else "",
-                attach_kind=attach_kind,
-                attach_name=attach_name,
-                pos=position,
-                quat=orientation,
             )
         )
         for sensor in result[-1].sensors:
@@ -572,29 +551,36 @@ def agent_assemblies(model) -> list[AgentAssembly]:
         tree
         for assembly in result
         if assembly.serial_chain is not None
-        for tree in assembly.owned_trees
+        for tree in assembly.runtime.owned_trees
     }
     kept = [
         assembly
         for assembly in result
-        if assembly.serial_chain is not None or not carried.intersection(assembly.owned_trees)
+        if assembly.serial_chain is not None
+        or not carried.intersection(assembly.runtime.owned_trees)
     ]
 
     composer_by_use = {}
     agent_by_name = {}
     for assembly in kept:
         composer = composer_by_use.setdefault(
-            (source_by_agent[assembly.agent], assembly.prefix), assembly.agent
+            (source_by_agent[assembly.agent], assembly.runtime.prefix), assembly.agent
         )
         if composer != assembly.agent:
             raise ConstraintViolation(
                 "platform",
                 f"agents '{local_name(composer)}' and '{local_name(assembly.agent)}' compose "
-                f"'{assembly.urdf}' under one prefix '{assembly.prefix}' -- each use of one file "
-                "is prefixed by the local name of the tree it maps, a mobile platform by none",
+                f"'{assembly.hardware.urdf}' under one prefix '{assembly.runtime.prefix}' -- each "
+                "use of one file is prefixed by the local name of the tree it maps, a mobile "
+                "platform by none",
             )
         runtime_names = itertools.chain(
-            (assembly.chain_root, assembly.tip, assembly.tool_body, assembly.tcp_frame),
+            (
+                assembly.chain_root,
+                assembly.tip,
+                assembly.hardware.tool_body,
+                assembly.hardware.tcp_frame,
+            ),
             (sensor.id for sensor in assembly.sensors),
             (camera.id for camera in assembly.cameras),
         )
@@ -613,7 +599,7 @@ def agent_assemblies(model) -> list[AgentAssembly]:
 
     assemblies_by_tree = {}
     for assembly in kept:
-        for tree in assembly.owned_trees:
+        for tree in assembly.runtime.owned_trees:
             assemblies_by_tree.setdefault(tree, []).append(assembly)
 
     def hosts(assembly) -> int:
@@ -666,12 +652,53 @@ def scene_graph(model):
     motion-spec world quantity is a measurement: it states the frames it relates and carries no
     coordinates at all, so handing the builder the merged graph makes it demand numbers of a
     reading the run has yet to take.
+
+    Returns:
+        `(graph, documents)`: the scene documents merged, and each one on its own, which is
+        what a document's header is generated from
     """
-    graph = Graph()
+    graph, documents = Graph(), []
     for document in model.graph.graphs():
         if (None, RDF["type"], GEOM_ENT.KinematicTree) in document:
             graph += document
-    return graph
+            documents.append(document)
+    return graph, documents
+
+
+@reader
+def world_trees(model) -> list[dict]:
+    """Every scene tree as scene-dsl builds it, with the header and namespace its document is
+    generated into: the trees the one world model is built from.
+    """
+    _graph, documents = scene_graph(model)
+    trees = []
+    for document in documents:
+        header, namespace = model.scene_headers.get(document.identifier, (None, None))
+        trees.extend(
+            {**tree, "namespace": namespace, "header": header} for tree in build_kdl_trees(document)
+        )
+    return trees
+
+
+@reader
+def segment_index(model) -> tuple[dict, dict]:
+    """Where the world model holds each element the world trees carry.
+
+    Returns:
+        `(segment_by_iri, segment_by_joint)`: the segment name of every tree root, body and frame
+        -- a drawn frame's too, which the run adds to its tree at start -- and of the segment each
+        joint moves, all by IRI
+    """
+    segment_by_iri, segment_by_joint = {}, {}
+    for tree in world_trees(model):
+        segment_by_iri[tree["root_iri"]] = tree["root"]
+        for segment in tree["segments"]:
+            segment_by_iri[segment["iri"]] = segment["name"]
+            if segment["joint"] is not None:
+                segment_by_joint[segment["joint"]["iri"]] = segment["name"]
+        for frame in tree["unplaced_frames"]:
+            segment_by_iri[frame["iri"]] = frame["name"]
+    return segment_by_iri, segment_by_joint
 
 
 @reader
@@ -685,7 +712,8 @@ def scene_kinematics(model):
     Returns:
         `(trees, holders)`: the scene-dsl trees, and per element the trees holding it
     """
-    trees = kinematic_trees(scene_graph(model))
+    graph, _documents = scene_graph(model)
+    trees = kinematic_trees(graph)
     holders = {}
     for tree in trees:
         holder_of = {
@@ -716,33 +744,23 @@ def robot_setups(model):
     """Per-robot chain setups, sourced from the scene-dsl graph.
 
     Returns:
-        `(setups_by_node, trees)`: the setup for each robot's abstract agent node -- the target
-        of a solver's `agn:of-agent` -- and every distinct scene tree, which the one world model
-        is built from
+        the setup for each robot's abstract agent node -- the target of a solver's
+        `agn:of-agent`
     """
     from motion_spec.generation.scene_kdl import chain_for_iri
 
-    # an incomplete scene fixture may carry no tree to slice
-    trees = []
-    for document in model.graph.graphs():
-        if (None, RDF["type"], GEOM_ENT.KinematicTree) not in document:
-            continue
-        header, namespace = model.scene_headers.get(document.identifier, (None, None))
-        trees.extend(
-            {**tree, "namespace": namespace, "header": header} for tree in build_kdl_trees(document)
-        )
     _scene_trees, holders = scene_kinematics(model)
-    chains = {chain["iri"]: (tree, chain) for tree in trees for chain in tree["chains"]}
+    chains = {
+        chain["iri"]: (tree, chain) for tree in world_trees(model) for chain in tree["chains"]
+    }
 
     setups_by_node = {}
     for assembly in agent_assemblies(model):
         if assembly.serial_chain is None:
             continue
         chain = chain_for_iri(chains, str(assembly.serial_chain))
-        owned_trees = set(assembly.owned_trees)
-        # the bound device states the model; with none, only a simulator drives the chain
-        robot_model = DEVICES[assembly.device].robot_model if assembly.device else ""
-        setup = ChainSetup(
+        owned_trees = set(assembly.runtime.owned_trees)
+        setups_by_node[assembly.agent] = ChainSetup(
             chain=ChainBinding(
                 root=assembly.chain_root,
                 root_uri=str(assembly.root_body),
@@ -761,19 +779,8 @@ def robot_setups(model):
                 tree_root=chain["tree_root"],
                 world_segments=chain["world_segments"],
             ),
-            hardware=HardwareBinding(
-                urdf=assembly.urdf,
-                model=robot_model,
-                tool_body=assembly.tool_body,
-                tcp_frame=assembly.tcp_frame,
-            ),
-            runtime=RuntimeBinding(
-                id="",
-                owner=False,
-                prefix=assembly.prefix,
-                owned_trees=assembly.owned_trees,
-                config_key=assembly.config_key,
-            ),
+            hardware=assembly.hardware,
+            runtime=assembly.runtime,
             sensors=assembly.sensors,
             devices=assembly.devices,
             agent=assembly.agent,
@@ -783,12 +790,11 @@ def robot_setups(model):
                 element for element, trees in holders.items() if owned_trees.intersection(trees)
             ),
         )
-        setups_by_node[assembly.agent] = setup
 
-    return setups_by_node, trees
+    return setups_by_node
 
 
-def tree_segments(model, setups, trees=()) -> dict:
+def tree_segments(model, setups) -> dict:
     """Every scene element the built trees carry, by IRI, named as the world model names it.
 
     A chain resolves the whole tree it is sliced from, not only the part it articulates, so a
@@ -798,11 +804,10 @@ def tree_segments(model, setups, trees=()) -> dict:
     where the body's segment is, so it resolves to that segment as it does on a chain.
     """
     graph = model.graph
-    exact = {tree["root_iri"]: tree["root"] for tree in trees}
-    exact |= {segment["iri"]: segment["name"] for tree in trees for segment in tree["segments"]}
-    exact |= {
+    segment_by_iri, _segment_by_joint = segment_index(model)
+    exact = segment_by_iri | {
         str(root_frame_of(URIRef(iri), graph).id): name
-        for iri, name in exact.items()
+        for iri, name in segment_by_iri.items()
         if GEOM_ENT.RigidBody in get_node_types(graph, URIRef(iri))
     }
     placed = {
@@ -1057,12 +1062,11 @@ def runtime_output(model, output, type_, node, frame_node, setup: ChainSetup):
 
 @dataclass(frozen=True)
 class Robots:
-    """Every actuated resource the program commands, and the calls that drive them."""
+    """Every actuated resource the program commands."""
 
     serial_chains: list
     platform_velocity: list
     platform_force: list
-    schedule_steps: list
 
     @cached_property
     def by_id(self) -> dict:
@@ -1216,11 +1220,8 @@ def solvers_in_handler_order(graph, derivation) -> list:
         ConstraintViolation: a solver is run by no constraint handler.
     """
     solver_nodes = []
-    for handler in sorted(
-        graph.subjects(RDF.type, CSTR_HDL["ConstraintHandler"]),
-        key=lambda node: int(graph.value(node, APP.order).value),
-    ):
-        driven = [plan.solver for plan in derivation.controllers_by_handler.get(handler, ())]
+    for handler, plans in derivation.controllers_by_handler.items():
+        driven = [plan.solver for plan in plans]
         run = set(derivation.solvers_by_handler.get(handler, ())) - set(driven)
         for solver in [*driven, *run]:
             if solver not in solver_nodes and SLV.SolverWithInputAndOutput in get_node_types(
@@ -1237,11 +1238,10 @@ def solvers_in_handler_order(graph, derivation) -> list:
     return solver_nodes
 
 
-def build_robots(model, schedule, setups, derivation, backend: str, detect_pose_ids=()) -> Robots:
-    """Build every robot the program commands, and schedule the calls that drive them.
+def build_robots(model, setups, derivation, backend: str, detect_pose_ids=()) -> Robots:
+    """Build every robot the program commands.
 
     Parameters:
-        schedule: the active scope; the steps join `Robots.schedule_steps`
         setups: the chain setup per agent node, from `robot_setups`
         detect_pose_ids: the world poses a detect result writes; the kinematics do not compute
             them, so no chain lists them among its outputs
@@ -1251,7 +1251,6 @@ def build_robots(model, schedule, setups, derivation, backend: str, detect_pose_
             or a chain runs an unsupported robot model.
     """
     graph = model.graph
-    steps = []
 
     platform_velocity = []
     for node in graph.subjects(RDF.type, SLV["VelocityCompositionSolver"]):
@@ -1263,7 +1262,6 @@ def build_robots(model, schedule, setups, derivation, backend: str, detect_pose_
                 str(graph.value(node, AGN["of-agent"])),
             )
         )
-        steps.extend(schedule.of([node], OPS_GENERIC + OPS_SOLVER))
 
     serial_chains = []
     # solvers on one agent share its setup, and so the observations its chain answers
@@ -1284,19 +1282,13 @@ def build_robots(model, schedule, setups, derivation, backend: str, detect_pose_
                 model, node, setup, derivation, detect_pose_ids, observed_by_agent[agent]
             )
         )
-        driven = graph[
-            node : SequencePath(
-                SLV["motion-drivers"], AlternativePath(SLV["cartesian-force"], SLV["joint-force"])
-            )
-        ]
-        steps.extend(schedule.of(driven, OPS_GENERIC + OPS_SOLVER))
 
     platform_force = []
     for node in graph.subjects(RDF.type, SLV["ForceDistributionSolver"]):
         # without its drivers' forces the platform is commanded nothing
-        driven = list(graph[node : SequencePath(SLV["motion-drivers"], SLV["cartesian-force"])])
         forces = tuple(
-            constraint_handler.cartesian_force_specification(model, force) for force in driven
+            constraint_handler.cartesian_force_specification(model, force)
+            for force in graph[node : SequencePath(SLV["motion-drivers"], SLV["cartesian-force"])]
         )
         platform_force.append(
             ForceDistributionSolver(
@@ -1314,7 +1306,6 @@ def build_robots(model, schedule, setups, derivation, backend: str, detect_pose_
                 ),
             )
         )
-        steps.extend(schedule.of([node, *driven], OPS_GENERIC + OPS_SOLVER))
 
     for type_, label in UNIMPLEMENTED_PLATFORM_ALGORITHMS:
         unsupported = next(graph.subjects(RDF.type, type_), None)
@@ -1339,4 +1330,4 @@ def build_robots(model, schedule, setups, derivation, backend: str, detect_pose_
                 f"Supported: {', '.join(driven_devices)}",
             )
 
-    return Robots(serial_chains, platform_velocity, platform_force, steps)
+    return Robots(serial_chains, platform_velocity, platform_force)

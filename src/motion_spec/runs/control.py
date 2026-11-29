@@ -15,8 +15,8 @@ import struct
 import time
 from pathlib import Path
 
-from motion_spec.runs.provenance import rec_run, run_generation
-from motion_spec.telemetry.frame_log_pb import HEADER_FILE, ctrl_shm_name, read_contract, shm_path
+from motion_spec.runs.provenance import generation_header, rec_run, run_generation
+from motion_spec.telemetry.frame_log_pb import ctrl_shm_name, read_contract, shm_path
 
 SIZE = 48
 VERSION = 2
@@ -133,7 +133,7 @@ def run_channel(run_dir: Path) -> ControlChannel:
     generation = run_generation(run_dir)
     if generation is None:
         raise ValueError(f"{run_dir}: the run's document names no generation")
-    header = read_contract(generation / "generated" / "contract" / HEADER_FILE).header
+    header = read_contract(generation_header(generation / "generated")).header
     name = os.environ.get("MOTION_SPEC_CTRL_SHM_NAME") or ctrl_shm_name(
         header.schema_hash, rec_run(run_dir).id
     )

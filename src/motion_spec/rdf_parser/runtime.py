@@ -11,7 +11,7 @@ import collections
 
 from motion_spec_dsl.vocab import KC_OP, SENSORS
 from rdf_utils.constraints import ConstraintViolation
-from rdf_utils.models.vocab import URI_EXEC_PRED_MAPS, URI_EXEC_PRED_MODEL_ENTITY
+from rdf_utils.models.vocab import URI_EXEC_PRED_MAPS
 from rdf_utils.namespace import NS_MM_QUDT_QTY, NS_MM_QUDT_UNIT
 from rdf_utils.naming import get_valid_var_name
 from rdflib import URIRef
@@ -26,8 +26,10 @@ from motion_spec.classes.motion import DataValue
 from motion_spec.classes.qudt import QuantityKind, Unit
 from motion_spec.rdf_parser import quantities
 from motion_spec.rdf_parser.agents import (
+    model_name,
     place_solver_on_chain,
     scene_kinematics,
+    segment_index,
 )
 from motion_spec.rdf_parser.constraint_handler import SOLVER_FAMILIES
 from motion_spec.rdf_parser.devices import DEVICES
@@ -161,17 +163,14 @@ def world_ports(
 
     graph = model.graph
     _scene_trees, holders = scene_kinematics(model)
-    # the entity the innermost mapped tree holding the root names
+    # only a model mapping a tree holding the root places it
     mapped_by_root = {
-        tree["root_iri"]: next(
-            (
-                str(entity)
-                for holder in holders.get(URIRef(tree["root_iri"]), ())
-                if (mapping := graph.value(None, URI_EXEC_PRED_MAPS, holder)) is not None
-                and (entity := graph.value(mapping, URI_EXEC_PRED_MODEL_ENTITY))
-            ),
-            None,
+        tree["root_iri"]: model_name(model, tree["root_iri"])
+        if any(
+            (None, URI_EXEC_PRED_MAPS, holder) in graph
+            for holder in holders.get(URIRef(tree["root_iri"]), ())
         )
+        else None
         for tree in world_trees
     }
     # the scene's own tree at the anchor is the simulator's world; a mapped model there is added free
@@ -188,7 +187,8 @@ def world_ports(
     free_roots = free_root_ports(
         world_trees, {anchored_root}, object_by_body, mapped_by_root, backend
     )
-    joints = joint_ports(serial_chains, world_trees)
+    _segment_by_iri, segment_by_joint = segment_index(model)
+    joints = joint_ports(serial_chains, segment_by_joint)
     aux_cmds = []
     aux_slots: dict[str, int] = {}
     for motion in motions:
@@ -275,15 +275,12 @@ def free_root_ports(
     return free_roots
 
 
-def joint_ports(serial_chains, world_trees) -> list[WorldPort]:
-    """One measured port per joint a solver reports off its chain, numbering each output's slot."""
-    # by joint identity, never by name: two grippers on two arms declare the same local name
-    segment_of_joint = {
-        segment["joint"]["iri"]: segment["name"]
-        for tree in world_trees
-        for segment in tree["segments"]
-        if segment["joint"] is not None
-    }
+def joint_ports(serial_chains, segment_by_joint: dict) -> list[WorldPort]:
+    """One measured port per joint a solver reports off its chain, numbering each output's slot.
+
+    Parameters:
+        segment_by_joint: the segment each joint moves, by joint IRI, from `segment_index`
+    """
     joints = []
     joint_slots: dict[str, int] = {}
     for solver in serial_chains:
@@ -301,7 +298,7 @@ def joint_ports(serial_chains, world_trees) -> list[WorldPort]:
                 joints.append(
                     WorldPort(
                         kind="joint",
-                        segment=segment_of_joint.get(out.joint_uri, ""),
+                        segment=segment_by_joint.get(out.joint_uri, ""),
                         mapping=out.joint_name,
                         slot=slot,
                         owner_id=solver.runtime.id,
@@ -313,13 +310,14 @@ def joint_ports(serial_chains, world_trees) -> list[WorldPort]:
 
 
 def annotate_runtime(
-    serial_chains, motions, world_index=None, world_trees=(), force_solvers=()
+    serial_chains, motions, world_index=None, root_by_segment=None, force_solvers=()
 ) -> list[dict]:
     """Fold onto each solver what running it implies, once every solver is known.
 
     Which runtime it shares, whether it owns that runtime, which of its joint outputs a gripper
     device reports rather than the chain, where on its chain every frame it asks kinematics for
     sits, and -- last, so it sees the runtime flags -- the gravity an RNE solver is built with.
+    ROOT_BY_SEGMENT is the root of the world tree each segment is in, by segment name.
 
     Returns:
         every world-model read the program makes, as `{solver_id, frame_id, segment_name}`, once
@@ -344,7 +342,7 @@ def annotate_runtime(
         solver.hardware.tool_body = solver.hardware.tool_body or None
         solver.hardware.tcp_frame = solver.hardware.tcp_frame or None
 
-    world_frames = solver_world_frames(serial_chains, world_index, world_trees, force_solvers)
+    world_frames = solver_world_frames(serial_chains, world_index, root_by_segment, force_solvers)
 
     modes = collections.defaultdict(set)
     mode_by_driver = {}
@@ -376,19 +374,15 @@ def annotate_runtime(
     return world_frames
 
 
-def solver_world_frames(serial_chains, world_index, world_trees, force_solvers) -> list[dict]:
+def solver_world_frames(serial_chains, world_index, root_by_segment, force_solvers) -> list[dict]:
     """Every world-model read the solvers make, once per `(solver_id, frame_id)`.
 
     Raises:
         ConstraintViolation: a force solver's frame is in no world tree, or one key is read as two
             different frames.
     """
-    root_by_segment = {}
-    for tree in world_trees:
-        root_by_segment[tree["root"]] = tree["root"]
-        for segment in tree["segments"]:
-            root_by_segment[segment["name"]] = tree["root"]
     world_index = world_index or {}
+    root_by_segment = root_by_segment or {}
     reads = [
         frame
         for solver in serial_chains
@@ -408,10 +402,18 @@ def solver_world_frames(serial_chains, world_index, world_trees, force_solvers) 
 
 
 def world_model_poses(
-    serial_chains, standing_publishes, algorithm_data, perceived_pose_ids, world_index, world_trees
+    serial_chains,
+    standing_publishes,
+    algorithm_data,
+    perceived_pose_ids,
+    world_index,
+    root_by_segment,
 ) -> tuple[list, list]:
     """The poses a standing publish reports that no chain answers and nothing perceives, each
     read off the world model every tick, and the world-model reads they make.
+
+    Parameters:
+        root_by_segment: the root of the world tree each segment is in, by segment name
 
     Raises:
         ConstraintViolation: such a pose is seen by a frame other than the one it is taken
@@ -419,11 +421,6 @@ def world_model_poses(
     """
     chain_written = {out.id for solver in serial_chains for out in solver.output}
     by_id = {item.id: item for item in algorithm_data}
-    root_by_segment = {}
-    for tree in world_trees:
-        root_by_segment[tree["root"]] = tree["root"]
-        for segment in tree["segments"]:
-            root_by_segment[segment["name"]] = tree["root"]
     poses: dict[str, dict] = {}
     reads: dict[str, dict] = {}
     for publish in standing_publishes:

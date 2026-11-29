@@ -4,6 +4,7 @@
 
 import "robot.stg"
 import "../../entry/program.stg"
+import "../../entry/robot.stg"
 import "../../entry/motion.stg"
 import "../../entry/telemetry.stg"
 import "../../entry/build.stg"

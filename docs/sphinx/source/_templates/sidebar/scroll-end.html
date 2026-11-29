@@ -1,0 +1,33 @@
+{#- furo's sidebar end, after the version menu the docs workflow passes as
+    `-A versions=latest,dev,<release>,... -A current_version=<name>`; a local build has none.
+    latest and dev share a row; the releases fold into furo's own collapsible tree item. The
+    styles are inline because a release builds with its own conf.py, without this site's CSS. -#}
+{% if versions %}
+{% set names = versions.split(",") %}
+{% set releases = names | reject("in", ["latest", "dev"]) | list %}
+<div class="sidebar-tree">
+  <p class="caption" role="heading"><span class="caption-text">Version</span></p>
+  <ul>
+    <li class="toctree-l1" style="display: flex">
+      {% for name in names if name in ["latest", "dev"] %}
+      <a class="reference" style="flex: 1{% if name == current_version %}; font-weight: bold{% endif %}" href="{{ pathto('', 1) }}../{{ name }}/index.html">{{ name }}</a>
+      {% endfor %}
+    </li>
+    {% if releases %}
+    <li class="toctree-l1 has-children{% if current_version in releases %} current{% endif %}">
+      <a class="reference" href="{{ pathto('', 1) }}../{{ releases[0] }}/index.html">Releases</a>
+      <input class="toctree-checkbox" id="toctree-checkbox-releases" name="toctree-checkbox-releases" role="switch" type="checkbox" aria-label="Toggle the release list"{% if current_version in releases %} checked{% endif %}>
+      <label for="toctree-checkbox-releases"><span class="icon"><svg><use href="#svg-arrow-right"></use></svg></span></label>
+      <ul>
+        {% for name in releases %}
+        <li class="toctree-l2{% if name == current_version %} current-page current{% endif %}">
+          <a class="reference" href="{{ pathto('', 1) }}../{{ name }}/index.html">{{ name }}</a>
+        </li>
+        {% endfor %}
+      </ul>
+    </li>
+    {% endif %}
+  </ul>
+</div>
+{% endif %}
+</div>

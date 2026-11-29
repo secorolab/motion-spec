@@ -3,6 +3,7 @@ name: docs
 on:
   push:
     branches: [main, dev]
+    tags: ["v*"]
   pull_request:
     branches: [main, dev]
   workflow_dispatch:
@@ -23,6 +24,9 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          # every release tag and dev, which the published site holds side by side
+          fetch-depth: 0
       - name: Install Graphviz
         run: |
           sudo apt-get update
@@ -36,7 +40,29 @@ jobs:
       - name: Install documentation dependencies
         run: pip install sphinx myst-parser furo matplotlib
       - name: Build documentation
+        if: github.event_name == 'pull_request'
         run: sphinx-build -W -b html docs/sphinx/source docs/_build/html
+      # One directory per version, each built with its own conf.py; this checkout's sidebar
+      # template adds the version menu to every one. latest/ is the newest release again, and the
+      # site root sends a reader there. dev is built strictly, a release as it was tagged.
+      - name: Build every version
+        if: github.event_name != 'pull_request'
+        run: |
+          releases=$(git tag --list 'v*' --sort=-v:refname)
+          versions=$(printf '%s\n' latest dev $releases | paste -sd, -)
+          newest=$(printf '%s\n' $releases | head -n 1)
+          menu=$PWD/docs/sphinx/source/_templates
+          for version in latest dev $releases; do
+            ref=$version strict=""
+            if [ "$version" = latest ]; then ref=${newest:-origin/dev}; fi
+            if [ "$version" = dev ]; then ref=origin/dev strict=-W; fi
+            git worktree add --detach "$RUNNER_TEMP/$version" "$ref"
+            sphinx-build $strict -b html -D "templates_path=$menu,_templates" \
+              -A "versions=$versions" -A "current_version=$version" \
+              "$RUNNER_TEMP/$version/docs/sphinx/source" "docs/_build/html/$version"
+          done
+          printf '<meta http-equiv="refresh" content="0; url=latest/index.html">\n' \
+            > docs/_build/html/index.html
       - name: Setup Pages
         uses: actions/configure-pages@v5
       - name: Upload artifacts
@@ -45,12 +71,12 @@ jobs:
           path: docs/_build/html
           retention-days: 1
 
-  # Build on every branch and PR so failures surface early; publish only from
-  # main or dev.
+  # Build on every branch and PR so failures surface early; publish from main, dev or a
+  # release tag.
   deploy:
     name: Deploy documentation
     needs: build
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/tags/v'))
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}

@@ -141,7 +141,7 @@ is any.
 motion-spec check DOCUMENT
 ```
 
-Validates a model document (`generated/model/<name>.ld.json`) against the SHACL
+Validates a generation's document (`generated/provenance/generation.ld.json`) against the SHACL
 shapes it names. `gen` runs the same check on every generation.
 
 ### `dashboard`

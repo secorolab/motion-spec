@@ -105,13 +105,7 @@ def load_memory(run_dirs: list[Path]) -> Dataset:
 
     from motion_spec.runs.acceptance import ACCEPTANCE_DATASET
     from motion_spec.runs.memory import MEMORY_DOCUMENT
-    from motion_spec.runs.provenance import (
-        DERIVED_DOCUMENT,
-        GENERATION_DOCUMENT,
-        kept_dsl_document,
-        rec_run,
-        run_generation,
-    )
+    from motion_spec.runs.provenance import GENERATION_DOCUMENT, rec_run, run_generation
 
     install_resolver()
     dataset = Dataset(default_union=True)
@@ -123,13 +117,8 @@ def load_memory(run_dirs: list[Path]) -> Dataset:
         generated = generation / "generated"
         if generated not in generations:
             generations.add(generated)
-            for document in (
-                kept_dsl_document(generated),
-                generated / DERIVED_DOCUMENT,
-                generated / GENERATION_DOCUMENT,
-            ):
-                if document is not None and document.is_file():
-                    dataset.parse(document, format="json-ld")
+            if (generated / GENERATION_DOCUMENT).is_file():
+                dataset.parse(generated / GENERATION_DOCUMENT, format="json-ld")
         recorded_run = rec_run(run_dir)
         for document in (
             recorded_run.store.path(recorded_run.id),

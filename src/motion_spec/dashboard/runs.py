@@ -49,7 +49,7 @@ class RunInfo:
 
     @property
     def log_path(self) -> Path:
-        return frame_log_pb.log_path(self.dir / LOG_REL)
+        return self.dir / LOG_REL
 
     @property
     def state(self) -> State:

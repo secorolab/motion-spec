@@ -32,10 +32,12 @@ digraph pipeline {
 1. **Command.** `cli.py`, `gen`, creates the generation directory and calls
    `generation/pipeline.py:generate_model`.
 2. **Parse.** `load_model` parses the `.robmot` with textX and calls
-   `motion_spec_dsl.gens.generate`, which returns an RDF dataset. The imported
-   `.scenex` and `.fsm` files become named graphs in it.
-3. **Keep the sources** in `generated/source/`, and write the dataset as
-   `generated/model/<name>.ld.json`.
+   `motion_spec_dsl.gens.model_dataset`, which returns an RDF dataset without
+   writing it. The imported `.scenex` and `.fsm` files become named graphs in
+   it, each recorded in its tool's bundle.
+3. **Keep the sources** in `generated/source/`. The dataset, with every graph
+   and bundle the later steps add, is written once at the end as
+   `generated/provenance/generation.ld.json`.
 4. **Check** the dataset against every SHACL shape file it names. This always
    runs; `motion-spec check` is the same check on its own.
 5. **Lower.** `rdf_parser/ir.py:generate_ir` turns the graph into the IR.

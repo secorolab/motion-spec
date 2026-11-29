@@ -117,6 +117,7 @@ exec-context (ns=app) pick-and-place-exec {
     platform:   simulation { name: MuJoCo }
     config:     "robot.toml"
     timestep:   1.0 ms
+    tick:       <fsm.E_STEP>
 }
 ```
 
@@ -134,6 +135,11 @@ exec-context (ns=app) pick-and-place-exec {
 
 `timestep`
 : The nominal control period, in `s` or `ms`.
+
+`tick`
+: Optional. The FSM event the program produces every control cycle. Without
+  it the program produces none, and the FSM leaves its start state only on an
+  event a monitor fires.
 
 ## Units and numbers
 

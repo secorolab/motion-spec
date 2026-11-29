@@ -19,15 +19,13 @@ def resolve_run(path: Path | str) -> tuple[Path, Path, frame_log_pb.LogContract]
             files it generated and the log is not among them.
     """
     input_path = Path(path)
-    # a recorded log has been packed since: resolve before the existence check
-    named = frame_log_pb.log_path(input_path)
-    if not named.exists():
-        raise RecordError(named, "does not exist")
-    if named.is_dir():
-        run_dir = named
+    if not input_path.exists():
+        raise RecordError(input_path, "does not exist")
+    if input_path.is_dir():
+        run_dir = input_path
     else:
-        run_dir = named.parent.parent if named.parent.name == "logs" else named.parent
-    log_path = frame_log_pb.log_path(run_dir / FRAME_LOG if input_path.is_dir() else input_path)
+        run_dir = input_path.parent.parent if input_path.parent.name == "logs" else input_path.parent
+    log_path = run_dir / FRAME_LOG if input_path.is_dir() else input_path
     if not log_path.exists():
         outputs = run_outputs(run_dir)
         if outputs and log_path.resolve() not in [output.resolve() for output in outputs]:

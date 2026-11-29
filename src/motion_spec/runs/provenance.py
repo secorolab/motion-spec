@@ -33,13 +33,11 @@ from rdf_utils.models.prov import (
 from rdf_utils.models.vocab import URI_AGN_TYPE_MOD_AGN, URI_PROV_EXT_TYPE_EXECUTION
 from rdf_utils.namespace import NS_MM_QUDT
 from rdflib import Dataset, Graph, Literal, URIRef
-from rdflib.namespace import PROV, RDF, SDO, TIME
+from rdflib.namespace import DCTERMS, PROV, RDF, SDO, TIME
 from rdflib.term import Node
 
 PROVENANCE_DIR = "provenance"
 GENERATION_DOCUMENT = f"{PROVENANCE_DIR}/generation.ld.json"
-DERIVED_DOCUMENT = f"{PROVENANCE_DIR}/derived.ld.json"
-FRAME_LOG_PACKED = "frame_log.pb.zst"
 
 
 def rec_run(run_dir: Path):
@@ -77,28 +75,19 @@ def run_bundle(run_dir: Path, bundle_id: URIRef) -> Iterator[Graph]:
         yield dataset.graph(bundle_id)
 
 
-def kept_dsl_document(generated: Path) -> Path | None:
-    """The DSL's document of the generation: the model document attributed to the DSL."""
-    graph = read_generation_dataset(generated / GENERATION_DOCUMENT)
-    dsl = next(graph.subjects(SDO.name, Literal("motion_spec_dsl")), None)
-    document = graph.value(predicate=PROV.wasAttributedTo, object=dsl) if dsl else None
-    return generation_file(graph, document, generated.parent) if document is not None else None
-
-
 def built_entity(graph: Graph) -> URIRef | None:
-    """The controller executable's entity in a generation's GRAPH: what the latest build, a
-    transformation cmake is associated with, generated. None when no build is recorded."""
-    cmake = next(graph.subjects(SDO.name, Literal("cmake")), None)
-    builds = list(graph.subjects(PROV.wasAssociatedWith, cmake)) if cmake else []
-    if not builds:
+    """The controller executable's entity in a generation's GRAPH: the executable the latest
+    build generated. None when no build is recorded."""
+    executables = list(graph.subjects(DCTERMS.format, MediaType.EXECUTABLE.iri))
+    if not executables:
         return None
-    build = max(
-        builds,
-        key=lambda activity: graph.value(
-            graph.value(activity, TIME.hasEnd), TIME.inXSDDateTimeStamp
+    return max(
+        executables,
+        key=lambda executable: graph.value(
+            graph.value(graph.value(executable, PROV.wasGeneratedBy), TIME.hasEnd),
+            TIME.inXSDDateTimeStamp,
         ).toPython(),
     )
-    return graph.value(predicate=PROV.wasGeneratedBy, object=build)
 
 
 def built_executable(generated: Path) -> Path | None:
@@ -110,28 +99,20 @@ def built_executable(generated: Path) -> Path | None:
 
 @lru_cache(maxsize=64)
 def generation_model(generated: Path):
-    """The model a generation was made from, as the RDF its tools wrote: the documents its
-    provenance attributes, each graph a named graph, read as a `Model` for the `rdf_parser`
-    readers. Kept per generation, which no step changes once written.
+    """The model a generation was made from, as the RDF its tools wrote: the generation's one
+    document, each graph and bundle a named graph, read as a `Model` for the `rdf_parser`
+    readers. Kept per generation, which no step changes once written; parsed apart from
+    `read_generation_dataset`'s shared copy, since a `Model` adds its derived graph.
 
     Raises:
-        ValueError: the generation's provenance records no model document.
+        ValueError: the generation has no document.
     """
     from motion_spec.rdf_parser.model import Model
 
-    graph = read_generation_dataset(generated / GENERATION_DOCUMENT)
-    paths = (
-        generation_file(graph, entity, generated.parent)
-        for entity in set(graph.subjects(PROV.wasAttributedTo))
-        if (entity, PROV.atLocation, None) in graph
-    )
-    documents = [path for path in paths if path is not None]
-    if not documents:
-        raise ValueError(f"{generated}: its provenance records no model document")
-    dataset = Dataset(default_union=True)
-    for path in documents:
-        dataset.parse(path, format="json-ld")
-    return Model(graph=dataset)
+    document = generated / GENERATION_DOCUMENT
+    if not document.is_file():
+        raise ValueError(f"{generated}: it has no generation document")
+    return Model(graph=parse_generation_dataset(document))
 
 
 def kept_sources(provenance: Graph, generation: Path) -> dict[Path, Node]:
@@ -231,42 +212,39 @@ def read_generation_dataset(document: Path) -> Dataset:
 def record_ir_generation(
     bundle: Graph,
     generation: Path,
-    inputs: dict[URIRef, URIRef],
+    inputs: set[URIRef],
     activity: URIRef,
     model,
     ir_path: Path,
-    derived_path: Path,
     *,
     started: datetime,
     ended: datetime,
 ) -> URIRef:
-    """The IR's transformation from the files INPUTS maps to the agents that wrote them, and
-    MODEL's agents as the modelled agents a run of it is associated with.
+    """The IR's transformation from the model graphs INPUTS, and MODEL's agents as the modelled
+    agents a run of it is associated with.
 
     Returns:
         URI of the IR
     """
     # relative to the generation directory, so the record moves with it
     roots = {generation.resolve(): add_directory_location(bundle, generation)}
-    targets = [capture_file_prov(bundle, path, roots=roots) for path in (ir_path, derived_path)]
+    ir_entity = capture_file_prov(bundle, ir_path, roots=roots)
     load_transformation_prov(
         bundle,
-        set(inputs),
-        targets,
+        inputs,
+        [ir_entity],
         add_package(bundle, "motion_spec"),
         activity_id=activity,
         started=started,
         ended=ended,
     )
-    for source, agent in inputs.items():
-        bundle.add((source, PROV.wasAttributedTo, agent))
 
     from motion_spec.rdf_parser.agents import agent_assemblies
     from motion_spec.rdf_parser.model import local_name
 
     for assembly in agent_assemblies(model):
         add_agent(bundle, assembly.agent, (URI_AGN_TYPE_MOD_AGN,), local_name(assembly.agent))
-    return targets[0]
+    return ir_entity
 
 
 def record_code_generation(
@@ -314,27 +292,25 @@ def record_build(
     )
 
 
-def build_derivation_document(
+def record_derivations(
     derivations: list, derived: Graph, authored: list[Graph], activity: URIRef
-) -> Graph:
-    """Declare what IR generation added: every derived entity of DERIVATIONS, with what it is and
-    what it is computed from, and every node it materialized in DERIVED.
+) -> None:
+    """Declare in DERIVED what IR generation added: every derived entity of DERIVATIONS, with what
+    it is and what it is computed from, and every node it materialized there.
 
     A frame-log slot names its value by IRI, and most of those values have no node in the
-    authored model; without this graph a run graph could make no statement about them. ACTIVITY
-    is the IR's generation, as the generation document names it.
+    AUTHORED graphs; without this a run graph could make no statement about them. ACTIVITY is the
+    IR's generation, as the generation document names it.
     """
-    graph = Graph()
+    materialized = set(derived.subjects())
     for entry in derivations:
-        add_derivation(graph, entry, activity)
-    graph += derived
-    for subject in set(derived.subjects()):
+        add_derivation(derived, entry, activity)
+    for subject in materialized:
         if isinstance(subject, URIRef) and not any(
-            (subject, None, None) in document for document in authored
+            (subject, None, None) in graph for graph in authored
         ):
-            add_entity(graph, subject)
-            graph.add((subject, PROV.wasGeneratedBy, activity))
-    return graph
+            add_entity(derived, subject)
+            derived.add((subject, PROV.wasGeneratedBy, activity))
 
 
 def add_derivation(graph: Graph, entry: dict, activity: URIRef) -> None:
@@ -488,8 +464,8 @@ def record_draw(
 
 def record_files(bundle: Graph, run: URIRef, run_dir: Path, generation: Path) -> None:
     """Add to BUNDLE, as entities RUN generated, each output found in RUN_DIR: the console log,
-    camera videos, and every file of the ROS bag once rosbag2 closed it. The packed frame log is
-    the runner's, recorded where it packs it.
+    camera videos, and every file of the ROS bag once rosbag2 closed it. The frame log is
+    recorded by the runner.
     """
     logs = run_dir / "logs"
     generated = [logs / "console.log", *logs.glob("*.mp4")]
@@ -503,19 +479,15 @@ def record_files(bundle: Graph, run: URIRef, run_dir: Path, generation: Path) ->
 
 def run_outputs(run_dir: Path) -> list[Path]:
     """The local paths of the files the run's document in RUN_DIR records the run as having
-    generated, or derived from one, like the packed frame log; empty before its outputs are recorded
-    or when the document does not exist."""
+    generated; empty before its outputs are recorded or when the document does not exist."""
     run = rec_run(run_dir)
     graph = run.store.load(run.id)
     if graph is None:
         return []
     graph.default_union = True
-    generated = set(graph.subjects(PROV.wasGeneratedBy, run.node))
-    entities = generated | {
-        entity for source in generated for entity in graph.subjects(PROV.wasDerivedFrom, source)
-    }
     paths = [
-        generation_file(graph, entity, Path(run_dir).resolve().parents[1]) for entity in entities
+        generation_file(graph, entity, Path(run_dir).resolve().parents[1])
+        for entity in graph.subjects(PROV.wasGeneratedBy, run.node)
     ]
     return [path for path in paths if path is not None]
 

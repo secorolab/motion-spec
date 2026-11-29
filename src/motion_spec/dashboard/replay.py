@@ -346,7 +346,7 @@ def log_events(log: Path, contract) -> dict:
     if size <= scan["size"]:
         return scan["result"]
     scan["size"] = size
-    with frame_log_pb.open_log(log) as fh:
+    with open(log, "rb") as fh:
         for frame, offset in frame_log_pb.raw_frames(fh, contract, scan["offset"]):
             scan["offset"] = offset
             scan_frame(scan, frame, contract)
@@ -486,7 +486,7 @@ def plot_series(run_dir: Path, names: list[str], window: tuple | None = None) ->
     first, last = window or (0, max(0, health.get("written_frames", 0) - 1))
     step = max(1, (last - first + 1) // 1600)
     series = {name: [] for name in names}
-    with frame_log_pb.open_log(log) as fh:
+    with open(log, "rb") as fh:
         for index, (frame, _) in enumerate(frame_log_pb.raw_frames(fh, contract)):
             if index > last:
                 break

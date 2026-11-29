@@ -12,6 +12,7 @@ exec-context (ns=app) shared-motion-exec {
     platform:   simulation { name: MuJoCo }
     config:     "robot.toml"
     timestep:   1.0 ms
+    tick:       <sm.E_STEP>
 }
 
 context (ns=app) shared {

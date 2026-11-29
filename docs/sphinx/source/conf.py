@@ -11,11 +11,6 @@ extensions = ["myst_parser", "sphinx.ext.graphviz", "sphinx.ext.mathjax"]
 myst_heading_anchors = 3
 html_theme = "furo"
 html_title = "motion-spec"
-html_theme_options = {
-    "footer_icons": [
-        {"name": "SECORO", "url": "https://secoro.uni-bremen.de", "html": "secoro.uni-bremen.de"}
-    ]
-}
 html_static_path = ["_static"]
 templates_path = ["_templates"]
 graphviz_output_format = "svg"

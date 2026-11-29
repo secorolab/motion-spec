@@ -42,8 +42,8 @@ jobs:
       - name: Build documentation
         if: github.event_name == 'pull_request'
         run: sphinx-build -W -b html docs/sphinx/source docs/_build/html
-      # One directory per version, each built with its own conf.py; this checkout's sidebar
-      # template adds the version menu to every one. latest/ is the newest release again, and the
+      # One directory per version, each built with its own conf.py; this checkout's templates
+      # add the version menu and the footer link to every one, and the copyright is set here. latest/ is the newest release again, and the
       # site root sends a reader there. dev is built strictly, a release as it was tagged.
       - name: Build every version
         if: github.event_name != 'pull_request'
@@ -57,7 +57,7 @@ jobs:
             if [ "$version" = latest ]; then ref=${newest:-origin/dev}; fi
             if [ "$version" = dev ]; then ref=origin/dev strict=-W; fi
             git worktree add --detach "$RUNNER_TEMP/$version" "$ref"
-            sphinx-build $strict -b html -D "templates_path=$menu,_templates" \
+            sphinx-build $strict -b html -D "templates_path=$menu,_templates" -D "copyright=%Y, SECORO AG" \
               -A "versions=$versions" -A "current_version=$version" \
               "$RUNNER_TEMP/$version/docs/sphinx/source" "docs/_build/html/$version"
           done

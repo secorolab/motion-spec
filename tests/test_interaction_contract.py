@@ -28,7 +28,7 @@ TABLE_EDGE_REACH = (
 @pytest.fixture
 def interaction_ir(tmp_path: Path) -> dict:
     """The force-interaction model: admittance, arc re-entry, until groups."""
-    loaded = load_model(ARC, tmp_path)
+    loaded = load_model(ARC)
     return generate_ir(loaded.model, loaded.fsm)[0]
 
 
@@ -36,7 +36,7 @@ def interaction_ir(tmp_path: Path) -> dict:
 def geometric_operators_ir(tmp_path: Path) -> dict:
     """A table-edge reach over Table II of Borghesan et al., "Introducing Geometric Constraint
     Expressions Into Robot Constrained Motion Specification and Control", IEEE RA-L 1(2), 2016."""
-    loaded = load_model(TABLE_EDGE_REACH, tmp_path)
+    loaded = load_model(TABLE_EDGE_REACH)
     return generate_ir(loaded.model, loaded.fsm)[0]
 
 
@@ -99,7 +99,7 @@ def test_a_wrench_reaches_the_ir_in_the_frames_its_source_states(
     source = edited.read_text()
     assert old in source
     edited.write_text(source.replace(old, new, 1))
-    loaded = load_model(edited, tmp_path / "model")
+    loaded = load_model(edited)
     ir, _header_record, _derivations = generate_ir(loaded.model, loaded.fsm)
     outputs = [
         output

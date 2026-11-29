@@ -9,6 +9,7 @@ exec-context (ns=app) table-edge-reach-exec {
     platform:   simulation { name: MuJoCo }
     config:     "table_edge_reach.toml"
     timestep:   1.0 ms
+    tick:       <fsm.E_STEP>
 }
 
 context (ns=app) shared {

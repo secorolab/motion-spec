@@ -35,7 +35,7 @@ class FrameLogTail:
             self.contract = frame_log_pb.read_contract(self.path)
         except (RecordError, DecodeError):
             return None  # header still being written
-        self._fh = frame_log_pb.open_log(self.path)
+        self._fh = open(self.path, "rb")
         return self.contract
 
     def poll(self, stride: int = 1) -> list[dict]:

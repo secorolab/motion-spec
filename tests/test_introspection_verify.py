@@ -110,9 +110,9 @@ def test_a_logless_run_verifies_and_its_provenance_says_it_kept_no_log(
 
 
 def test_a_recorded_log_that_is_lost_fails_verification(run_dir: Path) -> None:
-    (run_dir / "logs" / "frame_log.pb.zst").unlink()
+    (run_dir / "logs" / "frame_log.pb").unlink()
 
-    with pytest.raises(RecordError, match="frame_log.pb.zst: missing"):
+    with pytest.raises(RecordError, match="frame_log.pb: missing"):
         verify_run(run_dir)
 
 

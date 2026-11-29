@@ -23,7 +23,7 @@ Comments start with `//` and run to the end of the line.
 
 ## Blocks
 
-`exec-context (ns=N) NAME { runs-scene: platform: config: timestep: }`
+`exec-context (ns=N) NAME { runs-scene: platform: config: timestep: tick: }`
 : [Anatomy of a model](../concepts/model.md#the-execution-context)
 
 `context (ns=N) NAME { world { } spec { } }`

@@ -75,7 +75,7 @@ def build_memory(run_dir: Path) -> Path:
     model_graph = generation_model(generation / "generated").graph
     # the process the run was delegated to carried out every phase
     process = run_process(record, run) or run
-    log = frame_log_pb.log_path(run_dir / FRAME_LOG)
+    log = run_dir / FRAME_LOG
     header = (contract := frame_log_pb.read_contract(log)).header
     occurrences = scan_occurrences(log, contract)
 
@@ -227,7 +227,7 @@ def scan_occurrences(log: Path, contract) -> dict:
     goal_was, monitor_was = {}, {}
     last_t = 0.0
     runs_in = {motion.fsm_state: motion.index for motion in contract.header.motions}
-    with frame_log_pb.open_log(log) as fh:
+    with open(log, "rb") as fh:
         for frame, _ in frame_log_pb.raw_frames(fh, contract):
             last_t = frame.t
             if not phases or frame.fsm_state != phases[-1]["state"]:

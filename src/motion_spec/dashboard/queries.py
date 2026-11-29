@@ -13,14 +13,13 @@ import rdflib
 
 from motion_spec.dashboard import roots
 from motion_spec.dashboard.catalog import classify_quads, graph_name, term_graphs
-from motion_spec.dashboard.graph import GraphService, load_document
+from motion_spec.dashboard.graph import GraphService
 from motion_spec.dashboard.metadata import LOCK, generation_of, write_document
 from motion_spec.dashboard.roots import HEADER_REL, STATE_REL, json_file
 from motion_spec.dashboard.runs import RunInfo
 from motion_spec.dashboard.sources import declaration_lines
 from motion_spec.runs.provenance import (
     GENERATION_DOCUMENT,
-    kept_dsl_document,
     kept_sources,
     read_generation_dataset,
     run_generation,
@@ -249,16 +248,13 @@ LINT_SEVERITY = "warn"
 def model_lint(generation_dir: Path) -> dict:
     """What the design graph says about itself: terms declared and read by nothing.
 
-    A generation with no model document lints to nothing rather than failing.
+    A generation with no document lints to nothing rather than failing.
     """
-    generated = generation_dir / "generated"
-    document = kept_dsl_document(generated)
-    if document is None:
+    document = generation_dir / "generated" / GENERATION_DOCUMENT
+    if not document.is_file():
         return {"items": []}
-    dataset = rdflib.Dataset(default_union=True)
-    load_document(document, dataset)
-    provenance = read_generation_dataset(generated / GENERATION_DOCUMENT)
-    authored = next((path for path in kept_sources(provenance, generation_dir) if path.suffix == ".robmot"), None)
+    dataset = read_generation_dataset(document)
+    authored = next((path for path in kept_sources(dataset, generation_dir) if path.suffix == ".robmot"), None)
     lines = declaration_lines(authored) if authored else {}
     term, value = rdflib.Variable("term"), rdflib.Variable("value")
     items = [

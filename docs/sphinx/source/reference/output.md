@@ -33,7 +33,6 @@ pick_and_place/20261128T233830185232Z/
       scene_dsl/robots/kinova_gen3_7dof.ktree
       scene_dsl/robots/robotiq_2f85.ktree
     model/
-      pick_and_place.ld.json        the model as one RDF dataset (JSON-LD)
       ir.json                       intermediate representation
     code/
       main.cpp                      the control loop
@@ -53,8 +52,7 @@ pick_and_place/20261128T233830185232Z/
     contract/
       frame_log_header.pb           how to decode this generation's frame logs
     provenance/
-      generation.ld.json            who generated what, from which inputs
-      derived.ld.json               what the generator derived, and from what
+      generation.ld.json            the model graphs, what was derived, and who generated what
   build/                            CMake build tree and the program
   logs/console.log                  what gen and build printed
   runs/<run-id>/                    one directory per run
@@ -70,7 +68,7 @@ checks the robot configuration before the program starts.
 ```text
 runs/<run-id>/
   logs/
-    frame_log.pb.zst                frame log, compressed when the program exits
+    frame_log.pb                    frame log
     console.log                     what the program printed
     <camera>.mp4                    with --record
   files/

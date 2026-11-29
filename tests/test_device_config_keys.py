@@ -17,7 +17,7 @@ from motion_spec.rdf_parser.ir import generate_ir
 def test_every_derived_key_matches_the_configs_sections(name: str, tmp_path) -> None:
     """The runner fails a run in both directions, a missing section and an unbound one, so this
     must be an exact set match. [ros.*] configures publishers, not a device the run binds."""
-    loaded = load_model(EXAMPLES[name] / f"{name}.robmot", tmp_path / "generated" / "model")
+    loaded = load_model(EXAMPLES[name] / f"{name}.robmot")
     ir, _header_record, _derivations = generate_ir(loaded.model, loaded.fsm)
     keys = {
         device.config_key

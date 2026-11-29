@@ -20,6 +20,7 @@ from motion_spec_dsl.vocab import (
     CSTR_EXT,
     CSTR_HDL,
     CSTR_HDL_EXT,
+    EXEC,
     GEOM_OP,
     GEOM_OP_EXT,
     KC_STAT,
@@ -844,7 +845,8 @@ def build_motions(model, handlers, robots, computation, derivation, fsm, served_
         motion.declared_pose_components = declared_pose_component_entries(
             model, computation.indexes, collect_motion_references(motion, computation.functions)
         )
-    meta = apply_fsm_wiring(motions, fsm, solvers_by_id.values())
+    tick = next(model.graph.objects(None, EXEC.tick), None)
+    meta = apply_fsm_wiring(motions, fsm, solvers_by_id.values(), tick)
     for index, motion in enumerate(motions):
         motion.index = index
         motion.when_needs_state = bool(motion.when_elapsed_ids or motion.when_monitors)

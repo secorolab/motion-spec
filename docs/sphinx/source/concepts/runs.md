@@ -74,13 +74,12 @@ Every generation and run records where it came from, as RDF in the
 [PROV](https://www.w3.org/TR/prov-o/) vocabulary.
 
 `generated/provenance/generation.ld.json`
-: The generation as an activity: the tools that took part with their versions
-  and revisions, the input files with their hashes, the copies kept in
-  `generated/source/`, and each build.
-
-`generated/provenance/derived.ld.json`
-: Every value the generator derived and what it was derived from, with its
-  quantity kind and unit.
+: The generation's one dataset. Its model graphs are the motion model, scene
+  and FSM, plus every value the generator derived and what it was derived
+  from, with its quantity kind and unit. Its bundles record the generation as
+  an activity: the tools that took part with their versions and revisions, the
+  input files with their hashes, the copies kept in `generated/source/`, and
+  each build.
 
 `runs/<run-id>/provenance/<run-id>.ld.json`
 : The run: state, verdict, start, end and host; the program it executed and the

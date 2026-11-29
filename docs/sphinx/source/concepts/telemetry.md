@@ -3,7 +3,7 @@
 Every control cycle the program records one **frame**: the state it was in,
 every constraint it evaluated, every value it computed, and how long the cycle
 took. The frames of a run are its frame log,
-`runs/<run-id>/logs/frame_log.pb.zst`.
+`runs/<run-id>/logs/frame_log.pb`.
 
 The log is the record of a run. Diagnose from it first; there is no need to add
 print statements to generated code for values the log already has.
@@ -112,7 +112,7 @@ To get the names, read the header in Python:
 from pathlib import Path
 from motion_spec.telemetry import frame_log_pb
 
-header = frame_log_pb.read_contract(Path("runs/first/logs/frame_log.pb.zst")).header
+header = frame_log_pb.read_contract(Path("runs/first/logs/frame_log.pb")).header
 print([state.id for state in header.fsm_states])
 print([(motion.index, motion.id) for motion in header.motions])
 print([controller.constraint_id for controller in header.motions[2].controllers])

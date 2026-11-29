@@ -231,6 +231,7 @@ exec-context (ns=app) pick-and-place-exec {
     platform:   simulation { name: MuJoCo }
     config:     "robot.toml"
     timestep:   1.0 ms
+    tick:       <fsm.E_STEP>
 }
 ```
 
@@ -279,7 +280,6 @@ GENERATION="$MOTION_SPEC_GEN/latest"
 ```text
 info   generation .../generations/pick_and_place/20261129T001427065999Z
 step   loading .../01_pick_and_place/pick_and_place.robmot
-info   wrote .../generated/model/pick_and_place.ld.json
 step   keeping sources in .../generated/source
 step   checking 13 SHACL shape files
 step   writing the IR

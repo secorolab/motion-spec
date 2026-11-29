@@ -12,8 +12,10 @@ from motion_spec.classes.geometry import Wrench
 from motion_spec.classes.solvers import SolverWithInputAndOutput
 
 
-def apply_fsm_wiring(motions, fsm, solvers) -> dict:
+def apply_fsm_wiring(motions, fsm, solvers, tick) -> dict:
     """Tag the monitors that fire the FSM, and return the wiring codegen needs beside it.
+
+    TICK is the event the execution context's control cycle produces every step, or None.
 
     Raises:
         ConstraintViolation: a motion declares no `until` and the model imports no FSM, so nothing
@@ -42,7 +44,7 @@ def apply_fsm_wiring(motions, fsm, solvers) -> dict:
 
     namespace = fsm["name"].lower()
     event_by_uri = {uri: token for token, uri in fsm["event_uris"].items()}
-    step_event = "E_STEP" if "E_STEP" in fsm["event_uris"] else None
+    step_event = event_by_uri.get(str(tick)) if tick is not None else None
     states_by_event, outgoing, fired_by_state, step_transitions = fsm_edges(fsm, step_event)
     meta = {
         "cpp_namespace": namespace,

@@ -31,7 +31,6 @@ from motion_spec.dashboard.sources import aligned_rows, authored_lines
 from motion_spec.rdf_parser.agents import agent_cameras
 from motion_spec.rdf_parser.deployment import platform_facts
 from motion_spec.runs.provenance import (
-    FRAME_LOG_PACKED,
     GENERATION_DOCUMENT,
     generation_model,
     kept_sources,
@@ -470,5 +469,5 @@ def run_recorded(run_dir: Path | None) -> bool | None:
     """Whether the ended run's provenance records a frame log it generated; None until it ended."""
     if run_dir is None or not run_ended(run_dir):
         return None
-    log = (run_dir / "logs" / FRAME_LOG_PACKED).resolve()
+    log = (run_dir / "logs" / "frame_log.pb").resolve()
     return log in [output.resolve() for output in run_outputs(run_dir)]

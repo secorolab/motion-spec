@@ -227,8 +227,9 @@ model therefore see the same instant.
 ## Start and end
 
 Start
-: The state machine starts in `S_START`. The program produces `E_STEP` every
-  cycle, and the first one moves it to `S_WAIT`. There the arm holds its home
+: The state machine starts in `S_START`. The program produces the event the
+  exec-context names as its `tick`, here `E_STEP`, every cycle, and the first
+  one moves it to `S_WAIT`. There the arm holds its home
   pose until a goal arrives on the ROS action server; a monitor turns the goal
   into `E_GOAL`.
 

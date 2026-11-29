@@ -27,7 +27,7 @@ def shared_units(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list]:
     A fixture of its own rather than a demo model: the invariant is about the lowering, and a
     demo restructured for reasons of its own has twice left it untested.
     """
-    loaded = load_model(MODEL, tmp_path_factory.mktemp("shared_motion"))
+    loaded = load_model(MODEL)
     ir, _header_record, _derivations = generate_ir(loaded.model, loaded.fsm)
     by_specification: dict[str, list] = {}
     for unit in ir["coordination"]["motions"]:

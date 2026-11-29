@@ -8,7 +8,6 @@ and a log embeds it, so a reader builds its classes from the log alone."""
 
 from __future__ import annotations
 
-import io
 import subprocess
 import tempfile
 from collections.abc import Iterator
@@ -19,9 +18,6 @@ from typing import Any
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
 
 PROTO_PACKAGE = "motion_spec.telemetry.log"
-
-# written plain, packed after the run: readers accept either
-LOG_SUFFIX = ".zst"
 
 
 class RecordError(ValueError):
@@ -60,31 +56,6 @@ def shm_path(name: str) -> Path:
     if name.startswith("/") and "/" not in name[1:]:
         return Path("/dev/shm") / name[1:]
     return Path(name)
-
-
-def log_path(path: Path | str) -> Path:
-    """The frame log that is actually there, compressed or not, given either name."""
-    path = Path(path)
-    if path.suffix == LOG_SUFFIX:
-        return path if path.exists() or not path.with_suffix("").exists() else path.with_suffix("")
-    packed = path.with_name(path.name + LOG_SUFFIX)
-    return packed if packed.exists() and not path.exists() else path
-
-
-def open_log(path: Path | str):
-    """Open a frame log for reading, unpacking it first if it was archived compressed.
-
-    Into memory rather than through a streaming decompressor: the readers seek -- to the end
-    to see whether the writer stopped mid-record, and by offset to walk records -- and a
-    zstd stream only goes forwards. A decoded log costs more than this anyway.
-    """
-    path = log_path(path)
-    if path.suffix != LOG_SUFFIX:
-        return path.open("rb")
-    import zstandard
-
-    with path.open("rb") as packed:
-        return io.BytesIO(zstandard.ZstdDecompressor().stream_reader(packed).read())
 
 
 POSE_NAMES = ("px", "py", "pz", "qx", "qy", "qz", "qw")
@@ -231,7 +202,7 @@ def read_delimited(fh, *, partial_ok: bool = False) -> bytes | None:
 
 def tail_is_partial(path: Path | str) -> bool:
     """Whether the log ends mid-record, i.e. the writer never closed it."""
-    with open_log(path) as fh:
+    with open(path, "rb") as fh:
         offset = 0
         while True:
             data, next_offset = read_delimited_at(fh, offset)
@@ -318,7 +289,7 @@ class LogContract:
 
 def read_contract(path: Path | str) -> LogContract:
     """Read a log's header record and build its decode contract from that alone."""
-    with open_log(path) as fh:
+    with open(path, "rb") as fh:
         data = read_delimited(fh)
     if data is None:
         raise RecordError(path, "empty frame log")
@@ -442,7 +413,7 @@ def raw_frames(fh, contract: LogContract, offset: int = 0) -> Iterator[tuple[Any
 def read_sampling(path: Path | str) -> dict | None:
     """The run's draw, written right after the header; None for a run that sampled nothing."""
     contract = read_contract(path)
-    with open_log(path) as fh:
+    with open(path, "rb") as fh:
         read_delimited(fh)
         data = read_delimited(fh, partial_ok=True)
     if data is None:
@@ -461,11 +432,11 @@ def read_health(path: Path | str) -> dict | None:
     """The writer's account of the log at PATH -- frames attempted, accepted, written, write
     errors, dropped, and whether all of them reached the log -- from its last record; None when
     there is no log or the writer has not closed it."""
-    if not log_path(path).exists():
+    if not Path(path).exists():
         return None
     contract = read_contract(path)
     last = None
-    with open_log(path) as fh:
+    with open(path, "rb") as fh:
         offset = 0
         while (found := read_delimited_at(fh, offset))[0] is not None:
             last, offset = found
@@ -480,7 +451,7 @@ def frame_records(path: Path | str, contract: LogContract | None = None) -> Iter
     """Decoded frames, in order. Needs no companion file -- the log describes itself."""
     if contract is None:
         contract = read_contract(path)
-    with open_log(path) as fh:
+    with open(path, "rb") as fh:
         for frame, _ in raw_frames(fh, contract):
             yield parse_frame(frame, contract)
 

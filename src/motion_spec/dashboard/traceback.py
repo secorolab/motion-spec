@@ -38,7 +38,7 @@ def run_traceback(run_dir: Path) -> dict:
     from motion_spec.telemetry import frame_log_pb
 
     dataset = load_memory([Path(run_dir)])
-    log = frame_log_pb.log_path(Path(run_dir) / "logs" / "frame_log.pb")
+    log = Path(run_dir) / "logs" / "frame_log.pb"
     period = frame_log_pb.read_contract(log).header.nominal_period_ns / 1e9 if log.exists() else 0.0
 
     phases = {}

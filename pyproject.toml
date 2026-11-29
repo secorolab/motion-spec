@@ -30,8 +30,6 @@ dependencies = [
     "protobuf>=4.22",
     # `motion-spec setup` reads the .repos manifests with it.
     "PyYAML",
-    # An archived run's frame log is zstd-packed.
-    "zstandard",
     "numpy",
     "scipy>=1.16",
 ]

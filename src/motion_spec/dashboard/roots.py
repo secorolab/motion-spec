@@ -18,7 +18,7 @@ from functools import lru_cache
 from importlib import metadata
 from pathlib import Path
 
-from motion_spec.runs.provenance import FRAME_LOG_PACKED, artifact_size
+from motion_spec.runs.provenance import artifact_size
 from motion_spec.setup import ENVIRONMENT_FILES, generations_root
 from motion_spec.telemetry.frame_log_pb import HEADER_FILE
 
@@ -163,12 +163,7 @@ def storage_totals() -> dict:
     files = [path for path in GENERATIONS.rglob("*") if path.is_file()]
     return {
         "generations_bytes": sum(path.stat().st_size for path in files),
-        # a log being written, or a packed archived one
-        "logs_bytes": sum(
-            path.stat().st_size
-            for path in files
-            if path.name in ("frame_log.pb", FRAME_LOG_PACKED)
-        ),
+        "logs_bytes": sum(path.stat().st_size for path in files if path.name == "frame_log.pb"),
     }
 
 

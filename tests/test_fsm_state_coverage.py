@@ -96,4 +96,4 @@ def test_every_state_the_fsm_can_hold_in_has_a_motion(
         for mid, state, motion_id, when_monitors in motions
     ]
     with pytest.raises(ConstraintViolation, match=rejection):
-        apply_fsm_wiring(units, document, [])
+        apply_fsm_wiring(units, document, [], f"{NS}E_STEP")

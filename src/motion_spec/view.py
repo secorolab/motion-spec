@@ -9,7 +9,6 @@ at the home its declared robot config states, which is what makes it useful for 
 
 from __future__ import annotations
 
-import tempfile
 from pathlib import Path
 
 from motion_spec.generation.pipeline import load_model
@@ -18,8 +17,7 @@ from motion_spec.rdf_parser import agents, deployment
 
 def view(model_path: Path, headless: bool, backend) -> None:
     """Compose MODEL_PATH's scene in BACKEND, describe it, and open its viewer unless HEADLESS."""
-    with tempfile.TemporaryDirectory(prefix="motion-spec-view-") as scratch:
-        model = load_model(model_path, Path(scratch)).model
+    model = load_model(model_path).model
     robot_config = deployment.platform_config(deployment.read_platform(model))
     poses = []
     for assembly in agents.agent_assemblies(model):

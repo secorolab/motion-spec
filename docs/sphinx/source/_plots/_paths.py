@@ -1,6 +1,5 @@
-"""Panel-drawing functions for the five path kinds, shared by the combined overview
-figure (path_kinds.py) and the per-kind standalone figures (path_kind_*.py) so both are
-generated from the exact same plotting code -- never redrawn twice."""
+"""Panel-drawing functions for the five path kinds, drawn by the per-kind figures
+(path_kind_*.py)."""
 
 import numpy as np
 

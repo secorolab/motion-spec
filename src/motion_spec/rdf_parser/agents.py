@@ -40,7 +40,7 @@ from scene_dsl.rdf.sensors import CAMERA_TYPES
 from scene_dsl.rdf_parser.kinematics import body_of_frame, root_frame_of
 from scene_dsl.rdf_parser.mapped_inertia import model_path
 from scene_dsl.rdf_parser.sensors import CameraModel
-from scene_dsl.rdf_parser.vocab import NS_MM_ROS
+from scene_dsl.rdf_parser.vocab import NS_MM_ROS, URI_BDD_PRED_ELEMS
 
 from motion_spec.backends import BACKENDS
 from motion_spec.classes.base import unique_by_id
@@ -80,7 +80,7 @@ def config_key(model, element, agent, drives: str) -> str:
     """
     if drives:
         return f"{local_name(agent)}.{local_name(element)}"
-    owners = quantities.scene_instance(model).scene_model.sets_of.get(element, set())
+    owners = set(model.graph.subjects(URI_BDD_PRED_ELEMS, element))
     if len(owners) != 1:
         raise ConstraintViolation(
             "scene",
@@ -185,10 +185,10 @@ def model_name(model, body) -> str | None:
     body = URIRef(body)
     kgraph = scene_kinematics(model)
     instance = quantities.scene_instance(model)
-    mapped = instance.mapped_model(body, kgraph.trees)
+    mapped = instance.mapped_model(body, kgraph)
     if mapped is not None and mapped.mapping.target_id == body:
         return mapped.mapping.entity
-    composing = instance.composing_model(body, kgraph.trees)
+    composing = instance.composing_model(body, kgraph)
     if (
         composing is not None
         and BACKENDS[platform_facts(model)["backend"]].tree_entity_is_root
@@ -291,7 +291,7 @@ def agent_assemblies(model) -> list[AgentAssembly]:
         root_tree = root_model.mapping.target_id
         root_frame, root_body = chain.root_frame, chain.root_body
         tip_frame, tip_body = chain.tip_frame, chain.tip_body
-        tip_model = instance.composing_model(tip_body, kgraph.trees) or root_model
+        tip_model = instance.composing_model(tip_body, kgraph) or root_model
         root_name = model_name(model, root_body) or local_name(root_body)
         urdf = file_of[root_model.model.id]
         # the same file composed twice needs a prefix per use, or the simulator repeats its names

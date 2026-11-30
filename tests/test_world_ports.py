@@ -29,7 +29,7 @@ def scene() -> tuple[SimpleNamespace, list[dict]]:
     document = model.graph.graph(URIRef(path.as_uri()))
     document += create_scenex_model_graph(scenex_metamodel().model_from_file(path))
     return model, build_kdl_trees(
-        document, kinematic_trees(document), quantities.scene_instance(model)
+        document, kinematic_trees(document), [quantities.scene_instance(model)]
     )
 
 

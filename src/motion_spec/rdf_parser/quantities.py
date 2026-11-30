@@ -1168,10 +1168,10 @@ def spawned_unit(model, body, kgraph) -> URIRef | None:
     """What the simulator spawns BODY as part of: the scene object whose model maps it, else the
     tree a model composes it from; None for a body of the scene itself."""
     instance = scene_instance(model)
-    mapped = instance.mapped_model(body, kgraph.trees)
+    mapped = instance.mapped_model(body, kgraph)
     if mapped is not None and mapped.element in instance.object_models:
         return mapped.element
-    composing = instance.composing_model(body, kgraph.trees)
+    composing = instance.composing_model(body, kgraph)
     return composing.mapping.target_id if composing is not None else None
 
 
@@ -1196,7 +1196,7 @@ def mount_host(model, mount, kgraph) -> tuple[URIRef, URIRef] | None:
     model element to attach to. None where a moving joint or the tree's root comes first.
     """
     host, host_frame = mount.parent, mount.parent_frame
-    while scene_instance(model).mapped_model(host, kgraph.trees) is None:
+    while scene_instance(model).mapped_model(host, kgraph) is None:
         above = kgraph.mount(host)
         if above is None:
             return None
@@ -1225,11 +1225,11 @@ def placement_of(model, body, mount, kgraph) -> RigidTransform | SampledPose | N
     hosted = mount_host(model, mount, kgraph) if mount is not None else None
     if hosted is None:
         frame, wrt = root_frame_of(body, graph).id, kgraph.anchor.id
-        mapped = instance.mapped_model(body, kgraph.trees)
+        mapped = instance.mapped_model(body, kgraph)
         sampleable = mapped is not None and mapped.element in instance.object_models
     else:
         host, host_frame = hosted
-        if instance.mapped_model(host, kgraph.trees).mapping.target_id == host:
+        if instance.mapped_model(host, kgraph).mapping.target_id == host:
             frame, wrt, sampleable = host_frame, root_frame_of(host, graph).id, False
         else:
             frame, wrt, sampleable = mount.child_frame, host_frame, False
@@ -1250,8 +1250,7 @@ def placement_of(model, body, mount, kgraph) -> RigidTransform | SampledPose | N
         return sampled
     if hosted is None:
         return kgraph.pose_in_anchor(frame, graph)
-    host_tree = next(tree for tree in kgraph.trees if host in tree.bodies)
-    return host_tree.pose_through_fixed_joints(frame, wrt, graph)
+    return kgraph.tree_of[host].pose_through_fixed_joints(frame, wrt, graph)
 
 
 @reader

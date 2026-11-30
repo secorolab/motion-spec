@@ -92,11 +92,8 @@ def read_scene(model) -> Scene:
         roots = [
             (asset_id, mapped_body)
             for asset_id, mapped_body, _entity in mapped
-            if next(
-                (tree.parent.get(mapped_body) for tree in kgraph.trees if mapped_body in tree.bodies),
-                None,
-            )
-            not in mapped_bodies
+            if mapped_body not in kgraph.tree_of
+            or kgraph.tree_of[mapped_body].parent.get(mapped_body) not in mapped_bodies
         ]
         if len(roots) != 1:
             raise ConstraintViolation(
@@ -184,7 +181,7 @@ def world_trees(model) -> list[dict]:
     """
     graph, documents, scene_trees = scene_graph(model)
     trees = []
-    for tree in build_kdl_trees(graph, scene_trees, quantities.scene_instance(model)):
+    for tree in build_kdl_trees(graph, scene_trees, [quantities.scene_instance(model)]):
         # generated into the header of the document that declares the tree
         declaring = next(
             document for document in documents if (URIRef(tree["iri"]), RDF.type, None) in document

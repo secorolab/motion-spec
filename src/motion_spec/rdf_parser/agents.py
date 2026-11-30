@@ -184,10 +184,11 @@ def model_name(model, body) -> str | None:
     graph = model.graph
     body = URIRef(body)
     kgraph = scene_kinematics(model)
-    mapped = quantities.mapped_model(model, body, kgraph)
+    instance = quantities.scene_instance(model)
+    mapped = instance.mapped_model(body, kgraph.trees)
     if mapped is not None and mapped.mapping.target_id == body:
         return mapped.mapping.entity
-    composing = quantities.composing_model(model, body, kgraph)
+    composing = instance.composing_model(body, kgraph.trees)
     if (
         composing is not None
         and BACKENDS[platform_facts(model)["backend"]].tree_entity_is_root
@@ -202,10 +203,10 @@ def agent_trees(model) -> list:
     instance = quantities.scene_instance(model)
     return [
         mapped
-        for mapped in quantities.instance_mappings(model)
+        for mapped in instance.mappings
         if mapped.element in instance.agent_models
         and mapped.mapping.target_type == URI_GEOM_TYPE_KTREE
-        and mapped.model.id in quantities.located_models(model)
+        and mapped.model.id in instance.located
     ]
 
 
@@ -290,7 +291,7 @@ def agent_assemblies(model) -> list[AgentAssembly]:
         root_tree = root_model.mapping.target_id
         root_frame, root_body = chain.root_frame, chain.root_body
         tip_frame, tip_body = chain.tip_frame, chain.tip_body
-        tip_model = quantities.composing_model(model, tip_body, kgraph) or root_model
+        tip_model = instance.composing_model(tip_body, kgraph.trees) or root_model
         root_name = model_name(model, root_body) or local_name(root_body)
         urdf = file_of[root_model.model.id]
         # the same file composed twice needs a prefix per use, or the simulator repeats its names

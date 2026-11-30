@@ -105,9 +105,9 @@ def read_scene(model) -> Scene:
                 "bodies hang from -- one is spawned and the rest move with it",
             )
         asset, body = roots[0]
-        if asset not in quantities.located_models(model):
+        if asset not in instance.located:
             raise ConstraintViolation("scene", f"asset '{asset}' states no file")
-        mount = instance.mount(body, kgraph)
+        mount = kgraph.mount(body)
         hosted = quantities.mount_host(model, mount, kgraph) if mount else None
         placement = quantities.placement_of(model, body, mount, kgraph)
         placed = placement if isinstance(placement, RigidTransform) else None
@@ -184,7 +184,7 @@ def world_trees(model) -> list[dict]:
     """
     graph, documents, scene_trees = scene_graph(model)
     trees = []
-    for tree in build_kdl_trees(graph, scene_trees):
+    for tree in build_kdl_trees(graph, scene_trees, quantities.scene_instance(model)):
         # generated into the header of the document that declares the tree
         declaring = next(
             document for document in documents if (URIRef(tree["iri"]), RDF.type, None) in document

@@ -12,9 +12,11 @@ from rdflib import Dataset, URIRef
 from scene_dsl.kdl_tree import build_kdl_trees
 from scene_dsl.langs import scenex_metamodel
 from scene_dsl.rdf.scenex import create_scenex_model_graph
+from scene_dsl.rdf_parser.kinematics import kinematic_trees
 from support import EXAMPLES
 
 from motion_spec.classes.scene import Scene, SceneObject
+from motion_spec.rdf_parser import quantities
 from motion_spec.rdf_parser.runtime import world_ports
 
 
@@ -26,7 +28,9 @@ def scene() -> tuple[SimpleNamespace, list[dict]]:
     model = SimpleNamespace(graph=Dataset(default_union=True), cache={})
     document = model.graph.graph(URIRef(path.as_uri()))
     document += create_scenex_model_graph(scenex_metamodel().model_from_file(path))
-    return model, build_kdl_trees(document)
+    return model, build_kdl_trees(
+        document, kinematic_trees(document), quantities.scene_instance(model)
+    )
 
 
 def test_a_free_body_nothing_places_fails_while_generating(scene) -> None:

@@ -51,7 +51,6 @@ from rdf_utils.models.geom_coord import (
 from rdf_utils.models.geom_rel import OrientationModel, PositionModel
 from rdf_utils.models.vocab import (
     URI_DISTRIB_TYPE_SAMPLED_QUANTITY,
-    URI_EXEC_PRED_HAS_MAPPING,
     URI_EXEC_TYPE_SCENE_INST,
     URI_GEOM_PRED_ALPHA,
     URI_GEOM_PRED_AXES_SEQ,
@@ -69,7 +68,6 @@ from rdf_utils.models.vocab import (
     URI_GEOM_TYPE_ANGLES_ABG,
     URI_GEOM_TYPE_DIRECTION_COSINE_XYZ,
     URI_GEOM_TYPE_EULER_ANGLES,
-    URI_GEOM_TYPE_KTREE,
     URI_GEOM_TYPE_ORIENT,
     URI_GEOM_TYPE_ORIENT_COORD,
     URI_GEOM_TYPE_POSE,
@@ -85,13 +83,11 @@ from rdf_utils.models.vocab import (
 )
 from rdf_utils.namespace import NS_MM_QUDT_QTY, NS_MM_QUDT_UNIT
 from rdflib import Graph, URIRef
-from rdflib.namespace import DCTERMS, PROV, RDF
+from rdflib.namespace import PROV, RDF
 from rdflib.term import Node
 from scene_dsl.rdf_parser.common import ensure_one_obj_uri, ensure_one_typed_subject_uri
 from scene_dsl.rdf_parser.kinematics import (
-    KinematicMapping,
     SampledPose,
-    get_kinematic_mappings,
     root_frame_of,
     sampled_pose_of,
 )
@@ -1152,79 +1148,6 @@ def scene_instance(model) -> SceneInstanceModel:
     return SceneInstanceModel(instances.pop(), model.graph)
 
 
-@dataclass
-class MappedModel:
-    """A kinematic mapping, the model stating it, and the object or agent the model is of;
-    None for a model of the scene instance itself."""
-
-    element: URIRef | None
-    model: ModelBase
-    mapping: KinematicMapping
-
-
-@reader
-def instance_mappings(model) -> list[MappedModel]:
-    """Every kinematic mapping the scene instance's loaded models state, with its model and
-    owner."""
-    instance = scene_instance(model)
-    return [
-        MappedModel(element, mapped, mapping)
-        for element, models in chain(
-            [(None, instance.models)], instance.object_models.items(), instance.agent_models.items()
-        )
-        for mapped in models.values()
-        if mapped.has_attr(URI_EXEC_PRED_HAS_MAPPING)
-        for mapping in get_kinematic_mappings(mapped)
-    ]
-
-
-@reader
-def located_models(model) -> set[URIRef]:
-    """The scene instance's mapping models that state a file: only those describe the bodies
-    they map."""
-    return {
-        each.model.id
-        for each in instance_mappings(model)
-        if (each.model.id, DCTERMS.source, None) in model.graph
-    }
-
-
-def mapped_model(model, body, kgraph) -> MappedModel | None:
-    """The mapping of BODY among the scene instance's models, else its composing model's; None
-    when no model describes the body."""
-    own = next(
-        (each for each in instance_mappings(model) if each.mapping.target_id == body), None
-    )
-    return own if own is not None else composing_model(model, body, kgraph)
-
-
-def composing_model(model, body, kgraph) -> MappedModel | None:
-    """The tree mapping, among models stating a file, of the innermost tree holding BODY: the
-    model BODY is composed from. A mapping of BODY itself names it but composes nothing, and a
-    model with no file describes nothing, so neither hides a tree further out."""
-    tree = next((tree for tree in kgraph.trees if body in tree.bodies), None)
-    if tree is None:
-        return None
-    holding = [
-        each
-        for each in instance_mappings(model)
-        if each.mapping.target_type == URI_GEOM_TYPE_KTREE
-        and each.model.id in located_models(model)
-        and tree.holds(each.mapping.target_id, body)
-    ]
-    # trees holding one body nest, so the innermost is held by all the others
-    return next(
-        (
-            inner
-            for inner in holding
-            if all(
-                tree.holds(outer.mapping.target_id, inner.mapping.target_id) for outer in holding
-            )
-        ),
-        None,
-    )
-
-
 def world_segment(segment_by_iri: dict, frame, reader: str) -> str:
     """The world-model segment SEGMENT_BY_IRI names for FRAME, which READER reads.
 
@@ -1244,10 +1167,11 @@ def world_segment(segment_by_iri: dict, frame, reader: str) -> str:
 def spawned_unit(model, body, kgraph) -> URIRef | None:
     """What the simulator spawns BODY as part of: the scene object whose model maps it, else the
     tree a model composes it from; None for a body of the scene itself."""
-    mapped = mapped_model(model, body, kgraph)
-    if mapped is not None and mapped.element in scene_instance(model).object_models:
+    instance = scene_instance(model)
+    mapped = instance.mapped_model(body, kgraph.trees)
+    if mapped is not None and mapped.element in instance.object_models:
         return mapped.element
-    composing = composing_model(model, body, kgraph)
+    composing = instance.composing_model(body, kgraph.trees)
     return composing.mapping.target_id if composing is not None else None
 
 
@@ -1255,7 +1179,7 @@ def mounted_on(model, body, kgraph) -> tuple[URIRef | None, URIRef, URIRef] | No
     """What BODY is mounted on in the simulator: the spawned unit of its mount's host, the host
     and the host's frame. None when BODY stands in the world, or a joint inside its own unit
     holds it."""
-    mount = scene_instance(model).mount(body, kgraph)
+    mount = kgraph.mount(body)
     hosted = mount_host(model, mount, kgraph) if mount is not None else None
     if hosted is None:
         return None
@@ -1271,10 +1195,9 @@ def mount_host(model, mount, kgraph) -> tuple[URIRef, URIRef] | None:
     by: the nearest body up the fixed joints that a model describes, since only those have a
     model element to attach to. None where a moving joint or the tree's root comes first.
     """
-    instance = scene_instance(model)
     host, host_frame = mount.parent, mount.parent_frame
-    while mapped_model(model, host, kgraph) is None:
-        above = instance.mount(host, kgraph)
+    while scene_instance(model).mapped_model(host, kgraph.trees) is None:
+        above = kgraph.mount(host)
         if above is None:
             return None
         host, host_frame = above.parent, above.parent_frame
@@ -1302,11 +1225,11 @@ def placement_of(model, body, mount, kgraph) -> RigidTransform | SampledPose | N
     hosted = mount_host(model, mount, kgraph) if mount is not None else None
     if hosted is None:
         frame, wrt = root_frame_of(body, graph).id, kgraph.anchor.id
-        mapped = mapped_model(model, body, kgraph)
+        mapped = instance.mapped_model(body, kgraph.trees)
         sampleable = mapped is not None and mapped.element in instance.object_models
     else:
         host, host_frame = hosted
-        if mapped_model(model, host, kgraph).mapping.target_id == host:
+        if instance.mapped_model(host, kgraph.trees).mapping.target_id == host:
             frame, wrt, sampleable = host_frame, root_frame_of(host, graph).id, False
         else:
             frame, wrt, sampleable = mount.child_frame, host_frame, False

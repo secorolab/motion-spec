@@ -155,11 +155,11 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
         root_name = local_name(root_frame_of(host, graph).id)
         if host_unit in scene_inst.object_models:
             name = root_name
-        elif quantities.mapped_model(model, host, kgraph).mapping.target_id == host:
+        elif scene_inst.mapped_model(host, kgraph.trees).mapping.target_id == host:
             name = f"{local_name(host)}_{root_name}"
         else:
             name = local_name(host_frame)
-        return scene_inst.mount(body, kgraph), (instance_of(host), name, "Site")
+        return kgraph.mount(body), (instance_of(host), name, "Site")
 
     mjcf = MjcfSceneSpec(timestep_s=scene.timestep_s, gravity=scene.gravity, cameras=scene.cameras)
     for obj in scene.objects:

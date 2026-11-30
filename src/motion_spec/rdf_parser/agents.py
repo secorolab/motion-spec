@@ -185,10 +185,10 @@ def model_name(model, body) -> str | None:
     body = URIRef(body)
     kgraph = scene_kinematics(model)
     instance = quantities.scene_instance(model)
-    mapped = instance.mapped_model(body, kgraph)
+    mapped = instance.mapped_model(body, kgraph.tree_of.get(body))
     if mapped is not None and mapped.mapping.target_id == body:
         return mapped.mapping.entity
-    composing = instance.composing_model(body, kgraph)
+    composing = instance.composing_model(body, kgraph.tree_of.get(body))
     if (
         composing is not None
         and BACKENDS[platform_facts(model)["backend"]].tree_entity_is_root
@@ -291,7 +291,7 @@ def agent_assemblies(model) -> list[AgentAssembly]:
         root_tree = root_model.mapping.target_id
         root_frame, root_body = chain.root_frame, chain.root_body
         tip_frame, tip_body = chain.tip_frame, chain.tip_body
-        tip_model = instance.composing_model(tip_body, kgraph) or root_model
+        tip_model = instance.composing_model(tip_body, kgraph.tree_of.get(tip_body)) or root_model
         root_name = model_name(model, root_body) or local_name(root_body)
         urdf = file_of[root_model.model.id]
         # the same file composed twice needs a prefix per use, or the simulator repeats its names

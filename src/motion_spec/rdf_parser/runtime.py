@@ -173,7 +173,10 @@ def world_ports(
             tree["root"]
             for tree in world_trees
             if URIRef(tree["root_iri"]) == anchor_body
-            and quantities.scene_instance(model).composing_model(anchor_body, kgraph) is None
+            and quantities.scene_instance(model).composing_model(
+                anchor_body, kgraph.tree_of.get(anchor_body)
+            )
+            is None
         ),
         None,
     )
@@ -246,7 +249,7 @@ def free_root_ports(
         obj = next((obj for obj in scene.objects if obj.body_iri == tree["root_iri"]), None)
         if obj is not None:
             mapping = local_name(root)
-        elif quantities.scene_instance(model).composing_model(root, kgraph) is not None:
+        elif quantities.scene_instance(model).composing_model(root, kgraph.tree_of.get(root)) is not None:
             mapping = model_name(model, root) or local_name(root)
         else:
             mapping = None

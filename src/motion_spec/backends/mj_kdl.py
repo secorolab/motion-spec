@@ -155,7 +155,7 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
         root_name = local_name(root_frame_of(host, graph).id)
         if host_unit in scene_inst.object_models:
             name = root_name
-        elif scene_inst.mapped_model(host, kgraph).mapping.target_id == host:
+        elif scene_inst.mapped_model(host, kgraph.tree_of.get(host)).mapping.target_id == host:
             name = f"{local_name(host)}_{root_name}"
         else:
             name = local_name(host_frame)

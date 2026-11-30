@@ -51,7 +51,7 @@ def gravity_field(model) -> tuple[URIRef, list[float]]:
             "'gravity <name> { as-seen-by: <frame> } = (x, y, z) m/s^2' in a shared world block",
         )
     field_frame_in_anchor = scene_kinematics(model).pose_in_anchor(
-        graph.value(field, RBDYN_COORD["as-seen-by"]), quantities.placement_graph(model)
+        graph.value(field, RBDYN_COORD["as-seen-by"])
     )
     if field_frame_in_anchor is None:
         raise ConstraintViolation(
@@ -76,7 +76,6 @@ def read_scene(model) -> Scene:
     timestep = graph.value(URIRef(read_platform(model)["uri"]), EXEC.timestep)
 
     kgraph = scene_kinematics(model)
-    placement_graph = quantities.placement_graph(model)
     instance = quantities.scene_instance(model)
     objects = []
     for obj, models in instance.object_models.items():
@@ -111,7 +110,7 @@ def read_scene(model) -> Scene:
         sampled = placement if isinstance(placement, SampledPose) else None
         sampled_wrt_in_anchor = None
         if sampled is not None:
-            sampled_wrt_in_anchor = kgraph.pose_in_anchor(sampled.wrt, placement_graph)
+            sampled_wrt_in_anchor = kgraph.pose_in_anchor(sampled.wrt)
             if sampled_wrt_in_anchor is None:
                 raise ConstraintViolation(
                     "scene",
@@ -124,7 +123,7 @@ def read_scene(model) -> Scene:
                 body_iri=str(body),
                 asset_iri=str(asset),
                 fixed=mount is not None,
-                parent_iri=str(hosted[0] if hosted else mount.parent) if mount else None,
+                parent_iri=str(hosted[0] if hosted else mount.parent_body) if mount else None,
                 pos=placed.translation.tolist() if placed is not None else None,
                 quat=placed.rotation.as_quat().tolist() if placed is not None else None,
                 draw=model.id(sampled.position) if sampled else None,
@@ -221,7 +220,7 @@ def scene_kinematics(model) -> KinematicGraphModel:
         ConstraintViolation: the scene declares no anchor to stand on, or several.
     """
     graph, _documents, trees = scene_graph(model)
-    kgraphs = kinematic_graphs(graph, trees)
+    kgraphs = kinematic_graphs(graph, trees, quantities.placement_graph(model))
     if len(kgraphs) != 1:
         anchors = [str(kgraph.anchor.id) for kgraph in kgraphs]
         raise ConstraintViolation(

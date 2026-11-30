@@ -1195,12 +1195,12 @@ def mount_host(model, mount, kgraph) -> tuple[URIRef, URIRef] | None:
     by: the nearest body up the fixed joints that a model describes, since only those have a
     model element to attach to. None where a moving joint or the tree's root comes first.
     """
-    host, host_frame = mount.parent, mount.parent_frame
+    host, host_frame = mount.parent_body, mount.frame_on_parent_body
     while scene_instance(model).mapped_model(host, kgraph) is None:
         above = kgraph.mount(host)
         if above is None:
             return None
-        host, host_frame = above.parent, above.parent_frame
+        host, host_frame = above.parent_body, above.frame_on_parent_body
     return host, host_frame
 
 
@@ -1232,7 +1232,7 @@ def placement_of(model, body, mount, kgraph) -> RigidTransform | SampledPose | N
         if instance.mapped_model(host, kgraph).mapping.target_id == host:
             frame, wrt, sampleable = host_frame, root_frame_of(host, graph).id, False
         else:
-            frame, wrt, sampleable = mount.child_frame, host_frame, False
+            frame, wrt, sampleable = mount.frame_on_mounted_body, host_frame, False
     sampled = sampled_pose_of(frame, graph)
     if sampled is not None:
         if isinstance(sampled.orientation, URIRef):
@@ -1249,7 +1249,7 @@ def placement_of(model, body, mount, kgraph) -> RigidTransform | SampledPose | N
             )
         return sampled
     if hosted is None:
-        return kgraph.pose_in_anchor(frame, graph)
+        return kgraph.pose_in_anchor(frame)
     return kgraph.tree_of[host].pose_through_fixed_joints(frame, wrt, graph)
 
 

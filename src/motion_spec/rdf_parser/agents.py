@@ -684,9 +684,7 @@ def serial_chain_solver(
     from motion_spec.rdf_parser.scene import gravity_field
 
     # in the chain root's axes; Vereshchagin takes the root's acceleration, its opposite
-    root_in_anchor = scene_kinematics(model).pose_in_anchor(
-        setup.root_frame, quantities.placement_graph(model)
-    )
+    root_in_anchor = scene_kinematics(model).pose_in_anchor(setup.root_frame)
     if root_in_anchor is None:
         raise ConstraintViolation(
             "solver",

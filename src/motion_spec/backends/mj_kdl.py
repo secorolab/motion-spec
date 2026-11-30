@@ -17,7 +17,7 @@ from motion_spec_dsl.vocab import GEOM_ENT
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import get_node_types
 from rdflib import URIRef
-from scene_dsl.rdf_parser.kinematics import SampledPose, body_of_frame, root_frame_of
+from scene_dsl.rdf_parser.kinematics import body_of_frame, root_frame_of
 from scene_dsl.rdf_parser.mapped_inertia import model_path
 
 from motion_spec.classes.bindings import CameraBinding
@@ -274,27 +274,27 @@ def scene_frames(
     """The marked frames of the static bodies, as the sites the runtime adds: placed on their
     body, or by the tree segment a sampled frame stands for.
     """
-    from motion_spec.rdf_parser import quantities
     from motion_spec.rdf_parser.agents import model_name
     from motion_spec.rdf_parser.model import local_name
     from motion_spec.rdf_parser.scene import scene_kinematics
 
     graph = model.graph
-    placement_graph = quantities.placement_graph(model)
     frames = []
-    marked = [
-        (body.id, frame, pose)
-        for body in static_bodies.values()
-        for frame, pose in body.pose_by_frame(placement_graph).items()
-        if frame != body.root_frame.id and GEOM_ENT.Frame in get_node_types(graph, frame)
-    ]
-    # a site name carries its body only on a clash
-    counts = Counter(local_name(frame) for _body, frame, _pose in marked)
+    placed_frames = {entry["iri"]: entry for tree in trees for entry in tree["segments"]}
     drawn_frames = {
         entry["iri"]: (tree["cpp_name"], entry) for tree in trees for entry in tree["unplaced_frames"]
     }
+    marked = [
+        (body.id, frame)
+        for body in static_bodies.values()
+        for frame in body.frames - {body.root_frame.id}
+        if (str(frame) in placed_frames or str(frame) in drawn_frames)
+        and GEOM_ENT.Frame in get_node_types(graph, frame)
+    ]
+    # a site name carries its body only on a clash
+    counts = Counter(local_name(frame) for _body, frame in marked)
     anchor_body = body_of_frame(scene_kinematics(model).anchor.id, graph)
-    for body, frame, pose in marked:
+    for body, frame in marked:
         name = local_name(frame)
         instance = instance_of(body)
         # the body the scene is anchored at is MuJoCo's worldbody
@@ -304,7 +304,7 @@ def scene_frames(
             else (instance and model_name(model, body)) or local_name(body)
         )
         site = f"{body_name}_{name}" if counts[name] > 1 else name
-        if isinstance(pose, SampledPose):
+        if str(frame) in drawn_frames:
             tree, entry = drawn_frames[str(frame)]
             frames.append(
                 MjcfSceneFrame(
@@ -318,19 +318,15 @@ def scene_frames(
                 )
             )
             continue
+        transform = placed_frames[str(frame)]["transform"]
         frames.append(
             MjcfSceneFrame(
                 instance=instance,
                 body=body_name,
                 name=site,
                 uri=str(frame),
-                **dict(zip(("pos_x", "pos_y", "pos_z"), pose.translation.tolist())),
-                **dict(
-                    zip(
-                        ("quat_x", "quat_y", "quat_z", "quat_w"),
-                        pose.rotation.as_quat().tolist(),
-                    )
-                ),
+                **dict(zip(("pos_x", "pos_y", "pos_z"), transform["translation"])),
+                **dict(zip(("quat_x", "quat_y", "quat_z", "quat_w"), transform["rotation"])),
             )
         )
 
@@ -341,8 +337,6 @@ def static_cameras(model, scene: MjcfSceneSpec, static_bodies: dict, kgraph) -> 
     """The cameras the scene mounts rather than a robot: on a marked frame's body, or in the world
     when the camera's frame is posed against the anchor.
     """
-    from motion_spec.rdf_parser import quantities
-
     cameras = []
     frames_by_uri = {frame.uri: frame for frame in scene.frames}
     for camera in scene.cameras:
@@ -368,7 +362,7 @@ def static_cameras(model, scene: MjcfSceneSpec, static_bodies: dict, kgraph) -> 
         camera_frame = URIRef(camera.frame_uri)
         if body_of_frame(camera_frame, model.graph) not in static_bodies:
             continue
-        camera_in_anchor = kgraph.pose_in_anchor(camera_frame, quantities.placement_graph(model))
+        camera_in_anchor = kgraph.pose_in_anchor(camera_frame)
         if camera_in_anchor is None:
             continue
         cameras.append(

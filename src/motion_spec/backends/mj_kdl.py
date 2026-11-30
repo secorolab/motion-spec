@@ -258,12 +258,12 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
             mjcf.elements[sensor.uri] = {"instance": instance_of(frame_body), "name": sensor.id}
         for camera in assembly.cameras:
             instance = instance_of(body_of_frame(URIRef(camera.frame_uri), graph))
-            # a camera the scene adds keeps its id; a model's own, its authored name
-            authored = instance and camera.id not in added_cameras
-            mjcf.elements[camera.uri] = {
-                "instance": instance,
-                "name": local_name(URIRef(camera.uri)) if authored else camera.id,
-            }
+            name = camera.id
+            # a camera the scene adds keeps its id; a model's own, its mapped or local name
+            if instance and camera.id not in added_cameras:
+                camera_model = scene_inst.agent_sensors[assembly.agent][URIRef(camera.uri)]
+                name = camera_model.entity or local_name(camera_model.id)
+            mjcf.elements[camera.uri] = {"instance": instance, "name": name}
 
     return mjcf
 

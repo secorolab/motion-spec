@@ -252,14 +252,22 @@ def generate_model(
             ):
                 rel_path = bundle.value(location, URI_PROV_EXT_PRED_REL_PATH)
                 package = Path(str(bundle.value(root, SDO.name)), str(rel_path))
-            sources[original] = (get_file_path(bundle, original), package)
+            sources[original] = (get_file_path(bundle, original), package, bundle_id)
     shared = Path(
-        os.path.commonpath([path.parent for path, package in sources.values() if not package])
+        os.path.commonpath(
+            [path.parent for path, package, _bundle_id in sources.values() if not package]
+        )
     )
-    for original, (path, package) in sources.items():
+    for original, (path, package, bundle_id) in sources.items():
         kept = source_dir / (package or path.relative_to(shared))
         copy_file_prov(
-            dataset, record.identifier, original, kept, roots=roots, activity=generation_activity
+            dataset,
+            bundle_id,
+            record.identifier,
+            original,
+            kept,
+            roots=roots,
+            activity=generation_activity,
         )
         log.debug("kept %s as %s", path, kept.relative_to(source_dir))
     originals = set(sources)

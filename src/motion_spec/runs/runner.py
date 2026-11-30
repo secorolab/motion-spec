@@ -261,7 +261,9 @@ def start_rec_run(
             kept[environment_script] = run_dir / "files" / f"environment{environment_script.suffix}"
         for path, target in kept.items():
             original = capture_file_prov(bundle, path, roots=roots)
-            copy_file_prov(dataset, bundle_id, original, target, roots=roots, activity=run.node)
+            copy_file_prov(
+                dataset, bundle_id, bundle_id, original, target, roots=roots, activity=run.node
+            )
             record_run_file(bundle, run.node, generation, target, generated=False)
         record_execution(bundle, run.node, source_dir, executable, platform)
         if frame_log is not None:

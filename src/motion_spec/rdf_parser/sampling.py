@@ -72,7 +72,7 @@ def sampled_quantities(
     tree, since the simulator places the object.
     """
     frames = {
-        frame["position_coord_iri"]: (tree, frame)
+        str(frame["position_coord"]): (tree, frame)
         for tree in trees
         for frame in tree["unplaced_frames"]
     }
@@ -121,7 +121,8 @@ def sampled_quantities(
                 data_member=None if position else model.id(node),
                 segment=frame["name"] if frame else None,
                 parent=frame["parent"] if frame else None,
-                rotation=frame["rotation_xyzw"] if frame else None,
+                # x, y, z, w, the order `KDL::Rotation::Quaternion` takes
+                rotation=frame["rotation"].as_quat().tolist() if frame else None,
                 tree=tree["cpp_name"] if tree else None,
             )
         )

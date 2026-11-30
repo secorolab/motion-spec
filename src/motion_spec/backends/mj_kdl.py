@@ -262,7 +262,7 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
             # a camera the scene adds keeps its id; a model's own, its mapped or local name
             if instance and camera.id not in added_cameras:
                 camera_model = scene_inst.agent_sensors[assembly.agent][URIRef(camera.uri)]
-                name = camera_model.entity or local_name(camera_model.id)
+                name = camera_model.entities.get(camera_model.id) or local_name(camera_model.id)
             mjcf.elements[camera.uri] = {"instance": instance, "name": name}
 
     return mjcf
@@ -325,8 +325,8 @@ def scene_frames(
                 body=body_name,
                 name=site,
                 uri=str(frame),
-                **dict(zip(("pos_x", "pos_y", "pos_z"), transform["translation"])),
-                **dict(zip(("quat_x", "quat_y", "quat_z", "quat_w"), transform["rotation"])),
+                **dict(zip(("pos_x", "pos_y", "pos_z"), transform.translation.tolist())),
+                **dict(zip(("quat_x", "quat_y", "quat_z", "quat_w"), transform.rotation.as_quat().tolist())),
             )
         )
 

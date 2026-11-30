@@ -21,6 +21,7 @@ from rdf_utils.models.vocab import (
 from rdflib import Dataset, URIRef
 from scene_dsl.langs import scenex_metamodel
 from scene_dsl.rdf.scenex import create_scenex_model_graph
+from scipy.spatial.transform import Rotation
 from support import EXAMPLES
 
 from motion_spec.rdf_parser.model import Model
@@ -52,8 +53,8 @@ UNPLACED_MARKER = {
     "iri": f"{NS}marker",
     "parent": "arm/link1",
     "body": "arm/link1",
-    "rotation_xyzw": [0.0, 0.0, 0.0, 1.0],
-    "position_coord_iri": f"{NS}marker_position",
+    "rotation": Rotation.identity(),
+    "position_coord": URIRef(f"{NS}marker_position"),
 }
 
 

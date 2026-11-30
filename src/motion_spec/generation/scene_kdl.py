@@ -32,7 +32,19 @@ def chain_for_iri(chains: dict, chain_iri: str) -> dict:
         "namespace": tree["namespace"],
         "joints": [Joint(joint["local_name"], joint["iri"]) for joint in chain["joints"]],
         "joint_segments": [joint["segment"] for joint in chain["joints"]],
-        "frames": chain["frames"],
+        # the payload is JSON, so an offset goes as its quaternion and translation
+        "frames": {
+            iri: {
+                "index": placement["index"],
+                "offset": None
+                if placement["offset"] is None
+                else {
+                    "rotation": placement["offset"].rotation.as_quat().tolist(),
+                    "translation": placement["offset"].translation.tolist(),
+                },
+            }
+            for iri, placement in chain["frames"].items()
+        },
         "bodies": chain["bodies"],
         "tip_segment": chain["tip_index"],
         "world_root": chain["root"],

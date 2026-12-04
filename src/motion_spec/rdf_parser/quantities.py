@@ -86,7 +86,7 @@ from rdflib import Graph, URIRef
 from rdflib.namespace import PROV, RDF
 from rdflib.term import Node
 from scene_dsl.rdf_parser.common import ensure_one_obj_uri, ensure_one_typed_subject_uri
-from scene_dsl.rdf_parser.kinematics import root_frame_of, sampled_pose_of
+from scene_dsl.rdf_parser.kinematics import root_frame_of, sampled_pose_coord_of
 from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 from scene_dsl.rdf_parser.vocab import NS_MM_ROS
 from scipy.spatial.transform import RigidTransform
@@ -1228,7 +1228,7 @@ def placement_of(model, body, mount, kgraph) -> RigidTransform | PoseCoordModel 
             frame, wrt, sampleable = host_frame, root_frame_of(host, graph).id, False
         else:
             frame, wrt, sampleable = mount.frame_on_mounted_body, host_frame, False
-    sampled = sampled_pose_of(frame, graph)
+    sampled = sampled_pose_coord_of(frame, graph)
     if sampled is not None:
         if not sampleable:
             raise ConstraintViolation(

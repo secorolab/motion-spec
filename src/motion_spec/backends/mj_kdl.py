@@ -198,7 +198,7 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
         mjcf.instances.append(
             MjcfInstance(
                 id=local_name(tree),
-                path=str(model_path(spawned.model.id, graph)),
+                path=str(model_path(spawned.mapping.model_id, graph)),
                 parent_instance=parent_instance,
                 parent_name=parent_name,
                 parent_kind=parent_kind,
@@ -253,6 +253,14 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
     added_cameras = {camera.name for camera in mjcf.static_cameras}
     for assembly in agent_assemblies(model):
         for sensor in assembly.sensors:
+            mapped = [observed for observed, entity in sensor.observes.items() if entity]
+            if sensor.type == "ForceTorque" and set(mapped) != {"Force", "Torque"}:
+                raise ConstraintViolation(
+                    "platform",
+                    f"force-torque sensor '{sensor.id}' maps model entities for "
+                    f"{', '.join(mapped) or 'nothing'} -- the scene's 'map sensor' names the "
+                    "force and the torque sensor that measure it",
+                )
             sensor_model = scene_inst.agent_sensors[assembly.agent][URIRef(sensor.uri)]
             frame_body = body_of_frame(sensor_model.frame, graph)
             mjcf.elements[sensor.uri] = {"instance": instance_of(frame_body), "name": sensor.id}
@@ -262,7 +270,10 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
             # a camera the scene adds keeps its id; a model's own, its mapped or local name
             if instance and camera.id not in added_cameras:
                 camera_model = scene_inst.agent_sensors[assembly.agent][URIRef(camera.uri)]
-                name = camera_model.entities.get(camera_model.id) or local_name(camera_model.id)
+                name = next(
+                    (entity for entity in camera_model.observes.values() if entity),
+                    local_name(camera_model.id),
+                )
             mjcf.elements[camera.uri] = {"instance": instance, "name": name}
 
     return mjcf

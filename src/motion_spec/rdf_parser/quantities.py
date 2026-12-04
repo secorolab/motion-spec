@@ -86,11 +86,7 @@ from rdflib import Graph, URIRef
 from rdflib.namespace import PROV, RDF
 from rdflib.term import Node
 from scene_dsl.rdf_parser.common import ensure_one_obj_uri, ensure_one_typed_subject_uri
-from scene_dsl.rdf_parser.kinematics import (
-    SampledPose,
-    root_frame_of,
-    sampled_pose_of,
-)
+from scene_dsl.rdf_parser.kinematics import root_frame_of, sampled_pose_of
 from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 from scene_dsl.rdf_parser.vocab import NS_MM_ROS
 from scipy.spatial.transform import RigidTransform
@@ -1204,10 +1200,10 @@ def mount_host(model, mount, kgraph) -> tuple[URIRef, URIRef] | None:
     return host, host_frame
 
 
-def placement_of(model, body, mount, kgraph) -> RigidTransform | SampledPose | None:
+def placement_of(model, body, mount, kgraph) -> RigidTransform | PoseCoordModel | None:
     """Where BODY, hanging by MOUNT, sits in the frame of whatever it is bolted to: a transform,
-    or the sampled pose a scene object standing in the world spawns at; None when nothing
-    places it.
+    or the coordinate of the sampled pose a scene object standing in the world spawns at; None
+    when nothing places it.
 
     A body standing in the world -- free, or bolted to bodies no model describes -- resolves
     against the anchor the runtime is built on, and only a scene object standing so may have its
@@ -1217,8 +1213,7 @@ def placement_of(model, body, mount, kgraph) -> RigidTransform | SampledPose | N
 
     Raises:
         ConstraintViolation: anything but a scene object standing in the world is placed by a
-            sampled position, or anything by a sampled orientation, which the runtime does not
-            sample.
+            sampled pose.
     """
     graph = placement_graph(model)
     instance = scene_instance(model)
@@ -1235,16 +1230,10 @@ def placement_of(model, body, mount, kgraph) -> RigidTransform | SampledPose | N
             frame, wrt, sampleable = mount.frame_on_mounted_body, host_frame, False
     sampled = sampled_pose_of(frame, graph)
     if sampled is not None:
-        if isinstance(sampled.orientation, URIRef):
-            raise ConstraintViolation(
-                "geometry",
-                f"'{frame}' is oriented in '{wrt}' by the sampled coordinate "
-                f"'{sampled.orientation}': the runtime samples positions only",
-            )
         if not sampleable:
             raise ConstraintViolation(
                 "geometry",
-                f"'{frame}' is placed in '{wrt}' by the sampled coordinate '{sampled.position}':"
+                f"'{frame}' is placed in '{wrt}' by the sampled coordinate '{sampled.id}':"
                 " only a free scene object's position can be sampled",
             )
         return sampled

@@ -167,8 +167,8 @@ mj-sensor-ForceTorque(solver, sensor, scene) ::= <<
         const std::string ft_instance = "<scene.elements.(sensor.uri).instance>";
         mj_kdl::ForceTorqueSensorRef ft_ref{\};
         ft_ref.name = "<sensor.id>";
-        ft_ref.force_sensor = {ft_instance, "<sensor.model_entities.Force>", mj_kdl::ElementKind::Sensor\};
-        ft_ref.torque_sensor = {ft_instance, "<sensor.model_entities.Torque>", mj_kdl::ElementKind::Sensor\};
+        ft_ref.force_sensor = {ft_instance, "<sensor.observes.Force>", mj_kdl::ElementKind::Sensor\};
+        ft_ref.torque_sensor = {ft_instance, "<sensor.observes.Torque>", mj_kdl::ElementKind::Sensor\};
         ft_ref.frame_site = mj_kdl::ElementRef{ft_instance, "<sensor.local_frame>", mj_kdl::ElementKind::Site\};
         mj_tool_<solver.runtime.id>.ft_sensors.push_back(ft_ref);
     \}

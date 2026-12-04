@@ -22,7 +22,7 @@ from rdf_utils.models.prov import get_file_path
 from rdf_utils.models.vocab import URI_GEOM_TYPE_POSE, URI_GEOM_TYPE_RIGID_BODY
 from rdflib import URIRef
 from rdflib.namespace import DCTERMS, PROV, RDF, SDO, SSN
-from scene_dsl.rdf_parser.kinematics import get_kinematic_mappings
+from scene_dsl.rdf_parser.mappings import get_model_mappings
 
 from motion_spec.backends import BACKENDS
 from motion_spec.rdf_parser import quantities
@@ -178,7 +178,7 @@ def reject_scene_objects_on_hardware(model) -> None:
         bodies = [
             mapping.target_id
             for asset in models.values()
-            for mapping in get_kinematic_mappings(asset, URI_GEOM_TYPE_RIGID_BODY)
+            for mapping in get_model_mappings(asset, URI_GEOM_TYPE_RIGID_BODY)
         ]
         entities = {
             obj,

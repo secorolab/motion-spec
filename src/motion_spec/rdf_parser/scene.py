@@ -12,18 +12,18 @@ from __future__ import annotations
 from motion_spec_dsl.vocab import EXEC, GEOM_ENT, QUDT_SCHEMA, RBDYN_COORD
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import get_node_types
+from rdf_utils.models.geom_coord import PoseCoordModel, get_orientation_coord_vals
 from rdf_utils.models.vocab import URI_GEOM_TYPE_RIGID_BODY
 from rdflib import Graph, URIRef
 from rdflib.namespace import RDF
 from scene_dsl.kdl_tree import build_kdl_trees
 from scene_dsl.rdf_parser.kinematics import (
     KinematicGraphModel,
-    SampledPose,
-    get_kinematic_mappings,
     kinematic_graphs,
     kinematic_trees,
     root_frame_of,
 )
+from scene_dsl.rdf_parser.mappings import get_model_mappings
 from scipy.spatial.transform import RigidTransform
 
 from motion_spec.classes.scene import Scene, SceneObject
@@ -82,7 +82,7 @@ def read_scene(model) -> Scene:
         mapped = [
             (asset_id, mapping.target_id, mapping.entity or "")
             for asset_id, asset in models.items()
-            for mapping in get_kinematic_mappings(asset, URI_GEOM_TYPE_RIGID_BODY)
+            for mapping in get_model_mappings(asset, URI_GEOM_TYPE_RIGID_BODY)
         ]
         if not mapped:
             continue
@@ -107,14 +107,23 @@ def read_scene(model) -> Scene:
         hosted = quantities.mount_host(model, mount, kgraph) if mount else None
         placement = quantities.placement_of(model, body, mount, kgraph)
         placed = placement if isinstance(placement, RigidTransform) else None
-        sampled = placement if isinstance(placement, SampledPose) else None
+        sampled = placement if isinstance(placement, PoseCoordModel) else None
         sampled_wrt_in_anchor = None
+        draw_rotation = None
         if sampled is not None:
-            sampled_wrt_in_anchor = kgraph.pose_in_anchor(sampled.wrt)
+            draw_rotation = get_orientation_coord_vals(sampled.orientation_coord, graph)
+            if draw_rotation is None:
+                raise ConstraintViolation(
+                    "scene",
+                    f"scene object '{local_name(obj)}' is oriented by the sampled coordinate "
+                    f"'{sampled.orientation_coord.id}': the runtime samples positions only",
+                )
+            sampled_wrt = sampled.relation.wrt_id
+            sampled_wrt_in_anchor = kgraph.pose_in_anchor(sampled_wrt)
             if sampled_wrt_in_anchor is None:
                 raise ConstraintViolation(
                     "scene",
-                    f"scene object '{local_name(obj)}' is sampled against '{sampled.wrt}', which "
+                    f"scene object '{local_name(obj)}' is sampled against '{sampled_wrt}', which "
                     "nothing places in the anchor",
                 )
         objects.append(
@@ -126,9 +135,9 @@ def read_scene(model) -> Scene:
                 parent_iri=str(hosted[0] if hosted else mount.parent_body) if mount else None,
                 pos=placed.translation.tolist() if placed is not None else None,
                 quat=placed.rotation.as_quat().tolist() if placed is not None else None,
-                draw=model.id(sampled.position) if sampled else None,
-                draw_uri=str(sampled.position) if sampled else "",
-                draw_rotation=sampled.orientation.as_quat().tolist() if sampled else None,
+                draw=model.id(sampled.position_coord.id) if sampled else None,
+                draw_uri=str(sampled.position_coord.id) if sampled else "",
+                draw_rotation=draw_rotation.as_quat().tolist() if sampled else None,
                 draw_base_pos=sampled_wrt_in_anchor.translation.tolist() if sampled else None,
                 draw_base_quat=(
                     sampled_wrt_in_anchor.rotation.as_quat().tolist() if sampled else None

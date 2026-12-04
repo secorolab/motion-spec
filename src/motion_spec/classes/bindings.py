@@ -101,9 +101,8 @@ class SensorBinding:
     frame: str
     local_frame: str
     config_key: str = ""
-    observes: list[str] = field(default_factory=list)
-    # the simulator's entity measuring each observed quantity, as the scene maps it
-    model_entities: dict[str, str] = field(default_factory=dict)
+    # each observed quantity, with the model entity measuring it when the scene maps one
+    observes: dict[str, str | None] = field(default_factory=dict)
     uri: str = ""
 
 

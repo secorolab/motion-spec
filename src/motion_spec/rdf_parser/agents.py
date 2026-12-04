@@ -206,7 +206,7 @@ def agent_trees(model) -> list:
         for mapped in instance.mappings
         if mapped.element in instance.agent_models
         and mapped.mapping.target_type == URI_GEOM_TYPE_KTREE
-        and mapped.model.id in instance.located
+        and mapped.mapping.model_id in instance.located
     ]
 
 
@@ -218,7 +218,7 @@ def agent_assemblies(model) -> list[AgentAssembly]:
     kgraph = scene_kinematics(model)
     instance = quantities.scene_instance(model)
     spawned = agent_trees(model)
-    file_of = {mapped.model.id: model_path(mapped.model.id, graph) for mapped in spawned}
+    file_of = {mapped.mapping.model_id: model_path(mapped.mapping.model_id, graph) for mapped in spawned}
     built_chains = {
         built["iri"]: (tree, built) for tree in world_trees(model) for built in tree["chains"]
     }
@@ -255,7 +255,7 @@ def agent_assemblies(model) -> list[AgentAssembly]:
                     cameras=cameras(model, hosted, ""),
                     devices=[],
                     hardware=HardwareBinding(
-                        urdf=str(file_of[own[0].model.id]), model="", tool_body="", tcp_frame=""
+                        urdf=str(file_of[own[0].mapping.model_id]), model="", tool_body="", tcp_frame=""
                     ),
                     runtime=RuntimeBinding(
                         id="",
@@ -293,10 +293,10 @@ def agent_assemblies(model) -> list[AgentAssembly]:
         tip_frame, tip_body = chain.tip_frame, chain.tip_body
         tip_model = instance.composing_model(tip_body, kgraph.tree_of.get(tip_body)) or root_model
         root_name = model_name(model, root_body) or local_name(root_body)
-        urdf = file_of[root_model.model.id]
+        urdf = file_of[root_model.mapping.model_id]
         # the same file composed twice needs a prefix per use, or the simulator repeats its names
         shared_file = any(
-            other.model.id != root_model.model.id and file_of[other.model.id] == urdf
+            other.mapping.model_id != root_model.mapping.model_id and file_of[other.mapping.model_id] == urdf
             for other in spawned
         )
         runtime_prefix = f"{local_name(root_tree)}_" if shared_file else ""
@@ -363,10 +363,9 @@ def agent_assemblies(model) -> list[AgentAssembly]:
                         frame=f"{runtime_prefix}{local_name(sensor.frame)}",
                         local_frame=local_name(sensor.frame),
                         config_key=config_key(model, sensor.id, agent, runtime_ids[sensor.id]),
-                        observes=[local_name(observed) for observed in sensor.observes],
-                        model_entities={
+                        observes={
                             local_name(observed): entity
-                            for observed, entity in sensor.entities.items()
+                            for observed, entity in sensor.observes.items()
                         },
                     )
                     for sensor in hosted
@@ -421,14 +420,6 @@ def agent_assemblies(model) -> list[AgentAssembly]:
                 ),
             )
         )
-        for sensor in result[-1].sensors:
-            if sensor.type == "ForceTorque" and set(sensor.model_entities) != {"Force", "Torque"}:
-                raise ConstraintViolation(
-                    "platform",
-                    f"force-torque sensor '{sensor.id}' maps model entities for "
-                    f"{', '.join(sensor.model_entities) or 'nothing'} -- the scene's 'map sensor' names the force and the torque "
-                    "sensor that measure it",
-                )
 
     carried = {
         tree

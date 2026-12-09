@@ -10,8 +10,10 @@ import sys
 from unittest import mock
 
 import pytest
+from rec import State
 
 from motion_spec.dashboard import jobs, roots
+from motion_spec.runs.provenance import rec_run
 
 
 @pytest.fixture
@@ -54,7 +56,18 @@ def test_unreachable_hardware_still_starts(generation, monkeypatch):
     monkeypatch.setattr(jobs.subprocess, "Popen", popen)
     answer = jobs.start_run(generation, {})
     argv = list(popen.call_args.args[0])
-    assert answer["run"].endswith(argv[argv.index("--run-id") + 1])
+    run_id = argv[argv.index("--run-id") + 1]
+    assert answer["run"].endswith(run_id)
+    assert rec_run(generation / "runs" / run_id).lifecycle()[0] is State.QUEUED
+
+
+def test_stopping_a_queued_run_cancels_it_before_it_starts(generation, sleeping_run):
+    run = rec_run(generation / "runs" / "run-test")
+    run.queue()
+    jobs.stop_run(generation / "runs" / "run-test")
+    assert run.lifecycle()[0] is State.CANCELED
+    with pytest.raises(RuntimeError, match="canceled"):
+        run.start()
 
 
 def test_the_real_robot_runs_one_thing_at_a_time(generation, sleeping_run):

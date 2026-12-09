@@ -110,18 +110,10 @@ def active_ros_distro(env: dict[str, str] | None = None) -> str | None:
 
 
 def ros_distro(env: dict[str, str] | None = None) -> str | None:
-    """The distribution a remedy can name: the sourced one, the configured one, or the only one."""
+    """The distribution a remedy can name: the sourced one, or the only one installed."""
     active = active_ros_distro(env)
     if active:
         return active
-    from motion_spec.config import configured
-
-    try:
-        declared = configured("ros.distro") or None
-    except (OSError, ValueError):
-        declared = None
-    if declared:
-        return str(declared)
     installed = installed_ros_distros()
     return installed[0] if len(installed) == 1 else None
 

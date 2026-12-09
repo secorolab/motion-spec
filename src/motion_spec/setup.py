@@ -213,24 +213,24 @@ def cmake_arguments(meta: Path, package: str) -> tuple[str, ...]:
 
 ENVIRONMENT_FILES = ("setup-motion-spec.bash", "setup-motion-spec.zsh")
 ENVIRONMENT_VARIABLE = "MOTION_SPEC_ENV"
+SHELLS = ("bash", "zsh")
+
+
+def shell() -> str:
+    """The shell environment files are written for: $SHELL's, else bash."""
+    name = Path(os.environ.get("SHELL", "")).name
+    return name if name in SHELLS else "bash"
 
 
 def workspace(argument: Path | None = None) -> Path:
-    """The workspace: --workspace, else $MOTION_SPEC_WS, else the config file, else an error.
+    """The workspace: --workspace, else $MOTION_SPEC_WS, else an error.
 
     Neither is an error, not a guess: this installs a toolchain.
     """
-    from motion_spec.config import CONFIG_FILE, find_config, setting
-
-    chosen = setting("workspace.root", argument).value
-    if chosen is None and (path := find_config()) is not None:
-        chosen = path.parent
-    if chosen is None:
-        raise RuntimeError(
-            f"no workspace: set {WORKSPACE_VARIABLE}, pass --workspace <path>, or put a "
-            f"{CONFIG_FILE} in it"
-        )
-    root = Path(str(chosen)).expanduser()
+    chosen = argument or os.environ.get(WORKSPACE_VARIABLE)
+    if not chosen:
+        raise RuntimeError(f"no workspace: set {WORKSPACE_VARIABLE} or pass --workspace <path>")
+    root = Path(chosen).expanduser()
     if not root.is_dir():
         raise RuntimeError(f"workspace is not a directory: {root}")
     return root.resolve()
@@ -242,12 +242,10 @@ def generations_root() -> Path:
     Never the working directory: `rerun`, the dashboard and every provenance location name one
     place.
     """
-    from motion_spec.config import setting
-
-    chosen = setting("workspace.generations").value
-    if chosen is None:
+    chosen = os.environ.get(GENERATION_VARIABLE)
+    if not chosen:
         raise RuntimeError(f"no generation directory: set {GENERATION_VARIABLE}")
-    return Path(str(chosen)).expanduser()
+    return Path(chosen).expanduser()
 
 
 def ignore_thirdparty(root: Path) -> None:
@@ -303,7 +301,7 @@ def missing_prerequisites(
         if ros_distro() is None:
             installed = ", ".join(installed_ros_distros()) or "none under /opt/ros"
             others.append(
-                f"a ROS distribution: source one, or set [ros] distro; installed: {installed}"
+                f"a ROS distribution: source one; installed: {installed}"
             )
         if shutil.which("colcon") is None:
             others.append("colcon: apt install python3-colcon-common-extensions")
@@ -530,7 +528,7 @@ def install_package(
         parallel = build_jobs(jobs)
         if shutil.which("colcon") is None:
             raise RuntimeError(
-                "required command missing: colcon (this workspace is [ros] workspace)"
+                "required command missing: colcon (setup --ros builds with it)"
             )
         tee(
             [
@@ -710,8 +708,6 @@ def write_environment(root: Path, ros: bool, python: Path | None = None) -> Path
 
     A colcon workspace sources ROS and its overlay; any other exports the install's paths.
     """
-    from motion_spec.config import configured, shell
-
     prefix = root / INSTALL_DIRECTORY
     using = shell()
     path = root / f"setup-motion-spec.{using}"
@@ -721,9 +717,7 @@ def write_environment(root: Path, ros: bool, python: Path | None = None) -> Path
 
         distro = ros_distro()
         if distro is None:
-            raise RuntimeError(
-                "no ROS distribution: set [ros] distro, or source one, for a [ros] workspace"
-            )
+            raise RuntimeError("no ROS distribution: source one for setup --ros")
         overlay = shlex.quote(str(prefix / f"setup.{using}"))
         # sourcing an overlay twice repeats its paths
         sourcing = (
@@ -744,8 +738,7 @@ def write_environment(root: Path, ros: bool, python: Path | None = None) -> Path
         if (venv / "pyvenv.cfg").is_file() and activate.is_file()
         else ""
     )
-    declared = configured("workspace.generations", root)
-    generations = Path(str(declared)) if declared else root / GENERATION_DIRECTORY
+    generations = root / GENERATION_DIRECTORY
     body = (
         "# Written by `motion-spec setup`. Source it before generating, building or running.\n"
         + activation
@@ -764,19 +757,16 @@ def write_environment(root: Path, ros: bool, python: Path | None = None) -> Path
 def find_environment(start: Path | None = None) -> Path | None:
     """The environment file a command should run under, or None to inherit the shell.
 
-    ``$MOTION_SPEC_ENV`` names one outright, then the config file; otherwise the nearest one
-    above START and then above the working directory, so a generation under a workspace finds
-    the workspace's file without a flag.
+    ``$MOTION_SPEC_ENV`` names one outright; otherwise the nearest one above START and then
+    above the working directory, so a generation under a workspace finds the workspace's file
+    without a flag.
     """
-    from motion_spec.config import setting, shell
-
-    chosen = setting("workspace.environment")
-    if chosen.value is not None:
-        path = Path(str(chosen.value)).expanduser()
-        if path.is_file():
-            return path
-        if chosen.source == "environment":
+    chosen = os.environ.get(ENVIRONMENT_VARIABLE)
+    if chosen:
+        path = Path(chosen).expanduser()
+        if not path.is_file():
             raise RuntimeError(f"{ENVIRONMENT_VARIABLE} names no file: {path}")
+        return path
     preferred = f"setup-motion-spec.{shell()}"
     ordered = [preferred] + [name for name in ENVIRONMENT_FILES if name != preferred]
     for root in [start.resolve(), Path.cwd()] if start else [Path.cwd()]:
@@ -812,7 +802,7 @@ def capture_environment(script: Path) -> dict[str, str]:
 @dataclass(frozen=True)
 class SetupOptions:
     """One setup: the workspace, the repositories it installs from which manifests, its log,
-    and how they build. DECLARED: the workspace was named on the command line."""
+    and how they build."""
 
     root: Path
     files: list[Path]
@@ -823,7 +813,6 @@ class SetupOptions:
     ros: bool
     jobs: int
     dev: bool
-    declared: bool
 
 
 def selected_repositories(files: list[Path], repositories: tuple[str, ...]) -> list[Repository]:
@@ -960,18 +949,3 @@ def install_repository(repository: Repository, options: SetupOptions, python: Pa
         LOGGER.info(f"{package.name} installed, source {state.path}", extra={"level": "done"})
     return True
 
-
-def write_setup_files(options: SetupOptions, python: Path) -> None:
-    """Write the workspace's settings sample, when it has none, and the environment file to
-    source, for PYTHON's environment.
-
-    Raises:
-        RuntimeError: the environment file cannot be written.
-    """
-    from motion_spec.config import write_sample
-
-    sample = write_sample(options.root, declared=options.declared, ros=options.ros)
-    if sample:
-        LOGGER.info(f"settings written to {sample}")
-    written = write_environment(options.root, options.ros, python)
-    LOGGER.info(f"source {written} before generating, building or running", extra={"level": "done"})

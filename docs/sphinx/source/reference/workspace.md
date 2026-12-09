@@ -16,7 +16,6 @@ WORKSPACE/
   install/                  libraries, headers, CMake packages, bin/stst
   generations/              default generation root
   setup-motion-spec.bash    environment file (.zsh under zsh)
-  motion-spec.config.toml   workspace settings
   colcon.meta               per-package CMake arguments, optional
   .motion-spec/logs/        one log per `setup` run
 ```
@@ -59,48 +58,19 @@ They look for it in this order and print the file they used on stderr:
 
 1. `--env FILE`;
 2. `$MOTION_SPEC_ENV`;
-3. `[workspace] environment` in the configuration file;
-4. the nearest `setup-motion-spec.<shell>` at or above the generation
+3. the nearest `setup-motion-spec.<shell>` at or above the generation
    (`dashboard`: above the generation root);
-5. the nearest one at or above the working directory.
+4. the nearest one at or above the working directory.
 
 `--no-env` skips all of this and inherits the current shell.
-
-## Configuration file
-
-`motion-spec.config.toml`, found at or above the working directory. `setup`
-writes a commented sample the first time; `motion-spec config --init` writes one
-on demand.
-
-```toml
-version = 1
-
-[workspace]
-root = "/home/you/ws"                      # $MOTION_SPEC_WS
-generations = "generations"                # $MOTION_SPEC_GEN
-environment = "setup-motion-spec.bash"     # $MOTION_SPEC_ENV
-
-[ros]
-workspace = true                           # build CMake packages with colcon
-distro = "jazzy"                           # $ROS_DISTRO overrides
-```
-
-- Paths are relative to the file.
-- A command-line option wins over an environment variable, which wins over the
-  file, which wins over the default.
-- An unknown key is an error.
-- `motion-spec config` prints each setting with its value and where it came
-  from: `flag`, `environment`, `file` or `default`.
 
 ## Environment variables
 
 `MOTION_SPEC_WS`
-: The workspace. `setup` needs it unless `--workspace` is given or a
-  configuration file is found.
+: The workspace. `setup` needs it unless `--workspace` is given.
 
 `MOTION_SPEC_GEN`
-: The generation root. `gen` and `run` stop when neither it nor
-  `[workspace] generations` is set.
+: The generation root. `gen` and `run` stop when it is not set.
 
 `MOTION_SPEC_ENV`
 : The environment file to source.
@@ -149,7 +119,7 @@ Without the file, no extra arguments are passed.
 ## Optional Python features
 
 ```bash
-motion-spec install dashboard
+pip install 'motion_spec[dashboard]'
 ```
 
 The features are extras of the motion-spec package:

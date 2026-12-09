@@ -90,15 +90,17 @@ def start_run(generation_dir: Path, options: dict) -> dict:
         if other is not None:
             raise ValueError(f"the real robot is already running {other.name}")
     from motion_spec.generation.pipeline import new_id
+    from motion_spec.runs.provenance import rec_run
 
-    # named here so the page can open the run before its directory exists
+    # queued here, so the page opens the run and can cancel it before the program starts
     run_id = new_id("run")
+    run_dir = generation_dir / "runs" / run_id
+    run = rec_run(run_dir)
+    run.queue()
     argv = [
         "motion-spec",
         "run",
         str(generation_dir),
-        "--cwd",
-        str(roots.WORKSPACE),
         "--run-id",
         run_id,
     ]
@@ -123,10 +125,13 @@ def start_run(generation_dir: Path, options: dict) -> dict:
         RUNNING.pop(key)
     # Popen dups the fd for the child; ours would leak
     with (generation_dir / RUN_LOG).open("wb") as sink:
-        process = subprocess.Popen(
-            argv, cwd=roots.WORKSPACE, stdout=sink, stderr=sink, start_new_session=True
-        )
-    run_dir = generation_dir / "runs" / run_id
+        try:
+            process = subprocess.Popen(
+                argv, cwd=roots.WORKSPACE, stdout=sink, stderr=sink, start_new_session=True
+            )
+        except OSError:
+            run.cancel()
+            raise
     RUNNING[str(run_dir)] = {
         "process": process,
         "run_id": run_id,
@@ -157,8 +162,8 @@ def mark_stopped(run_dir: Path) -> None:
 def stop_run(run_dir: Path) -> dict:
     """End a run this dashboard started.
 
-    A run rec has started is cancelled as `motion-spec cancel` does it. A job still generating
-    or building has no run yet, so its process group is signalled.
+    A run rec has queued or started is cancelled as `motion-spec cancel` does it: a queued one
+    never starts. Any other, e.g. one rec has not yet recorded, has its process group signalled.
     """
     from rec import State
 
@@ -170,7 +175,7 @@ def stop_run(run_dir: Path) -> dict:
         raise ValueError(f"{run_dir.name} is not running here")
     mark_stopped(run_dir)
     run = rec_run(run_dir)
-    if run.lifecycle()[0] is State.IN_PROGRESS:
+    if run.lifecycle()[0] in (State.QUEUED, State.IN_PROGRESS):
         run.cancel()
     else:
         # the CLI starts the runtime as a child

@@ -39,7 +39,7 @@ digraph pipeline {
    and bundle the later steps add, is written once at the end as
    `generated/provenance/generation.ld.json`.
 4. **Check** the dataset against every SHACL shape file it names. This always
-   runs; `motion-spec check` is the same check on its own.
+   runs.
 5. **Lower.** `rdf_parser/ir.py:generate_ir` turns the graph into the IR.
    `generation/artifacts.py` adds the frame layout and the frame log header.
    The result is `generated/model/ir.json`.

@@ -16,7 +16,6 @@ import time
 import traceback
 import warnings
 from contextlib import contextmanager
-from importlib.metadata import distribution
 from pathlib import Path
 from typing import ClassVar
 
@@ -51,7 +50,7 @@ from motion_spec.setup import (
     preflight,
     selected_repositories,
     workspace,
-    write_setup_files,
+    write_environment,
 )
 from motion_spec.utils import (
     LEVEL_LABELS,
@@ -75,11 +74,12 @@ class Reported(click.ClickException):
             click.echo(line, err=True)
 
 
-def internal_failure(what: str, exc: Exception) -> click.ClickException:
-    """Report a failure that is ours, not the model's, with the stack that produced it.
+def traced_failure(what: str, exc: Exception) -> click.ClickException:
+    """Report a failure with the stack that produced it.
 
-    Anything reaching here is a defect in the generator or the environment, and the one thing
-    needed to fix it -- where it came from -- is exactly what wrapping the message throws away.
+    For a defect in the generator or the environment, the stack says where it came from. For a
+    model the checks refused, it says which check decided -- there are hundreds of them, and the
+    message names none.
     """
     traceback.print_exception(exc, file=sys.stderr)
 
@@ -148,18 +148,6 @@ def generation_root() -> Path:
         raise click.UsageError(str(exc)) from exc
 
 
-def model_rejected(exc: Exception) -> click.ClickException:
-    """Report a model the checks refused, with the check that refused it.
-
-    The message says what is wrong with the model and is the last line read. The stack says
-    which check decided that, which is the only way to find the rule from the sentence it
-    prints -- there are hundreds of them, and the sentence names none.
-    """
-    traceback.print_exception(exc, file=sys.stderr)
-
-    return click.ClickException(f"the model was rejected: {exc}")
-
-
 # \b keeps a paragraph's line breaks
 EPILOG = f"""\b
 ARTIFACTS
@@ -187,7 +175,7 @@ EXAMPLES
 
 \b
   Generate only the IR
-    $ motion-spec gen ir model.robmot --name scratch
+    $ motion-spec gen --ir model.robmot --name scratch
 
 \b
   Generate, build, run, and inspect
@@ -308,14 +296,10 @@ def run_options(command):
         help="Record this camera to MP4 beside the log. Simulations render declared "
         "cameras; real runs record their declared ROS image topics. Repeatable.",
     )(command)
-    command = click.option(
-        "--cwd",
-        type=click.Path(exists=True, file_okay=False, path_type=Path),
-        help="Working directory of the executable; scene assets resolve relative to it.",
+    return click.option(
+        "--run-id",
+        help="Start the run queued under this id in <generation>/runs, or a new run by this name.",
     )(command)
-    return click.option("--run-id", help="Name of this run's directory under <generation>/runs.")(
-        command
-    )
 
 
 def environment(
@@ -453,11 +437,10 @@ def dashboard(
     help="Also install motion_spec.real.repos: the device drivers a real platform needs.",
 )
 @click.option(
-    "--ros/--no-ros",
-    "ros_flag",
-    default=None,
+    "--ros",
+    is_flag=True,
     help="Treat the workspace as a colcon one: build each CMake package with colcon and write "
-    "an environment file that sources ROS and the overlay. Overrides [ros] workspace.",
+    "an environment file that sources ROS and the overlay.",
 )
 @click.option(
     "-j",
@@ -475,7 +458,7 @@ def setup(
     build_type: str,
     dev: bool,
     real: bool,
-    ros_flag: bool | None,
+    ros: bool,
     jobs: int | None,
 ) -> None:
     """Install what the .repos manifests list, in their order.
@@ -488,13 +471,10 @@ def setup(
     """
     if clean and repositories:
         raise click.UsageError("--clean takes the whole workspace's outputs; it takes no names")
-    from motion_spec.config import setting
-
     # a usage error: no stack
     try:
         root = workspace(workspace_argument)
-        ros = bool(setting("ros.workspace", ros_flag, root).value)
-    except (RuntimeError, ValueError) as exc:
+    except RuntimeError as exc:
         raise click.UsageError(str(exc)) from exc
     if clean:
         clean_workspace(root)
@@ -514,7 +494,6 @@ def setup(
         ros=ros,
         jobs=build_jobs(jobs),
         dev=dev,
-        declared=workspace_argument is not None,
     )
     # held to the end, so the final failure is logged too
     click.get_current_context().with_resource(mirrored_stderr(options.log))
@@ -536,34 +515,15 @@ def install_workspace(options: SetupOptions) -> None:
     try:
         python, skipped = install_repositories(options)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
-        raise internal_failure("setup failed", exc) from exc
+        raise traced_failure("setup failed", exc) from exc
     try:
-        write_setup_files(options, python)
+        written = write_environment(options.root, options.ros, python)
     except RuntimeError as exc:
         raise click.UsageError(str(exc)) from exc
+    say("done", f"source {written} before generating, building or running")
     if skipped:
         say("error", f"not built: {', '.join(skipped)}")
         raise click.exceptions.Exit(1)
-
-
-@main.command()
-@click.argument(
-    "features",
-    nargs=-1,
-    type=click.Choice(tuple(distribution("motion_spec").metadata.get_all("Provides-Extra") or [])),
-)
-def install(features: tuple[str, ...]) -> None:
-    """Install optional FEATURES of motion-spec."""
-    if not features:
-        raise click.UsageError("name at least one feature")
-    from motion_spec.setup import installer
-
-    try:
-        result = subprocess.run([*installer(), f"motion_spec[{','.join(features)}]"], check=False)
-    except RuntimeError as exc:
-        raise click.ClickException(str(exc)) from exc
-    if result.returncode:
-        raise click.ClickException("installation failed")
 
 
 EXAMPLES_DIRECTORY = "ms-examples"
@@ -743,28 +703,27 @@ def show_check(check: HealthCheck, dependency_width: int, what_width: int) -> No
 
 
 @main.command(short_help="Generate IR or C++ from a .robmot model.")
-@click.argument("stage-or-model")
-@click.argument(
-    "model", required=False, type=click.Path(exists=True, dir_okay=False, path_type=Path)
-)
+@click.argument("model", type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--ir", is_flag=True, help="Stop after the intermediate representation.")
 @click.option(
     "--name", help="Name the generation tree under $MOTION_SPEC_GEN; defaults to the model's stem."
 )
 @verbose_option
 @click.pass_obj
-def gen(resolver, stage_or_model: str, model: Path | None, name: str | None) -> None:
-    """Generate IR or C++ from a .robmot MODEL; CODE is the default stage."""
+def gen(resolver, model: Path, ir: bool, name: str | None) -> None:
+    """Generate C++, or with --ir only the IR, from a .robmot MODEL."""
     from rdf_utils.constraints import ConstraintViolation
 
     with requirements_reported():
         from motion_spec.classes.scene import MissingAssets
         from motion_spec.generation.pipeline import generate_model
 
-    stage, model = stage_and_model(stage_or_model, model)
+    if model.suffix != ".robmot":
+        raise click.BadParameter("MODEL must be a .robmot file", param_hint="MODEL")
     try:
         generation = new_generation(model, name)
         with mirrored_stderr(generation / LOG_DIRECTORY / "console.log"):
-            generate_model(model, generation, stage=stage, resolver=resolver)
+            generate_model(model, generation, stage="ir" if ir else "code", resolver=resolver)
             say("done", f"generated {generation}")
     except (
         ConstraintViolation,
@@ -785,28 +744,10 @@ def pipeline_failure(exc: Exception, failure: str, model: Path) -> click.ClickEx
     from motion_spec.classes.scene import MissingAssets
 
     if isinstance(exc, ConstraintViolation):
-        return model_rejected(exc)
+        return traced_failure("the model was rejected", exc)
     if isinstance(exc, MissingAssets):
         return Reported(f"{model}: {exc}")
-    return internal_failure(failure, exc)
-
-
-def stage_and_model(stage_or_model: str, model: Path | None) -> tuple[str, Path]:
-    """What `gen` was asked for: `ir` or `code` and a MODEL, or a MODEL alone for `code`."""
-    if stage_or_model in {"ir", "code"}:
-        if model is None:
-            raise click.UsageError(f"MODEL is required after '{stage_or_model}'")
-        stage = stage_or_model
-    else:
-        if model is not None:
-            raise click.UsageError("use 'motion-spec gen [ir|code] MODEL.robmot'")
-        stage = "code"
-        model = Path(stage_or_model)
-        if not model.is_file():
-            raise click.BadParameter(f"file not found: {model}", param_hint="MODEL")
-    if model.suffix != ".robmot":
-        raise click.BadParameter("MODEL must be a .robmot file", param_hint="MODEL")
-    return stage, model
+    return traced_failure(failure, exc)
 
 
 @main.command(short_help="Configure and compile a generation.")
@@ -838,75 +779,9 @@ def build(
             executable = build_generation(generation, prefixes=prefixes, jobs=jobs, env=env)
             say("done", f"built {executable}")
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
-        raise internal_failure("build failed", exc) from exc
+        raise traced_failure("build failed", exc) from exc
     click.echo(executable)
 
-
-@main.command()
-@click.argument("document", type=click.Path(exists=True, dir_okay=False, path_type=Path))
-def check(document: Path) -> None:
-    """Validate a model DOCUMENT against the SHACL shapes its graphs name."""
-    with requirements_reported():
-        from motion_spec_dsl.vocab import APP
-        from rdf_utils.constraints import SHACLViolation, check_shacl_constraints
-        from rdflib import Dataset
-        from rdflib.util import guess_format
-
-    dataset = Dataset(default_union=True)
-    dataset.parse(str(document), format=guess_format(str(document)))
-    shapes = {str(o) for _, _, o, _ in dataset.quads((None, APP["constraints"], None, None))}
-    try:
-        check_shacl_constraints(dataset, dict.fromkeys(shapes, "turtle"))
-    except SHACLViolation as exc:
-        click.echo(exc)
-        raise click.exceptions.Exit(1) from exc
-    say("done", f"{document.name} conforms")
-
-
-@main.command()
-@click.option("--init", "initialize", is_flag=True, help="Write a commented sample and exit.")
-@click.option(
-    "--workspace",
-    "workspace_argument",
-    type=click.Path(file_okay=False, path_type=Path),
-    help="Workspace to write the sample into; defaults to $MOTION_SPEC_WS.",
-)
-def config(initialize: bool, workspace_argument: Path | None) -> None:
-    """Show this workspace's settings, and where each one came from."""
-    from motion_spec.config import CONFIG_FILE, KEYS, find_config, setting, write_sample
-    from motion_spec.setup import workspace as resolve_workspace
-
-    if initialize:
-        try:
-            root = resolve_workspace(workspace_argument)
-        except RuntimeError as exc:
-            raise click.UsageError(str(exc)) from exc
-        written = write_sample(root, declared=workspace_argument is not None)
-        if written:
-            say("done", f"settings written to {written}")
-            click.echo(written)
-        else:
-            say("info", f"{root / CONFIG_FILE} already exists, left as it is")
-        return
-
-    path = find_config()
-    click.secho(f"file: {path or f'none found ({CONFIG_FILE})'}", fg="blue")
-    defaults = {
-        "workspace.root": path.parent if path else None,
-        "workspace.generations": "<workspace>/generations",
-        "workspace.environment": "the nearest setup-motion-spec file",
-        "ros.workspace": False,
-    }
-    width = max(len(name) for name in KEYS)
-    for name in KEYS:
-        try:
-            resolved = setting(name)
-        except ValueError as exc:
-            raise click.ClickException(str(exc)) from exc
-        shown = resolved.value if resolved.value is not None else defaults.get(name)
-        click.secho(f"  {name:<{width}}  ", fg="cyan", nl=False)
-        click.secho(f"{shown}", nl=False)
-        click.secho(f"  ({resolved.source})", fg="yellow", dim=True)
 
 
 @main.command(short_help="Verify, summarize, or recover data from a recorded run.")
@@ -956,7 +831,7 @@ def view(model: Path, target: str, headless: bool) -> None:
         with requirements_reported():
             view_scene(model, headless, BACKEND_BY_TARGET[target])
     except ConstraintViolation as exc:
-        raise model_rejected(exc) from exc
+        raise traced_failure("the model was rejected", exc) from exc
     except FileNotFoundError as exc:
         raise click.ClickException(str(exc)) from exc
 
@@ -987,7 +862,6 @@ def run(
     jobs: int | None,
     name: str | None,
     run_id: str | None,
-    cwd: Path | None,
     record: tuple[str, ...],
     no_log: bool,
     env_script: Path | None,
@@ -1038,7 +912,6 @@ def run(
             run_dir,
             source_dir=generation / "generated",
             executable=executable,
-            cwd=cwd,
             record=list(record),
             record_log=not no_log,
             env=env,

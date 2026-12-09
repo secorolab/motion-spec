@@ -65,7 +65,6 @@ def run_cataloged(
     *,
     source_dir: Path | str,
     executable: Path | str,
-    cwd: Path | str | None = None,
     record: list[str] | None = None,
     record_log: bool = True,
     env: dict[str, str] | None = None,
@@ -79,10 +78,9 @@ def run_cataloged(
     run_dir = Path(run_dir)
     source_dir = Path(source_dir)
     executable = Path(executable).resolve()
-    cwd = Path(cwd).resolve() if cwd else None
     run_id = run_dir.name
     frame_log = run_dir / FRAME_LOG
-    header = check_launchable(run_dir, run_id, source_dir, executable, cwd)
+    header = check_launchable(run_dir, source_dir, executable)
     schema_hash = read_contract(header).header.schema_hash
     model = generation_model(source_dir)
     platform = platform_facts(model)
@@ -108,7 +106,6 @@ def run_cataloged(
         ):
             returncode = run_executable(
                 executable,
-                cwd=cwd,
                 frame_log=frame_log,
                 run_id=run_id,
                 run=run,
@@ -149,11 +146,10 @@ def run_cataloged(
     return returncode
 
 
-def check_launchable(
-    run_dir: Path, run_id: str, source_dir: Path, executable: Path, cwd: Path | None
-) -> Path:
+def check_launchable(run_dir: Path, source_dir: Path, executable: Path) -> Path:
     """Refuse a run before it starts: a generated artifact, the executable or a valid robot
-    config is missing, or RUN_DIR already holds a run or its frame log.
+    config is missing, or RUN_DIR already holds a frame log. Whether the run itself may start
+    is rec's to say, when `start_rec_run` starts it.
 
     Returns:
         the generation's frame-log header, where its document locates it
@@ -172,9 +168,7 @@ def check_launchable(
         raise RunnerError(f"{header}: required generated artifact is missing")
     if not executable.exists():
         raise RunnerError(f"{executable}: executable does not exist")
-    validate_robot_config(source_dir, cwd)
-    if rec_run(run_dir).store.load(run_id) is not None:
-        raise RunnerError(f"{run_dir}: already records a run; choose a fresh run directory")
+    validate_robot_config(source_dir)
     frame_log = run_dir / FRAME_LOG
     if frame_log.exists():
         raise RunnerError(f"{frame_log}: refusing to overwrite an existing frame log")
@@ -212,19 +206,16 @@ def record_draws(run_dir: Path, bundle_id: URIRef, model: Graph, sampling: dict 
             record_draw(bundle, model, process, quantity, values, drawn_at)
 
 
-def validate_robot_config(source_dir: Path, cwd: Path | None = None) -> None:
+def validate_robot_config(source_dir: Path) -> None:
     """Check the deployment config before launching, so a typo fails here, not against hardware.
 
     A real-hardware generation ships the check beside its program, with the sections the program
-    reads baked in, so it reads the config file alone; run in CWD, which a relative config path
-    is resolved against, as the program resolves it. A simulation ships none.
+    reads baked in, so it reads the config file alone. A simulation ships none.
     """
     check = source_dir / "code" / CONFIG_CHECK
     if not check.is_file():
         return
-    done = subprocess.run(
-        [sys.executable, str(check)], cwd=cwd, capture_output=True, text=True, check=False
-    )
+    done = subprocess.run([sys.executable, str(check)], capture_output=True, text=True, check=False)
     if done.returncode:
         raise RunnerError(done.stderr.strip())
 
@@ -238,7 +229,8 @@ def start_rec_run(
     environment_script: Path | None = None,
     frame_log: Path | None = None,
 ):
-    """Start the run in rec and record in motion-spec's bundle what it runs and under what:
+    """Start the run in rec, new or queued, and record in motion-spec's bundle what it runs and
+    under what:
     the deployment CONFIG, the model's, and the ENVIRONMENT_SCRIPT it was given, each kept in the
     run as an alternate of it. The FRAME_LOG it will write is located now, so a reader finds it
     while the run writes it; `record_outputs` adds its hash once the program exited.
@@ -246,9 +238,16 @@ def start_rec_run(
     Returns:
         rec's handle on the run and the identifier of motion-spec's bundle, which the run's
         later steps record into
+
+    Raises:
+        RunnerError: rec refuses to start the run: it already started, ended, or was canceled
+            while queued.
     """
     run = rec_run(run_dir)
-    run.start()
+    try:
+        run.start()
+    except RuntimeError as exc:
+        raise RunnerError(str(exc)) from exc
     with run.store.edit(run.id) as dataset:
         bundle_id = create_bundle(dataset, get_py_pkg_info("motion_spec").purl)
         bundle = dataset.graph(bundle_id)
@@ -363,7 +362,6 @@ def real_camera_recorders(cameras: list, record: list[str] | None, output_dir: P
 def run_executable(
     executable: Path,
     *,
-    cwd: Path | None,
     frame_log: Path,
     run_id: str,
     run,
@@ -388,7 +386,6 @@ def run_executable(
     try:
         process = subprocess.Popen(
             [str(executable)],
-            cwd=str(cwd) if cwd else None,
             env=env,
             stdout=output_out,
             # one pump drains both, so no half-read pipe blocks the exit

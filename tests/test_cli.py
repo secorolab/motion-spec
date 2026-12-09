@@ -70,12 +70,12 @@ def test_generations_go_where_named_and_never_into_the_working_directory(monkeyp
     )
     configured = tmp_path / "configured"
     monkeypatch.setenv(stst_setup.GENERATION_VARIABLE, str(configured))
-    assert CliRunner().invoke(main, ["gen", "ir", str(model)]).exit_code == 0
+    assert CliRunner().invoke(main, ["gen", "--ir", str(model)]).exit_code == 0
     assert create_generation.call_args.args[1] == configured
 
     monkeypatch.delenv(stst_setup.GENERATION_VARIABLE)
     monkeypatch.delenv(stst_setup.WORKSPACE_VARIABLE, raising=False)
-    result = CliRunner().invoke(main, ["gen", "ir", str(model)])
+    result = CliRunner().invoke(main, ["gen", "--ir", str(model)])
     assert result.exit_code != 0 and stst_setup.GENERATION_VARIABLE in result.output
     with pytest.raises(RuntimeError, match=stst_setup.GENERATION_VARIABLE):
         stst_setup.generations_root()
@@ -90,28 +90,3 @@ def test_a_failing_tool_fails_the_command_that_ran_it(tmp_path) -> None:
     with pytest.raises(subprocess.CalledProcessError) as raised:
         tee(["bash", "-c", "exit 3"], log=tmp_path / "setup.log")
     assert raised.value.returncode == 3
-
-
-def test_a_config_is_refused_with_an_unknown_key_or_a_newer_version(monkeypatch, tmp_path):
-    """A key nobody reads is a setting that silently does nothing; a newer file is not half-read."""
-    from motion_spec import config, formats
-
-    monkeypatch.delenv(stst_setup.WORKSPACE_VARIABLE, raising=False)
-    monkeypatch.chdir(tmp_path)
-    CliRunner().invoke(main, ["config", "--init", "--workspace", str(tmp_path)])
-    written = tmp_path / config.CONFIG_FILE
-    current = formats.FORMATS["config"].current
-    assert f"\nversion = {current}\n" in written.read_text()
-
-    written.write_text(written.read_text().replace(f"version = {current}", "version = 9"))
-    with pytest.raises(ValueError, match="version 9") as raised:
-        config.load(written)
-    assert "reads 1" in str(raised.value)
-
-    for text, message in (
-        ("[nonsense]\nkey = 1\n", r"unknown key key in \[nonsense\]"),
-        ('[setup]\nbuild_type = "Debug"\n', r"unknown key build_type in \[setup\]"),
-    ):
-        written.write_text(text)
-        with pytest.raises(ValueError, match=message):
-            config.load(written)

@@ -60,10 +60,10 @@ and the arm would go on to grasp. Point it at the success constraint only:
 Check the model:
 
 ```bash
-motion-spec gen ir "$MODEL"
+motion-spec gen --ir "$MODEL"
 ```
 
-`gen ir` stops after the intermediate representation, which is enough to check a
+`gen --ir` stops after the intermediate representation, which is enough to check a
 model. It fails:
 
 ```text
@@ -91,7 +91,7 @@ Add a second monitor with its own event:
 Generate again:
 
 ```bash
-motion-spec gen ir "$MODEL"
+motion-spec gen --ir "$MODEL"
 ```
 
 It now ends with `done   generated` and the generation directory.

@@ -67,7 +67,8 @@ source setup-motion-spec.bash
 ```
 
 With `--ros` the CMake packages are built with colcon, and the environment file
-sources the distribution and the workspace overlay.
+sources the distribution and the workspace overlay. Pass it on every later
+`setup` of this workspace too.
 
 ## For real hardware
 

@@ -11,7 +11,7 @@ once. See [Install](../setup.md).
 From `src/motion-spec`, in the workspace environment:
 
 ```bash
-motion-spec install test
+pip install 'motion_spec[test]'
 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest
 ```
 

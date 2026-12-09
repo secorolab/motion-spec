@@ -12,12 +12,14 @@ Every command accepts `--help`. A `GENERATION` is a generation directory; a
 ### `gen`
 
 ```text
-motion-spec gen [--name TEXT] [-v] [ir|code] MODEL
+motion-spec gen [--ir] [--name TEXT] [-v] MODEL
 ```
 
-Generates from a `.robmot` model. `code`, the default stage, writes the RDF
-graph, the intermediate representation and the C++ project. `ir` stops after the
-intermediate representation; such a generation cannot be built.
+Generates from a `.robmot` model: the RDF graph, the intermediate representation
+and the C++ project.
+
+`--ir`
+: Stop after the intermediate representation; such a generation cannot be built.
 
 `--name TEXT`
 : Directory name under the generation root. Default: the model's file stem.
@@ -46,17 +48,15 @@ motion-spec run [OPTIONS] INPUT
 ```
 
 `INPUT` is a `.robmot` model, which is generated and built first, or a built
-generation. Each call creates a new run directory.
+generation. Each call starts one run.
 
 `--run-id TEXT`
-: Name of the run directory. Default: `run-<timestamp>`.
+: The run to start: one queued under this id in `<generation>/runs`, as the
+  dashboard queues its runs, or a new one by this name. A run that already
+  started, ended or was canceled is refused. Default: a new `run-<timestamp>`.
 
 `--name TEXT`, `--prefix DIR`, `-j N`
 : As for `gen` and `build`. `--name` needs a `.robmot` input.
-
-`--cwd DIR`
-: Working directory of the program. Scene assets with relative paths resolve
-  against it.
 
 `--record CAMERA`
 : Record this camera to MP4 beside the log. Repeatable.
@@ -74,7 +74,7 @@ command line.
 ### `rerun`
 
 ```text
-motion-spec rerun [--run-id TEXT] [--cwd DIR] [--record CAMERA]... [--no-log] [--env FILE | --no-env] [GENERATION]
+motion-spec rerun [--run-id TEXT] [--record CAMERA]... [--no-log] [--env FILE | --no-env] [GENERATION]
 ```
 
 `run` for the generation `latest` points at, or for the one named. Generates and
@@ -135,15 +135,6 @@ same model graph, the same input files by hash, and the same package versions
 and revisions. Prints one line per difference and exits with status 1 if there
 is any.
 
-### `check`
-
-```text
-motion-spec check DOCUMENT
-```
-
-Validates a generation's document (`generated/provenance/generation.ld.json`) against the SHACL
-shapes it names. `gen` runs the same check on every generation.
-
 ### `dashboard`
 
 ```text
@@ -197,8 +188,9 @@ entries, by manifest path or by name.
 `--real`
 : Also install `motion_spec.real.repos`.
 
-`--ros`, `--no-ros`
-: Build the CMake packages with colcon, or not. Overrides `[ros] workspace`.
+`--ros`
+: Build the CMake packages with colcon, and write an environment file that
+  sources ROS and the overlay. Give it on every `setup` of a ROS workspace.
 
 `--force`
 : Rebuild even when a package is already installed, from a cleared CMake cache.
@@ -225,23 +217,6 @@ motion-spec health [--profile PROFILE] [--target TARGET] [--env FILE | --no-env]
 
 `--target`
 : `mujoco` or `robif2b`. Default: both.
-
-### `config`
-
-```text
-motion-spec config [--init] [--workspace DIR]
-```
-
-Prints the workspace settings and where each came from. `--init` writes a
-commented sample file instead.
-
-### `install`
-
-```text
-motion-spec install {all|dashboard|dev|docs|replay|test}...
-```
-
-Installs [optional Python features](workspace.md#optional-python-features).
 
 ### `examples`
 

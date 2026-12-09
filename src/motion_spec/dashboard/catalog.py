@@ -391,7 +391,9 @@ def run_summary(path: Path) -> dict:
     run = rec_run(path)
     record = run.store.load(run.id) or Dataset()
     record.default_union = True
-    started = record.value(record.value(run.node, TIME.hasBeginning), TIME.inXSDDateTimeStamp)
+    began = record.value(run.node, TIME.hasBeginning)
+    # a queued run has not begun
+    started = record.value(began, TIME.inXSDDateTimeStamp) if began is not None else None
     labels = annotations(path)
     notes = json_file(
         roots.GENERATIONS / STATE_REL / path.relative_to(roots.GENERATIONS) / "notes.json"

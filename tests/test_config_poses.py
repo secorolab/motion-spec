@@ -93,7 +93,6 @@ ARM_DEVICE = {"kind": "KinovaGen3", "config_key": "agents.arm1", "drives": ""}
 # The codegen payload a real-hardware program's config check renders from.
 CONFIGURATION = {
     "name": "demo",
-    "platform": {"simulated": False, "config": "robot.toml"},
     "config_check": {"home_key": AGENT_HOME_KEY, "pose_fields": list(CONFIG_POSE_FIELDS)},
 }
 ARM_ROBOT = {"id": "arm_solver", "runtime": {"owner": True}}
@@ -113,7 +112,11 @@ def test_robot_config_must_cover_every_bound_device(tmp_path: Path, source: Path
     payload.write_text(
         json.dumps(
             {
-                "configuration": {**CONFIGURATION, "config_poses": []},
+                "configuration": {
+                    **CONFIGURATION,
+                    "platform": {"simulated": False, "config": str(tmp_path / "robot.toml")},
+                    "config_poses": [],
+                },
                 "resources": {
                     "by_kind": {"serial_chain": [{**ARM_ROBOT, "devices": [ARM_DEVICE, FT_DEVICE]}]}
                 },
@@ -124,23 +127,23 @@ def test_robot_config_must_cover_every_bound_device(tmp_path: Path, source: Path
     config = tmp_path / "robot.toml"
 
     with pytest.raises(RunnerError, match="robot config not found"):
-        validate_robot_config(source, tmp_path)
+        validate_robot_config(source)
 
     config.write_text("[agents.arm1]\nip = '10.0.0.1'\n")
     with pytest.raises(RunnerError, match="is missing user"):
-        validate_robot_config(source, tmp_path)
+        validate_robot_config(source)
 
     config.write_text(ARM_SECTION)
     with pytest.raises(RunnerError, match=r"no \[arm1.wrist_ft\] section for the bound Robotiq"):
-        validate_robot_config(source, tmp_path)
+        validate_robot_config(source)
 
     # The FT sensor is a serial device: the arm's network keys say nothing about it.
     config.write_text(ARM_SECTION + "[arm1.wrist_ft]\nport='ttyUSB0'\n")
     with pytest.raises(RunnerError, match=r"\[arm1.wrist_ft\] is missing baudrate"):
-        validate_robot_config(source, tmp_path)
+        validate_robot_config(source)
 
     config.write_text(ARM_SECTION + FT_SECTION)
-    validate_robot_config(source, tmp_path)
+    validate_robot_config(source)
 
 
 @pytest.mark.skipif(STST is None, reason="no stst; run `motion-spec setup`")
@@ -153,6 +156,7 @@ def test_a_pose_the_model_reads_binds_its_section(tmp_path: Path, source: Path) 
             {
                 "configuration": {
                     **CONFIGURATION,
+                    "platform": {"simulated": False, "config": str(tmp_path / "robot.toml")},
                     "config_poses": [{"id": "home", "config_key": "poses.home"}],
                 },
                 "resources": {
@@ -166,18 +170,18 @@ def test_a_pose_the_model_reads_binds_its_section(tmp_path: Path, source: Path) 
     pose = "[poses.home]\nposition = [0.1, 0.2, 0.3]\norientation = [0.0, 0.0, 0.0]\n"
 
     config.write_text(ARM_SECTION + pose)
-    validate_robot_config(source, tmp_path)
+    validate_robot_config(source)
 
     # The numbers may be retuned without regenerating, so their shape is checked on the way in.
     config.write_text(
         ARM_SECTION + "[poses.home]\nposition = [0.1, 0.2]\norientation = [0, 0, 0]\n"
     )
     with pytest.raises(RunnerError, match=r"\[poses.home\] states no three-number `position`"):
-        validate_robot_config(source, tmp_path)
+        validate_robot_config(source)
 
     # A deployment may keep more poses than the model reads; an unread one is skipped.
     config.write_text(ARM_SECTION + pose + "[poses.spare]\nposition = [0, 0, 0]\n")
-    validate_robot_config(source, tmp_path)
+    validate_robot_config(source)
 
 
 @pytest.mark.skipif(STST is None, reason="no stst; run `motion-spec setup`")
@@ -187,7 +191,11 @@ def test_a_home_is_rejected_on_a_real_device(tmp_path: Path, source: Path) -> No
     payload.write_text(
         json.dumps(
             {
-                "configuration": {**CONFIGURATION, "config_poses": []},
+                "configuration": {
+                    **CONFIGURATION,
+                    "platform": {"simulated": False, "config": str(tmp_path / "robot.toml")},
+                    "config_poses": [],
+                },
                 "resources": {
                     "by_kind": {"serial_chain": [{**ARM_ROBOT, "devices": [ARM_DEVICE]}]}
                 },
@@ -199,10 +207,10 @@ def test_a_home_is_rejected_on_a_real_device(tmp_path: Path, source: Path) -> No
 
     config.write_text(ARM_SECTION + "home = [0.0, 0.6, 3.14, -2.0, 0.0, 1.1, 1.57]\n")
     with pytest.raises(RunnerError, match=r"`home` in \[agents.arm1\]"):
-        validate_robot_config(source, tmp_path)
+        validate_robot_config(source)
 
     config.write_text(ARM_SECTION)
-    validate_robot_config(source, tmp_path)
+    validate_robot_config(source)
 
 
 @pytest.mark.parametrize(
@@ -230,7 +238,11 @@ def test_the_authored_device_decides_which_sections_the_config_needs(
     payload.write_text(
         json.dumps(
             {
-                "configuration": {**CONFIGURATION, "config_poses": []},
+                "configuration": {
+                    **CONFIGURATION,
+                    "platform": {"simulated": False, "config": str(tmp_path / "robot.toml")},
+                    "config_poses": [],
+                },
                 "resources": {"by_kind": {"serial_chain": [{**ARM_ROBOT, "devices": devices}]}},
             }
         )
@@ -240,6 +252,6 @@ def test_the_authored_device_decides_which_sections_the_config_needs(
     config.write_text(ARM_SECTION + FT_SECTION)
     if missing:
         with pytest.raises(RunnerError, match=missing):
-            validate_robot_config(source, tmp_path)
+            validate_robot_config(source)
     else:
-        validate_robot_config(source, tmp_path)
+        validate_robot_config(source)

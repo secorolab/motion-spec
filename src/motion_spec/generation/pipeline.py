@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import logging
 import os
-import shutil
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import chain
@@ -70,14 +69,7 @@ def create_generation_dir(
     base = output_dir or Path.cwd() / "generation"
     generation = base / (name or model.stem) / datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     generation.mkdir(parents=True, exist_ok=False)
-    generation = generation.resolve()
-    from motion_spec.config import CONFIG_FILE, find_config
-
-    # the generation's workspace config first; the cwd may be elsewhere
-    path = find_config(generation) or find_config()
-    if path is not None:
-        shutil.copy2(path, generation / CONFIG_FILE)
-    return generation
+    return generation.resolve()
 
 
 def load_model(model: Path) -> LoadedModel:

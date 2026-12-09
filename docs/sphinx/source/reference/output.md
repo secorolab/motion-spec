@@ -21,7 +21,6 @@ This is [example 01](examples.md#01-pick-and-place) after `motion-spec gen` and 
 
 ```text
 pick_and_place/20261128T233830185232Z/
-  motion-spec.config.toml           copy of the workspace settings
   generated/
     source/                         the model files as they were read
       01_pick_and_place/pick_and_place.robmot
@@ -61,7 +60,7 @@ pick_and_place/20261128T233830185232Z/
   runs/<run-id>/                    one directory per run
 ```
 
-`gen ir` writes `source/`, `model/`, `provenance/` and `logs/` only.
+`gen --ir` writes `source/`, `model/`, `provenance/` and `logs/` only.
 
 On hardware, `code/` also holds `check_config.py`, which checks the robot
 configuration before the program starts.

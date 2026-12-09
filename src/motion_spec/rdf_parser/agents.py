@@ -36,11 +36,10 @@ from rdf_utils.namespace import NS_MM_QUDT_QTY
 from rdflib import URIRef
 from rdflib.namespace import PROV, RDF
 from rdflib.paths import SequencePath
-from scene_dsl.rdf.sensors import CAMERA_TYPES
 from scene_dsl.rdf_parser.kinematics import body_of_frame, root_frame_of
 from scene_dsl.rdf_parser.mapped_inertia import model_path
 from scene_dsl.rdf_parser.sensors import CameraModel
-from scene_dsl.rdf_parser.vocab import NS_MM_ROS, URI_BDD_PRED_ELEMS
+from scene_dsl.rdf_parser.vocab import NS_MM_ROS, NS_MM_SENS, URI_BDD_PRED_ELEMS
 
 from motion_spec.backends import BACKENDS
 from motion_spec.classes.base import unique_by_id
@@ -127,7 +126,7 @@ def cameras(model, hosted, runtime_prefix) -> list:
     for sensor in hosted:
         if not isinstance(sensor, CameraModel):
             continue
-        if sensor.kind != CAMERA_TYPES["rgb"]:
+        if sensor.kind != NS_MM_SENS["rgb"]:
             print(
                 f"camera '{local_name(sensor.id)}' is not an rgb camera; not lowered",
                 file=sys.stderr,

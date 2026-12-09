@@ -73,13 +73,9 @@ emit-call-TwistToLinearVelocityAlong(function, views) ::= <<
 data.<function.along_speed> = KDL::dot(data.<function.in>.vel, data.<function.direction>);
 >>
 
-// The direction need not be unit: the projection divides by its own length squared.
-emit-call-VectorNorm(function, views) ::= <<
-<if(function.direction)>{
-    const KDL::Vector _v = <access-expr(function.in, views)>;
-    const KDL::Vector _n = data.<function.direction>;
-    data.<function.norm> = (_v - (KDL::dot(_v, _n) / KDL::dot(_n, _n)) * _n).Norm();
-}<else>data.<function.norm> = (<access-expr(function.in, views)>).Norm();<endif>
+// One input is a 3-vector; several are the scalar components the norm is taken over.
+emit-call-EuclideanNorm(function, views) ::= <<
+<if(rest(function.in))>data.<function.norm> = std::sqrt(<function.in:{component | std::pow(<access-expr(component, views)>, 2)}; separator=" + ">);<else>data.<function.norm> = (<access-expr(function.in, views)>).Norm();<endif>
 >>
 
 emit-call-PathEvaluator(function, views) ::= <<

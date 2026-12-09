@@ -93,7 +93,9 @@ def test_an_expression_runs_along_the_gradient_its_operator_names(subspace, half
         + CONTROLLED
         + f"ex:expr-op a algo-ext:Subtraction ; algo-ext:minuend ex:pose-ee-base.{subspace}.x ;\n"
         f"    algo-ext:subtrahend ex:pose-ee-base.{subspace}.y ; algo-ext:out ex:expr ;\n"
-        "    geom-op-ext:gradient ex:expr-gradient ; geom-op-ext:norm ex:expr-gradient-norm .\n",
+        "    geom-op-ext:gradient ex:expr-gradient .\n"
+        "ex:expr-gradient-op a algo-ext:Division ; algo-ext:dividend ex:expr-gradient-total ;\n"
+        "    algo-ext:divisor ex:expr-gradient-norm ; algo-ext:out ex:expr-gradient .\n",
         format="turtle",
     )
     model = Model(graph=graph)

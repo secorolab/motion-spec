@@ -260,8 +260,8 @@ A solver belongs to one agent of the scene.
 
 `ivk`
 : Velocity inverse kinematics. Takes velocities from `pid`, `feed-forward` or
-  admittance, not forces, torques or impedance. Methods: `pinv`, `givens`,
-  `nso`, `wdls`, with optional settings in braces. Used in [example 09](../reference/examples.md#09-pick-and-place-control-modes).
+  admittance, not forces, torques or impedance. Methods: `pinv`, `nso`,
+  `wdls`, with optional settings in braces. Used in [example 09](../reference/examples.md#09-pick-and-place-control-modes).
 
 `ipk`
 : Position inverse kinematics. Takes one `impedance` controller with both

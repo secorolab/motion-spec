@@ -37,7 +37,6 @@ robot_header(configuration, resources, composition, computation, coordination, c
 <endif>
 <if(computation.uses.("SolverIVK"))>
 #include \<kdl/chainiksolvervel_pinv.hpp\>
-#include \<kdl/chainiksolvervel_pinv_givens.hpp\>
 #include \<kdl/chainiksolvervel_pinv_nso.hpp\>
 #include \<kdl/chainiksolvervel_wdls.hpp\>
 <endif>

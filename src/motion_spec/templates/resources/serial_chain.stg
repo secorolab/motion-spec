@@ -4,6 +4,7 @@
 // backend rules: solver-state-extra-ACHD, solver-init-extra-ACHD, solver-run-finalize, wrench-raw, wrench-gravity, estimator-tau, joint-effort
 
 import "../computation/values.stg"
+import "../computation/functions.stg"
 
 solver-rnea-include() ::= <<
 #include \<kdl/chainidsolver_recursive_newton_euler.hpp\>
@@ -79,7 +80,6 @@ solver-state-algorithm-fields-IVK(solver) ::= <<
 
 velocity-ik-class ::= [
     "pinv": "KDL::ChainIkSolverVel_pinv",
-    "givens": "KDL::ChainIkSolverVel_pinv_givens",
     "nso": "KDL::ChainIkSolverVel_pinv_nso",
     "wdls": "KDL::ChainIkSolverVel_wdls"
 ]
@@ -223,10 +223,6 @@ solver-init-algorithm-IVK(solver) ::= <<
 
 velocity-ik-init-pinv(solver, ik) ::= <<
     robot.<solver.id>_state.velocity_ik = std::make_unique\<KDL::ChainIkSolverVel_pinv\>(*robot.<solver.id>.chain, <ik.tolerance>, <ik.maximum_iterations>);
->>
-
-velocity-ik-init-givens(solver, ik) ::= <<
-    robot.<solver.id>_state.velocity_ik = std::make_unique\<KDL::ChainIkSolverVel_pinv_givens\>(*robot.<solver.id>.chain);
 >>
 
 velocity-ik-init-nso(solver, ik) ::= <<
@@ -616,9 +612,9 @@ solver-assign-acceleration-input(solver, chain_solver, motion_driver) ::= <<
 // axis on its own would bend it and let the norm reach sqrt(n) times the bound.
 norm-saturation(saturation) ::= <<
     {
-        const double _norm = std::sqrt(<saturation.signals:{signal |data.<signal> * data.<signal>}; separator=" + ">);
-        if (_norm \> <saturation.maximum.value>) {
-            const double _scale = <saturation.maximum.value> / _norm;
+        <emit-call-EuclideanNorm(saturation.norm, views)>
+        if (data.<saturation.norm.norm> \> <saturation.maximum.value>) {
+            const double _scale = <saturation.maximum.value> / data.<saturation.norm.norm>;
 <saturation.signals:{signal |            data.<signal> *= _scale;}; separator="\n">
         \}
     \}

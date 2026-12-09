@@ -74,7 +74,7 @@ from motion_spec.classes.solvers import (
 )
 from motion_spec.rdf_parser import quantities
 from motion_spec.rdf_parser.model import Model, identifier, local_name, reader
-from motion_spec.rdf_parser.operations import bound_ids
+from motion_spec.rdf_parser.operations import OPS_GENERIC, bound_ids
 
 MOBILE_PLATFORM_FAMILY = SolverFamily()
 # the runtime's own damped least squares, or the KDL method the solver names
@@ -88,12 +88,6 @@ VELOCITY_IK_FAMILY = SolverFamily(
     },
     command_mode="position",
 )
-VELOCITY_IK_METHODS = {
-    SLV_EXT.InverseVelocityPseudoInverse: "pinv",
-    SLV_EXT.InverseVelocityGivens: "givens",
-    SLV_EXT.InverseVelocityNullSpaceOptimization: "nso",
-    SLV_EXT.InverseVelocityWeightedDampedLeastSquares: "wdls",
-}
 
 SOLVER_FAMILIES = {
     SLV["AccelerationConstrainedHybridDynamicsAlgorithm"]: SolverFamily(
@@ -119,7 +113,6 @@ SOLVER_FAMILIES = {
     KC_OP.ForwardPositionKinematics: SolverFamily(name="FPK", read_only=True),
     KC_OP_EXT.ForwardVelocityKinematics: SolverFamily(name="FVK", read_only=True),
     KC_OP_EXT.InverseVelocityKinematics: VELOCITY_IK_FAMILY,
-    **dict.fromkeys(VELOCITY_IK_METHODS, VELOCITY_IK_FAMILY),
     KC_OP_EXT.InversePositionKinematics: SolverFamily(name="IPK", command_mode="position"),
     SLV_EXT.CommandForwardingSolver: SolverFamily(forwards_commands=True),
     SLV.VelocityCompositionSolver: MOBILE_PLATFORM_FAMILY,
@@ -337,8 +330,8 @@ def operator_gradient(model, quantity):
     `AngleGradientFromDirections` op paired with it; for a `PoseToLinearDistance`, which writes no
     gradient either, by the `PoseToDirection` reading the same pose; for a speed along a direction,
     by the direction its `TwistToLinearVelocityAlong` reads. A controlled expression's top
-    operator names the unit gradient its terms combine to, and the norm that unit was taken from;
-    a geometric operator's gradient is unit already, so it names none.
+    operator names the unit gradient its terms combine to, and the division writing that unit
+    names the norm it divided by; a geometric operator's gradient is unit already, so it has none.
     """
     graph = model.graph
     written = [
@@ -360,11 +353,12 @@ def operator_gradient(model, quantity):
         )
     if expression:
         op = expression[0]
+        gradient = graph.value(op, GEOM_OP_EXT["gradient"])
         return (
-            graph.value(op, GEOM_OP_EXT["gradient"]),
+            gradient,
             expression_subspace(model, quantity),
             graph.value(op, GEOM_OP_EXT["gradient-moment"]),
-            graph.value(op, GEOM_OP_EXT["norm"]),
+            graph.value(graph.value(predicate=ALGO_EXT.out, object=gradient), ALGO_EXT.divisor),
         )
     if written:
         op, subspace = written[0]
@@ -1140,10 +1134,15 @@ def motion_drivers(model, context, solver: URIRef, chain) -> list:
                     )
                 )
 
+    euclidean_norm = next(op for op in OPS_GENERIC if op.type_ == GEOM_OP_EXT.EuclideanNorm)
     norm_saturations = {
         model.id(limit): NormSaturation(
             model.id(limit),
             [model.id(signal) for signal in signals],
+            euclidean_norm.function_step(
+                model,
+                model.graph.value(predicate=GEOM_OP_EXT["norm"], object=model.graph.value(limit, ALGO_EXT.norm)),
+            )[0],
             quantities.quantity(model, model.graph.value(limit, ALGO_EXT["maximum-absolute-value"])),
         )
         for plan in plans
@@ -1199,15 +1198,27 @@ def motion_drivers(model, context, solver: URIRef, chain) -> list:
 
 
 def velocity_ik(model, solver: URIRef, chain) -> VelocityIk | None:
-    """The KDL method an IVK solver names and its settings; None for the runtime's own solve.
+    """The KDL method an IVK solver's composed types select, and its settings; None for the
+    runtime's own solve.
 
     Raises:
-        ConstraintViolation: a per-joint setting that does not name each chain joint once.
+        ConstraintViolation: damped least squares with a null-space projection, which KDL has no
+            solver for, or a per-joint setting that does not name each chain joint once.
     """
     graph = model.graph
-    method = VELOCITY_IK_METHODS.get(graph.value(solver, SLV.solver))
-    if method is None:
+    types = get_node_types(graph, solver)
+    if SLV_EXT.InverseVelocitySolver not in types:
         return None
+    if SLV_EXT.DampedLeastSquares in types:
+        if SLV_EXT.NullSpaceProjection in types:
+            raise ConstraintViolation(
+                "solver",
+                f"solver '{model.id(solver)}' composes damped least squares with a null-space "
+                "projection -- KDL projects into the null space of a pseudo-inverse only",
+            )
+        method = "wdls"
+    else:
+        method = "nso" if SLV_EXT.NullSpaceProjection in types else "pinv"
     stated = {}
     for key in ("tolerance", "damping", "nullspace-gain"):
         node = graph.value(solver, SLV_EXT[key])

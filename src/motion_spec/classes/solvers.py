@@ -144,10 +144,12 @@ class VelocityIk:
 @dataclass
 class NormSaturation:
     """One controller's signals along several axes of one subspace, bounded together: scaled by
-    one factor so their norm is at most MAXIMUM, which keeps the direction they command."""
+    one factor so their norm, written by the NORM function, is at most MAXIMUM, which keeps the
+    direction they command."""
 
     id: str
     signals: list[str]
+    norm: dict
     maximum: Quantity
     type: str = field(default="NormSaturation")
 

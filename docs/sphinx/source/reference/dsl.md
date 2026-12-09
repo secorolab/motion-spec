@@ -245,7 +245,7 @@ Explained in [Controllers](../concepts/control.md#controllers).
 ## Solvers
 
 `NAME: serial-chain { agent: algorithm: [limits { torque: saturation { } }] }`
-: Algorithms: `achd`, `rne`, `ipk`, `ivk [pinv|givens|nso|wdls { ... }]`, `fpk`,
+: Algorithms: `achd`, `rne`, `ipk`, `ivk [pinv|nso|wdls { ... }]`, `fpk`,
   `fvk`.
 
 `NAME: mobile-platform { agent: algorithm: configuration: quantity: }`
@@ -258,8 +258,7 @@ Explained in [Controllers](../concepts/control.md#controllers).
 Settings of the `ivk` methods
 : `pinv`: `tolerance`, `maximum-iterations`. `nso`: also `nullspace-target`,
   `nullspace-weights`, `nullspace-gain`. `wdls`: `tolerance`,
-  `maximum-iterations`, `damping`, `task-weights`, `joint-weights`. `givens`:
-  none.
+  `maximum-iterations`, `damping`, `task-weights`, `joint-weights`.
 
 Explained in [Solvers](../concepts/control.md#solvers).
 

@@ -34,7 +34,13 @@ TRIGGER_EVENT = 1
 def build_memory(run_dir: Path) -> None:
     """Map RUN_DIR's frame log onto the authored elements, as a bundle of the run's own document
     written under rec's store lock."""
-    from rdf_utils.models.prov import add_activity, create_bundle, get_py_pkg_info
+    from rdf_utils.models.prov import (
+        add_activity,
+        add_agent,
+        add_entity,
+        create_bundle,
+        get_py_pkg_info,
+    )
     from rdf_utils.models.time import add_trs, add_trs_relative_instant, add_wall_instant
     from rdf_utils.models.vocab import URI_PROV_EXT_TYPE_EXECUTION
 
@@ -85,30 +91,23 @@ def build_memory(run_dir: Path) -> None:
         for number, phase in enumerate(occurrences["phases"]):
             node = of_run[f"phase-{number}"]
             phases.append(node)
-            bundle.add((node, RDF.type, PROV.Activity))
+            begin, end = (
+                add_trs_relative_instant(
+                    bundle, seconds, clock, instant_id=of_run[f"t-{seconds:.6f}"]
+                )
+                for seconds in (phase["t0"], phase["t1"])
+            )
+            add_activity(bundle, node, (), (), process, begin, end)
             bundle.add((node, DCTERMS.isPartOf, run))
-            bundle.add((node, PROV.wasAssociatedWith, process))
             motion = runs_in.get(phase["state"])
             for authored in (states[phase["state"]].iri, motion.iri if motion is not None else ""):
                 if authored:
-                    bundle.add((URIRef(authored), RDF.type, PROV.Entity))
-                    bundle.add((node, PROV.wasInfluencedBy, URIRef(authored)))
-            for edge, seconds in ((TIME.hasBeginning, phase["t0"]), (TIME.hasEnd, phase["t1"])):
-                bundle.add(
-                    (
-                        node,
-                        edge,
-                        add_trs_relative_instant(
-                            bundle, seconds, clock, instant_id=of_run[f"t-{seconds:.6f}"]
-                        ),
-                    )
-                )
+                    bundle.add((node, PROV.wasInfluencedBy, add_entity(bundle, URIRef(authored))))
 
         def occurrence(node: URIRef, authored: str, found: dict, value: bool) -> URIRef:
-            bundle.add((node, RDF.type, PROV.Entity))
+            add_entity(bundle, node)
             bundle.add((node, DCTERMS.isPartOf, run))
-            bundle.add((URIRef(authored), RDF.type, PROV.Entity))
-            bundle.add((node, PROV.specializationOf, URIRef(authored)))
+            bundle.add((node, PROV.specializationOf, add_entity(bundle, URIRef(authored))))
             bundle.add((node, PROV.wasGeneratedBy, phases[found["phase"]]))
             bundle.add((node, PROV.value, Literal(value)))
             at = add_trs_relative_instant(
@@ -128,7 +127,7 @@ def build_memory(run_dir: Path) -> None:
             node = occurrence(
                 of_run[f"goal-{number}"], controller.constraint_iri, edge, edge["satisfied"]
             )
-            bundle.add((URIRef(controller.iri), RDF.type, PROV.Agent))
+            add_agent(bundle, URIRef(controller.iri), ())
             bundle.add((node, PROV.wasAttributedTo, URIRef(controller.iri)))
         entered = {}
         for number, firing in enumerate(occurrences["firings"]):
@@ -158,10 +157,9 @@ def build_memory(run_dir: Path) -> None:
         used_before = len(list(bundle.objects(run, PROV.used)))
         for index, (quantity, value) in enumerate(in_effect, start=used_before):
             node = of_run[f"value-{index}"]
-            bundle.add((node, RDF.type, PROV.Entity))
+            add_entity(bundle, node)
             bundle.add((node, DCTERMS.isPartOf, run))
-            bundle.add((quantity, RDF.type, PROV.Entity))
-            bundle.add((node, PROV.specializationOf, quantity))
+            bundle.add((node, PROV.specializationOf, add_entity(bundle, quantity)))
             bundle.add((node, PROV.value, value))
             bundle.add((run, PROV.used, node))
 

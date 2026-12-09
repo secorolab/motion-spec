@@ -7,7 +7,7 @@ from pathlib import Path
 
 import rdflib
 from rdf_utils.constraints import SHACLViolation, check_shacl_constraints
-from rdf_utils.models.prov import add_file_hash
+from rdf_utils.models.prov import compute_file_hash
 from rdf_utils.models.vocab import URI_PROV_EXT_TYPE_EXECUTION
 from rdf_utils.namespace import URL_MM_PROV_EXT_SHACL, URL_MM_PROV_SHACL
 from rdflib.namespace import DCTERMS, PROV, RDF
@@ -122,10 +122,7 @@ def rehash_errors(bundle: rdflib.Graph, generation: Path) -> list[str]:
     A file kept as a copy is checked by its copy: the original is outside the run and may change
     after it."""
     errors = []
-    recorded = dict(bundle.subject_objects(DCTERMS.identifier))
-    rehashed = rdflib.Graph()
-    rehashed += (triple for triple in bundle if triple[1] != DCTERMS.identifier)
-    for entity, digest in recorded.items():
+    for entity, digest in bundle.subject_objects(DCTERMS.identifier):
         path = generation_file(bundle, entity, generation)
         # an invalidated file is already gone
         if (entity, PROV.wasInvalidatedBy, None) in bundle or path is None:
@@ -135,9 +132,7 @@ def rehash_errors(bundle: rdflib.Graph, generation: Path) -> list[str]:
         if not path.exists():
             errors.append(f"{path}: missing")
             continue
-        rehashed.set((entity, PROV.atLocation, rdflib.URIRef(path.as_uri())))
-        add_file_hash(rehashed, entity)
-        if rehashed.value(entity, DCTERMS.identifier) != digest:
+        if compute_file_hash(path) != digest:
             errors.append(f"{path}: content differs from the recorded one")
     return errors
 

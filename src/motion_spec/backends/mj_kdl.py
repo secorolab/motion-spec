@@ -19,6 +19,7 @@ from rdf_utils.models.common import get_node_types
 from rdflib import URIRef
 from scene_dsl.rdf_parser.kinematics import body_of_frame, root_frame_of
 from scene_dsl.rdf_parser.mapped_inertia import model_path
+from scipy.spatial.transform import RigidTransform
 
 from motion_spec.classes.bindings import CameraBinding
 from motion_spec.classes.scene import MissingAssets
@@ -374,7 +375,7 @@ def static_cameras(model, scene: MjcfSceneSpec, static_bodies: dict, kgraph) -> 
         if body_of_frame(camera_frame, model.graph) not in static_bodies:
             continue
         camera_in_anchor = kgraph.pose_in_anchor(camera_frame)
-        if camera_in_anchor is None:
+        if not isinstance(camera_in_anchor, RigidTransform):
             continue
         cameras.append(
             MjcfSceneCamera(

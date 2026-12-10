@@ -59,7 +59,6 @@ from rdf_utils.models.vocab import (
     URI_GEOM_PRED_DIRECTION_COSINE_Y,
     URI_GEOM_PRED_DIRECTION_COSINE_Z,
     URI_GEOM_PRED_GAMMA,
-    URI_GEOM_PRED_OF_POSE,
     URI_GEOM_PRED_ORIGIN,
     URI_GEOM_PRED_W,
     URI_GEOM_PRED_X,
@@ -82,11 +81,11 @@ from rdf_utils.models.vocab import (
     URI_TIME_TYPE_AFTER_EVT,
 )
 from rdf_utils.namespace import NS_MM_QUDT_QTY, NS_MM_QUDT_UNIT
-from rdflib import Graph, URIRef
+from rdflib import URIRef
 from rdflib.namespace import PROV, RDF
 from rdflib.term import Node
 from scene_dsl.rdf_parser.common import ensure_one_obj_uri, ensure_one_typed_subject_uri
-from scene_dsl.rdf_parser.kinematics import root_frame_of, sampled_pose_coord_of
+from scene_dsl.rdf_parser.kinematics import root_frame_of
 from scene_dsl.rdf_parser.scenex import SceneInstanceModel
 from scene_dsl.rdf_parser.vocab import NS_MM_ROS
 from scipy.spatial.transform import RigidTransform
@@ -1215,58 +1214,28 @@ def placement_of(model, body, mount, kgraph) -> RigidTransform | PoseCoordModel 
         ConstraintViolation: anything but a scene object standing in the world is placed by a
             sampled pose.
     """
-    graph = placement_graph(model)
+    graph = kgraph.graph
     instance = scene_instance(model)
     hosted = mount_host(model, mount, kgraph) if mount is not None else None
     if hosted is None:
-        frame, wrt = root_frame_of(body, graph).id, kgraph.anchor.id
+        frame = root_frame_of(body, graph).id
+        placed = kgraph.pose_in_anchor(frame)
         mapped = instance.mapped_model(body, kgraph.tree_of.get(body))
-        sampleable = mapped is not None and mapped.element in instance.object_models
-    else:
-        host, host_frame = hosted
-        if instance.mapped_model(host, kgraph.tree_of.get(host)).mapping.target_id == host:
-            frame, wrt, sampleable = host_frame, root_frame_of(host, graph).id, False
-        else:
-            frame, wrt, sampleable = mount.frame_on_mounted_body, host_frame, False
-    sampled = sampled_pose_coord_of(frame, graph)
-    if sampled is not None:
-        if not sampleable:
+        if isinstance(placed, PoseCoordModel) and (
+            mapped is None or mapped.element not in instance.object_models
+        ):
             raise ConstraintViolation(
                 "geometry",
-                f"'{frame}' is placed in '{wrt}' by the sampled coordinate '{sampled.id}':"
-                " only a free scene object's position can be sampled",
+                f"'{frame}' is placed by the sampled coordinate '{placed.id}': only a free "
+                "scene object's position can be sampled",
             )
-        return sampled
-    if hosted is None:
-        return kgraph.pose_in_anchor(frame)
+        return placed
+    host, host_frame = hosted
+    if instance.mapped_model(host, kgraph.tree_of.get(host)).mapping.target_id == host:
+        frame, wrt = host_frame, root_frame_of(host, graph).id
+    else:
+        frame, wrt = mount.frame_on_mounted_body, host_frame
     return kgraph.tree_of[host].pose_through_fixed_joints(frame, wrt, graph)
-
-
-@reader
-def placement_graph(model):
-    """The poses that place something, which is not every pose the graph relates.
-
-    A context quantity relates two frames the scene has already placed: a world pose the run
-    computes each cycle, a spec pose it aims at. Both are the shortest way between their frames,
-    so a search left to walk them answers where a body sits with a target the arm is moving to,
-    or with a coordinate that holds no value until the first cycle.
-    """
-    graph = Graph()
-    graph += model.graph.triples((None, None, None))
-    # relations are pooled per frame pair: keep one unless nothing places it any more
-    for type_ in (URI_GEOM_TYPE_POSE, URI_GEOM_TYPE_POSE_COORD):
-        for node in model.graph.subjects(RDF["type"], type_):
-            if next(model.graph.subjects(PROV.hadMember, node), None) is not None:
-                graph.remove((node, None, None))
-    # computed each cycle: no coordinates until the run
-    for predicate in (GEOM_OP.composite, GEOM_OP.out):
-        for node in model.graph.objects(None, predicate):
-            graph.remove((node, None, None))
-    for relation in list(graph.subjects(RDF["type"], URI_GEOM_TYPE_POSE)):
-        if next(graph.subjects(URI_GEOM_PRED_OF_POSE, relation), None) is None:
-            graph.remove((relation, None, None))
-
-    return graph
 
 
 @reader

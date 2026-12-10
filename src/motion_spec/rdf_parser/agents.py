@@ -37,6 +37,7 @@ from rdflib import URIRef
 from rdflib.namespace import PROV, RDF
 from rdflib.paths import SequencePath
 from scene_dsl.rdf_parser.kinematics import body_of_frame, root_frame_of
+from scipy.spatial.transform import RigidTransform
 from scene_dsl.rdf_parser.mapped_inertia import model_path
 from scene_dsl.rdf_parser.sensors import CameraModel
 from scene_dsl.rdf_parser.vocab import NS_MM_ROS, NS_MM_SENS, URI_BDD_PRED_ELEMS
@@ -675,10 +676,10 @@ def serial_chain_solver(
 
     # in the chain root's axes; Vereshchagin takes the root's acceleration, its opposite
     root_in_anchor = scene_kinematics(model).pose_in_anchor(setup.root_frame)
-    if root_in_anchor is None:
+    if not isinstance(root_in_anchor, RigidTransform):
         raise ConstraintViolation(
             "solver",
-            f"solver '{model.id(node)}': nothing places its chain root in the anchor, so the "
+            f"solver '{model.id(node)}': nothing fixes its chain root in the anchor, so the "
             "field cannot be turned into the root's axes",
         )
     field, field_in_anchor = gravity_field(model)

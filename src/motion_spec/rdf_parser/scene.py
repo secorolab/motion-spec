@@ -53,9 +53,9 @@ def gravity_field(model) -> tuple[URIRef, list[float]]:
     field_frame_in_anchor = scene_kinematics(model).pose_in_anchor(
         graph.value(field, RBDYN_COORD["as-seen-by"])
     )
-    if field_frame_in_anchor is None:
+    if not isinstance(field_frame_in_anchor, RigidTransform):
         raise ConstraintViolation(
-            "scene", "nothing places the scene's anchor in the frame gravity is stated in"
+            "scene", "nothing fixes the scene's anchor in the frame gravity is stated in"
         )
     return field, field_frame_in_anchor.rotation.apply(quantities.parse_xyz(model, field)).tolist()
 
@@ -120,11 +120,11 @@ def read_scene(model) -> Scene:
                 )
             sampled_wrt = sampled.relation.wrt_id
             sampled_wrt_in_anchor = kgraph.pose_in_anchor(sampled_wrt)
-            if sampled_wrt_in_anchor is None:
+            if not isinstance(sampled_wrt_in_anchor, RigidTransform):
                 raise ConstraintViolation(
                     "scene",
                     f"scene object '{local_name(obj)}' is sampled against '{sampled_wrt}', which "
-                    "nothing places in the anchor",
+                    "nothing fixes in the anchor",
                 )
         objects.append(
             SceneObject(
@@ -229,7 +229,7 @@ def scene_kinematics(model) -> KinematicGraphModel:
         ConstraintViolation: the scene declares no anchor to stand on, or several.
     """
     graph, _documents, trees = scene_graph(model)
-    kgraphs = kinematic_graphs(graph, trees, quantities.placement_graph(model))
+    kgraphs = kinematic_graphs(graph, trees)
     if len(kgraphs) != 1:
         anchors = [str(kgraph.anchor.id) for kgraph in kgraphs]
         raise ConstraintViolation(

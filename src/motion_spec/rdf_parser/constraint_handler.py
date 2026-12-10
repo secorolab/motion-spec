@@ -1220,16 +1220,20 @@ def velocity_ik(model, solver: URIRef, chain) -> VelocityIk | None:
     else:
         method = "nso" if SLV_EXT.NullSpaceProjection in types else "pinv"
     stated = {}
-    for key in ("tolerance", "damping", "nullspace-gain"):
+    for key, setting in (
+        ("singular-value-threshold", "singular_value_threshold"),
+        ("damping-factor", "damping_factor"),
+        ("gain", "posture_gain"),
+    ):
         node = graph.value(solver, SLV_EXT[key])
         if node is not None:
-            stated[key.replace("-", "_")] = float(graph.value(node, QUDT_SCHEMA.value))
-    iterations = graph.value(solver, SLV_EXT["maximum-iterations"])
+            stated[setting] = float(graph.value(node, QUDT_SCHEMA.value))
+    iterations = graph.value(solver, SLV_EXT["max-iterations"])
     if iterations is not None:
-        stated["maximum_iterations"] = int(iterations)
+        stated["max_iterations"] = int(iterations)
     per_joint = {}
     chain_joints = {joint.iri for joint in chain.joints}
-    for key in ("joint-weights", "nullspace-target", "nullspace-weights"):
+    for key in ("joint-space-weights", "target", "weights"):
         nodes = list(graph.objects(solver, SLV_EXT[key]))
         by_joint = {
             str(graph.value(node, KC_STAT["of-joint"])): float(graph.value(node, QUDT_SCHEMA.value))
@@ -1242,15 +1246,17 @@ def velocity_ik(model, solver: URIRef, chain) -> VelocityIk | None:
                 f"'{chain.name}' articulates {[joint.name for joint in chain.joints]}, each once",
             )
         per_joint[key] = [by_joint[joint.iri] for joint in chain.joints] if nodes else []
-    task_weights = graph.value(solver, SLV_EXT["task-weights"])
+    task_space_weights = graph.value(solver, SLV_EXT["task-space-weights"])
     return VelocityIk(
         method=method,
-        task_weights=(
-            [float(weight) for weight in Collection(graph, task_weights)] if task_weights is not None else []
+        task_space_weights=(
+            [float(weight) for weight in Collection(graph, task_space_weights)]
+            if task_space_weights is not None
+            else []
         ),
-        joint_weights=per_joint["joint-weights"],
-        nullspace_target=per_joint["nullspace-target"],
-        nullspace_weights=per_joint["nullspace-weights"],
+        joint_space_weights=per_joint["joint-space-weights"],
+        posture_target=per_joint["target"],
+        posture_weights=per_joint["weights"],
         **stated,
     )
 

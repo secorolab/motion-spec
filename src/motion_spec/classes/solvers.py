@@ -126,18 +126,18 @@ class VelocityIk:
 
     A setting the model leaves out takes KDL's constructor default, which the defaults here are
     (chainiksolvervel_pinv/_pinv_nso/_wdls.hpp). Per-joint settings are in the chain's joint
-    order, empty when unstated; task weights linear x, y, z then angular x, y, z.
+    order, empty when unstated; task-space weights linear x, y, z then angular x, y, z.
     """
 
     method: str
-    tolerance: float = 1e-5
-    maximum_iterations: int = 150
-    damping: float = 0.0
-    task_weights: list[float] = field(default_factory=list)
-    joint_weights: list[float] = field(default_factory=list)
-    nullspace_target: list[float] = field(default_factory=list)
-    nullspace_weights: list[float] = field(default_factory=list)
-    nullspace_gain: float = 0.25
+    singular_value_threshold: float = 1e-5
+    max_iterations: int = 150
+    damping_factor: float = 0.0
+    task_space_weights: list[float] = field(default_factory=list)
+    joint_space_weights: list[float] = field(default_factory=list)
+    posture_target: list[float] = field(default_factory=list)
+    posture_weights: list[float] = field(default_factory=list)
+    posture_gain: float = 0.25
     type: str = field(default="VelocityIk")
 
 

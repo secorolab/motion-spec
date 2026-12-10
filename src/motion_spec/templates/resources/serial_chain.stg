@@ -222,29 +222,29 @@ solver-init-algorithm-IVK(solver) ::= <<
 >>
 
 velocity-ik-init-pinv(solver, ik) ::= <<
-    robot.<solver.id>_state.velocity_ik = std::make_unique\<KDL::ChainIkSolverVel_pinv\>(*robot.<solver.id>.chain, <ik.tolerance>, <ik.maximum_iterations>);
+    robot.<solver.id>_state.velocity_ik = std::make_unique\<KDL::ChainIkSolverVel_pinv\>(*robot.<solver.id>.chain, <ik.singular_value_threshold>, <ik.max_iterations>);
 >>
 
 velocity-ik-init-nso(solver, ik) ::= <<
     {
         KDL::JntArray _target(robot.<solver.id>_state.num_joints);
         KDL::JntArray _weights(robot.<solver.id>_state.num_joints);
-<ik.nullspace_target:{value |        _target(<i0>) = <value>;}; separator="\n">
-<ik.nullspace_weights:{value |        _weights(<i0>) = <value>;}; separator="\n">
+<ik.posture_target:{value |        _target(<i0>) = <value>;}; separator="\n">
+<ik.posture_weights:{value |        _weights(<i0>) = <value>;}; separator="\n">
         robot.<solver.id>_state.velocity_ik = std::make_unique\<KDL::ChainIkSolverVel_pinv_nso\>(
-            *robot.<solver.id>.chain, _target, _weights, <ik.tolerance>, <ik.maximum_iterations>, <ik.nullspace_gain>);
+            *robot.<solver.id>.chain, _target, _weights, <ik.singular_value_threshold>, <ik.max_iterations>, <ik.posture_gain>);
     }
 >>
 
 velocity-ik-init-wdls(solver, ik) ::= <<
-    robot.<solver.id>_state.velocity_ik = std::make_unique\<KDL::ChainIkSolverVel_wdls\>(*robot.<solver.id>.chain, <ik.tolerance>, <ik.maximum_iterations>);
-    robot.<solver.id>_state.velocity_ik->setLambda(<ik.damping>);<if(ik.joint_weights)>
+    robot.<solver.id>_state.velocity_ik = std::make_unique\<KDL::ChainIkSolverVel_wdls\>(*robot.<solver.id>.chain, <ik.singular_value_threshold>, <ik.max_iterations>);
+    robot.<solver.id>_state.velocity_ik->setLambda(<ik.damping_factor>);<if(ik.joint_space_weights)>
     {
         Eigen::MatrixXd _joint_weights = Eigen::MatrixXd::Zero(robot.<solver.id>_state.num_joints, robot.<solver.id>_state.num_joints);
-<ik.joint_weights:{value |        _joint_weights(<i0>, <i0>) = <value>;}; separator="\n">
+<ik.joint_space_weights:{value |        _joint_weights(<i0>, <i0>) = <value>;}; separator="\n">
         robot.<solver.id>_state.velocity_ik->setWeightJS(_joint_weights);
-    }<endif><if(ik.task_weights)>
-<ik.task_weights:{value |    robot.<solver.id>_state.task_weights(<i0>, <i0>) = <value>;}; separator="\n"><endif>
+    }<endif><if(ik.task_space_weights)>
+<ik.task_space_weights:{value |    robot.<solver.id>_state.task_weights(<i0>, <i0>) = <value>;}; separator="\n"><endif>
 >>
 
 // Levenberg-Marquardt: the scene states no joint limits, so no solver can respect them.

@@ -256,9 +256,9 @@ Explained in [Controllers](../concepts/control.md#controllers).
 : Forwards a command to a device.
 
 Settings of the `ivk` methods
-: `pinv`: `tolerance`, `maximum-iterations`. `nso`: also `nullspace-target`,
-  `nullspace-weights`, `nullspace-gain`. `wdls`: `tolerance`,
-  `maximum-iterations`, `damping`, `task-weights`, `joint-weights`.
+: `pinv`: `singular-value-threshold`, `max-iterations`. `nso`: also `target`,
+  `weights`, `gain`. `wdls`: `singular-value-threshold`, `max-iterations`,
+  `damping-factor`, `task-space-weights`, `joint-space-weights`.
 
 Explained in [Solvers](../concepts/control.md#solvers).
 

@@ -1212,7 +1212,7 @@ def placement_of(model, body, mount, kgraph) -> RigidTransform | PoseCoordModel 
 
     Raises:
         ConstraintViolation: anything but a scene object standing in the world is placed by a
-            sampled pose.
+            sampled pose, or the sampled pose is not of the object's root frame.
     """
     graph = kgraph.graph
     instance = scene_instance(model)
@@ -1221,21 +1221,35 @@ def placement_of(model, body, mount, kgraph) -> RigidTransform | PoseCoordModel 
         frame = root_frame_of(body, graph).id
         placed = kgraph.pose_in_anchor(frame)
         mapped = instance.mapped_model(body, kgraph.tree_of.get(body))
-        if isinstance(placed, PoseCoordModel) and (
-            mapped is None or mapped.element not in instance.object_models
-        ):
+        if not isinstance(placed, list):
+            return placed
+        sampled = placed[0]
+        if mapped is None or mapped.element not in instance.object_models:
             raise ConstraintViolation(
                 "geometry",
-                f"'{frame}' is placed by the sampled coordinate '{placed.id}': only a free "
+                f"'{frame}' is placed by the sampled coordinate '{sampled.id}': only a free "
                 "scene object's position can be sampled",
             )
-        return placed
+        if sampled.relation.of_id != frame:
+            raise ConstraintViolation(
+                "geometry",
+                f"'{frame}' is placed through the sampled coordinate '{sampled.id}' of another "
+                "frame: only the pose of a scene object's root frame can be sampled",
+            )
+        return sampled
     host, host_frame = hosted
     if instance.mapped_model(host, kgraph.tree_of.get(host)).mapping.target_id == host:
         frame, wrt = host_frame, root_frame_of(host, graph).id
     else:
         frame, wrt = mount.frame_on_mounted_body, host_frame
-    return kgraph.tree_of[host].pose_through_fixed_joints(frame, wrt, graph)
+    placed = kgraph.tree_of[host].pose_through_fixed_joints(frame, wrt, graph)
+    if isinstance(placed, list):
+        raise ConstraintViolation(
+            "geometry",
+            f"'{frame}' is mounted by the sampled coordinate '{placed[0].id}': only a free "
+            "scene object's position can be sampled",
+        )
+    return placed
 
 
 @reader

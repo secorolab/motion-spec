@@ -374,7 +374,7 @@ def static_cameras(model, scene: MjcfSceneSpec, static_bodies: dict, kgraph) -> 
         camera_frame = URIRef(camera.frame_uri)
         if body_of_frame(camera_frame, model.graph) not in static_bodies:
             continue
-        camera_in_anchor = kgraph.pose_in_anchor(camera_frame)
+        camera_in_anchor = kgraph.pose_between(camera_frame, kgraph.anchor.id)
         if not isinstance(camera_in_anchor, RigidTransform):
             continue
         cameras.append(

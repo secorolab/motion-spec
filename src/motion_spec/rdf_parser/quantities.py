@@ -1219,7 +1219,7 @@ def placement_of(model, body, mount, kgraph) -> RigidTransform | PoseCoordModel 
     hosted = mount_host(model, mount, kgraph) if mount is not None else None
     if hosted is None:
         frame = root_frame_of(body, graph).id
-        placed = kgraph.pose_in_anchor(frame)
+        placed = kgraph.pose_between(frame, kgraph.anchor.id)
         mapped = instance.mapped_model(body, kgraph.tree_of.get(body))
         if not isinstance(placed, list):
             return placed

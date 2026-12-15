@@ -50,8 +50,9 @@ def gravity_field(model) -> tuple[URIRef, list[float]]:
             "the model states no gravity, so the simulator's world has no field -- state "
             "'gravity <name> { as-seen-by: <frame> } = (x, y, z) m/s^2' in a shared world block",
         )
-    field_frame_in_anchor = scene_kinematics(model).pose_in_anchor(
-        graph.value(field, RBDYN_COORD["as-seen-by"])
+    kgraph = scene_kinematics(model)
+    field_frame_in_anchor = kgraph.pose_between(
+        graph.value(field, RBDYN_COORD["as-seen-by"]), kgraph.anchor.id
     )
     if not isinstance(field_frame_in_anchor, RigidTransform):
         raise ConstraintViolation(
@@ -119,7 +120,7 @@ def read_scene(model) -> Scene:
                     f"'{sampled.orientation_coord.id}': the runtime samples positions only",
                 )
             sampled_wrt = sampled.relation.wrt_id
-            sampled_wrt_in_anchor = kgraph.pose_in_anchor(sampled_wrt)
+            sampled_wrt_in_anchor = kgraph.pose_between(sampled_wrt, kgraph.anchor.id)
             if not isinstance(sampled_wrt_in_anchor, RigidTransform):
                 raise ConstraintViolation(
                     "scene",

@@ -42,7 +42,7 @@ repositories:
   mj_kdl_wrapper:
     type: git
     url: https://github.com/vamsikalagaturu/mj_kdl_wrapper.git
-    version: v0.5.0
+    version: v0.6.1
   thirdparty/STSTv4:
     type: git
     url: https://github.com/jsnyders/STSTv4.git

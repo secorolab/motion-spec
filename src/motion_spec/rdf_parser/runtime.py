@@ -204,7 +204,7 @@ def world_ports(
 
     wrench_cmds = []
     for slot, group in enumerate(perturbation_bodies):
-        if not BACKENDS[backend].simulated:
+        if not BACKENDS[backend].world.simulated:
             raise ConstraintViolation(
                 "perturbation",
                 f"perturbation on body '{group['body']}': only a simulator applies a "
@@ -259,7 +259,7 @@ def free_root_ports(
                 f"'{tree['name']}' is a free body the scene does not place, so nothing can "
                 "measure it",
             )
-        if obj is not None and not BACKENDS[backend].simulated:
+        if obj is not None and not BACKENDS[backend].world.simulated:
             raise ConstraintViolation(
                 "kinematics",
                 f"'{tree['name']}' is a free body nothing places on {backend}: only the "

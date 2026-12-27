@@ -10,11 +10,12 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from motion_spec.backends.mj_kdl import (
+    MujocoWorld,
     mj_kdl_build_checks,
     mj_kdl_toolchain,
     mj_kdl_view,
-    mjcf_scene,
 )
+from motion_spec.backends.world import HardwareWorld, World
 from motion_spec.generation.codegen import CONFIG_CHECK
 
 
@@ -23,17 +24,12 @@ class Backend:
     """A runtime the generated program drives.
 
     Parameters:
-        target: what it is selected by: a simulation platform's authored name (case aside), and
-            a health or setup target
-        simulated: it owns the world -- knows every body's and joint's state, places the scene's
-            bodies, applies perturbations and renders the cameras
+        world: the world its program runs in
         devices: the device kinds it has drivers for; None for a simulator, which drives none
         tree_entity_is_root: a tree mapping's entity is what its model names the tree's root
             body, so the root is known by it
         extra_renders: the further (template, file) pairs its program is generated with
         runtime_package: the package its runtime is, recorded as a run's agent
-        compose: lowers the common scene to what its templates build, or None to hand them the
-            common scene as is
         build_packages: the CMake packages its program builds against
         optional_build_packages: those of them a build may go without
         build_checks: further build checks, `(checks, env, on_progress)`, or None
@@ -45,13 +41,11 @@ class Backend:
     """
 
     name: str
-    target: str
-    simulated: bool
+    world: World
     devices: frozenset | None
     tree_entity_is_root: bool
     extra_renders: tuple
     runtime_package: str
-    compose: Callable | None
     build_packages: tuple
     optional_build_packages: frozenset
     build_checks: Callable | None
@@ -63,13 +57,11 @@ class Backend:
 BACKENDS = {
     "mj_kdl": Backend(
         name="mj_kdl",
-        target="mujoco",
-        simulated=True,
+        world=MujocoWorld(),
         devices=None,
         tree_entity_is_root=True,
         extra_renders=(),
         runtime_package="mj_kdl_wrapper",
-        compose=mjcf_scene,
         build_packages=(),
         optional_build_packages=frozenset(),
         build_checks=mj_kdl_build_checks,
@@ -79,13 +71,11 @@ BACKENDS = {
     ),
     "robif2b": Backend(
         name="robif2b",
-        target="robif2b",
-        simulated=False,
+        world=HardwareWorld(),
         devices=frozenset({"KinovaGen3", "KinovaGen3-2F85", "Robotiq2F85", "RobotiqFT300s"}),
         tree_entity_is_root=False,
         extra_renders=(("config_check", CONFIG_CHECK),),
         runtime_package="robif2b",
-        compose=None,
         build_packages=("robif2b", "urdfdom_headers", "urdfdom", "serial", "robotiq_driver_noros"),
         optional_build_packages=frozenset({"serial", "robotiq_driver_noros"}),
         build_checks=None,
@@ -98,4 +88,4 @@ BACKENDS = {
         toolchain=None,
     ),
 }
-BACKEND_BY_TARGET = {backend.target: backend for backend in BACKENDS.values()}
+BACKEND_BY_TARGET = {backend.world.name: backend for backend in BACKENDS.values()}

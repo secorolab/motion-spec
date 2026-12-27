@@ -259,27 +259,23 @@ def generate_ir(
         sampling,
         ports,
     )
-    compose = BACKENDS[backend].compose
-    if compose is not None:
-        drives = ir["resources"]["by_kind"].get("mobile_base", {}).get("drives", [])
-        looked_up_bodies = {
-            *(solver.chain.root_uri for solver in robots.serial_chains),
-            *(port.iri for port in (*ports["free_roots"], *ports["wrench_cmds"])),
-        }
-        looked_up_joints = {
-            *(joint.iri for solver in robots.serial_chains for joint in solver.chain.joints),
-            *(port.iri for port in (*ports["joints"], *ports["aux_cmds"])),
-            *(uri for drive in drives for uri in (drive.pivot_uri, *drive.wheel_uris)),
-        }
-        composed = compose(
-            model,
-            scene,
-            world_trees,
-            [URIRef(iri) for iri in looked_up_bodies],
-            [URIRef(iri) for iri in looked_up_joints],
-        )
-    else:
-        composed = scene
+    drives = ir["resources"]["by_kind"].get("mobile_base", {}).get("drives", [])
+    looked_up_bodies = {
+        *(solver.chain.root_uri for solver in robots.serial_chains),
+        *(port.iri for port in (*ports["free_roots"], *ports["wrench_cmds"])),
+    }
+    looked_up_joints = {
+        *(joint.iri for solver in robots.serial_chains for joint in solver.chain.joints),
+        *(port.iri for port in (*ports["joints"], *ports["aux_cmds"])),
+        *(uri for drive in drives for uri in (drive.pivot_uri, *drive.wheel_uris)),
+    }
+    composed = BACKENDS[backend].world.compose(
+        model,
+        scene,
+        world_trees,
+        [URIRef(iri) for iri in looked_up_bodies],
+        [URIRef(iri) for iri in looked_up_joints],
+    )
     ir["composition"] = {"scene": composed, "sampling": sampling}
 
     accessed_views = views_for_access(

@@ -21,7 +21,7 @@ from typing import ClassVar
 
 import click
 
-from motion_spec.backends import BACKEND_BY_TARGET, BACKENDS
+from motion_spec.backends import BACKEND_BY_TARGET
 from motion_spec.health import (
     ENVIRONMENT_DEFAULTS,
     PROFILES,
@@ -618,8 +618,8 @@ def health(
         "build": "required to build generated C++",
         "runtime": "required to run generated controllers",
         **{
-            f"{profile}[{backend.target}]": f"required to {verb} the {backend.target} target"
-            for backend in BACKENDS.values()
+            f"{profile}[{target}]": f"required to {verb} the {target} target"
+            for target in BACKEND_BY_TARGET
             for profile, verb in (("build", "build"), ("runtime", "run"))
         },
     }
@@ -812,8 +812,8 @@ def replay(log: Path, jsonl: bool, verify: bool) -> None:
 @click.argument("model", type=click.Path(exists=True, dir_okay=False, path_type=Path))
 @click.option(
     "--target",
-    type=click.Choice([backend.target for backend in BACKENDS.values() if backend.view]),
-    default=next(backend.target for backend in BACKENDS.values() if backend.view),
+    type=click.Choice([target for target, backend in BACKEND_BY_TARGET.items() if backend.view]),
+    default=next(target for target, backend in BACKEND_BY_TARGET.items() if backend.view),
     show_default=True,
     help="The simulator to compose the scene in.",
 )

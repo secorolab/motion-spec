@@ -287,7 +287,9 @@ def missing_prerequisites(
         apt_packages(
             check_health(
                 profiles,
-                tuple(backend.target for backend in BACKENDS.values() if backend.simulated)
+                tuple(
+                    backend.world.name for backend in BACKENDS.values() if backend.world.simulated
+                )
                 if "build" in profiles
                 else (),
                 on_progress=lambda done, dependency: None,

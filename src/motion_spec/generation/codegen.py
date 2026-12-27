@@ -39,7 +39,7 @@ def write_payload(path: Path, payload) -> None:
 
 
 def render_template(
-    stst_bin: str, group: str, template_name: str, payload_path: Path, output_path: Path
+    stst_bin: str, group: Path, template_name: str, payload_path: Path, output_path: Path
 ) -> Path:
     """Render GROUP's template over a JSON payload to output_path via the STSTv4 runner.
 
@@ -104,7 +104,7 @@ def generate_code(
     contract_dir: Path,
     stst_bin: str,
     fsm: dict | None,
-    root: str,
+    root: Path,
     renders: list[tuple[str, dict | None, Path]],
     header_record: bytes | None,
 ) -> tuple[Path, list[Path]]:

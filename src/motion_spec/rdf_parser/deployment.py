@@ -84,8 +84,8 @@ def platform_facts(model) -> dict:
     served = [
         backend.name
         for backend in BACKENDS.values()
-        if backend.simulated == (simulation is not None)
-        and (name is None or backend.target == name.casefold())
+        if backend.world.simulated == (simulation is not None)
+        and (name is None or backend.world.name == name.casefold())
     ]
     return {
         "uri": str(context) if context is not None else None,

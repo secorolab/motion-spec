@@ -21,6 +21,7 @@ from scene_dsl.rdf_parser.kinematics import body_of_frame, root_frame_of
 from scene_dsl.rdf_parser.mapped_inertia import model_path
 from scipy.spatial.transform import RigidTransform
 
+from motion_spec.backends.world import World
 from motion_spec.classes.bindings import CameraBinding
 from motion_spec.classes.scene import MissingAssets
 
@@ -278,6 +279,17 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
             mjcf.elements[camera.uri] = {"instance": instance, "name": name}
 
     return mjcf
+
+
+class MujocoWorld(World):
+    """MuJoCo, simulated through mj_kdl_wrapper."""
+
+    name = "mujoco"
+    simulated = True
+    template = Path("backend/mj_kdl/main")
+
+    def compose(self, model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
+        return mjcf_scene(model, scene, trees, bodies, joints)
 
 
 def scene_frames(

@@ -312,7 +312,7 @@ def generate_model(
         log.info("generating code in %s", code_dir, extra=STEP)
         started = datetime.now(UTC)
         stst = find_stst((env or {}).get("PATH")) or "stst"
-        backend = read_platform(loaded.model)["backend"]
+        backend = BACKENDS[read_platform(loaded.model)["backend"]]
         headers = code_dir / "headers"
         renders = [
             ("telemetry_header", None, code_dir / "telemetry.hpp"),
@@ -331,10 +331,7 @@ def generate_model(
             ("main_source", None, code_dir / "main.cpp"),
             ("cmake_project", None, code_dir / "CMakeLists.txt"),
             ("robot_config_header", None, code_dir / "robot_config.hpp"),
-            *(
-                (template, None, code_dir / file)
-                for template, file in BACKENDS[backend].extra_renders
-            ),
+            *((template, None, code_dir / file) for template, file in backend.extra_renders),
         ]
         header_file, written_code = generate_code(
             ir_path,
@@ -342,7 +339,7 @@ def generate_model(
             generated / "contract",
             stst,
             fsm,
-            f"backend/{backend}/main",
+            backend.world.template,
             renders,
             header_record,
         )

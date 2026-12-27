@@ -395,7 +395,9 @@ def library_loads(library: str, env: dict[str, str] | None = None) -> bool:
 
 
 VERDICT_PROFILES = ("base", "dsl", "codegen", "build", "runtime")
-VERDICTS = {backend.target: "sim" if backend.simulated else "real" for backend in BACKENDS.values()}
+VERDICTS = {
+    backend.world.name: "sim" if backend.world.simulated else "real" for backend in BACKENDS.values()
+}
 
 
 def verdicts(checks: list[HealthCheck]) -> dict[str, list[str]]:

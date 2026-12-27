@@ -151,6 +151,7 @@ def world_ports(
     motions,
     perturbation_bodies,
     backend: str,
+    base_root_iri: str | None = None,
 ) -> dict:
     """The world model's port table, split by kind: one row per physical variable a provider
     answers.
@@ -159,6 +160,9 @@ def world_ports(
     read; `aux_cmds` and `wrench_cmds` are commanded -- what a backend applies at the end of the
     tick. A chain joint's own measurements and its effort command ride the runtime's
     `ports_<runtime>` array instead, which the backend binds whole.
+
+    Parameters:
+        base_root_iri: the root body of the mobile base the program drives, whose wheels place it
 
     Raises:
         ConstraintViolation: a free root nothing places, or a body wrench on a backend that has
@@ -181,7 +185,9 @@ def world_ports(
         None,
     )
     # nothing measures a free body unless something places it
-    free_roots = free_root_ports(model, world_trees, {anchored_root}, scene, backend)
+    free_roots = free_root_ports(
+        model, world_trees, {anchored_root}, scene, backend, base_root_iri
+    )
     _segment_by_iri, segment_by_joint = segment_index(model)
     joints = joint_ports(serial_chains, segment_by_joint)
     aux_cmds = []
@@ -231,13 +237,13 @@ def world_ports(
 
 
 def free_root_ports(
-    model, world_trees, unmeasured_roots: set, scene, backend: str
+    model, world_trees, unmeasured_roots: set, scene, backend: str, base_root_iri: str | None
 ) -> list[WorldPort]:
     """One measured port per free world-tree root outside UNMEASURED_ROOTS, mapped to the scene
     object's body or else to the body of the model composing it.
 
     Raises:
-        ConstraintViolation: a free root nothing places, or one only the scene places on a
+        ConstraintViolation: a free root nothing places, or one other than the mobile base's on a
             backend that places no free body.
     """
     kgraph = scene_kinematics(model)
@@ -259,11 +265,11 @@ def free_root_ports(
                 f"'{tree['name']}' is a free body the scene does not place, so nothing can "
                 "measure it",
             )
-        if obj is not None and not BACKENDS[backend].world.simulated:
+        if tree["root_iri"] != base_root_iri and not BACKENDS[backend].world.simulated:
             raise ConstraintViolation(
                 "kinematics",
                 f"'{tree['name']}' is a free body nothing places on {backend}: only the "
-                "simulator places a free body",
+                "simulator places a free body, and a mobile base's own wheels the base",
             )
         free_roots.append(
             WorldPort(
@@ -272,6 +278,7 @@ def free_root_ports(
                 mapping=mapping,
                 slot=len(free_roots),
                 iri=tree["root_iri"],
+                name=get_valid_var_name(tree["root"]),
             )
         )
     return free_roots

@@ -94,8 +94,7 @@ struct robot_io {
 <resources.by_kind.serial_chain:{solver | <chain-robot-member(solver)>}; separator="\n">
 <resources.by_kind.serial_chain:{solver | <chain-port-member(solver)>}; separator="">
 <resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><chain-device-members(solver)><endif>}; separator="">
-<resources.world_ports.free_roots:{port |     const KDL::Frame *free_root_<port.slot> = nullptr;   // <port.mapping>
-    const std::uint64_t *free_root_<port.slot>_seq = nullptr;}; separator="\n">
+<resources.world_ports.free_roots:{port |     const KDL::Frame *<port.name>_pose = nullptr;}; separator="\n">
 <resources.world_ports.joints:{port |     const double *world_joint_<port.slot> = nullptr;   // <port.mapping>
     const double *world_joint_<port.slot>_velocity = nullptr;}; separator="\n">
 <resources.world_ports.aux_cmds:{port |     double *aux_cmd_<port.slot> = nullptr;   // <port.mapping>}; separator="\n">
@@ -282,13 +281,12 @@ chain-port-member(solver) ::= <<
 world-port-none(port) ::= "nullptr"
 
 free-root-port-wiring(port) ::= <<
-    robot.free_root_<port.slot> = <world-port-address("free_root", port)>;
-    robot.free_root_<port.slot>_seq = <world-port-address("free_root_seq", port)>;
-    if (!robot.free_root_<port.slot>) {
-        std::cerr \<\< "[world] '<port.mapping>' has no free_root source on <backend-name()>" \<\< std::endl;
+    robot.<port.name>_pose = <world-port-address("free_root", port)>;
+    if (!robot.<port.name>_pose) {
+        std::cerr \<\< "[world] '<port.mapping>' has no pose source on <backend-name()>" \<\< std::endl;
         return false;
     \}
-    if (!world.bind_base("<port.segment>", robot.free_root_<port.slot>, world_error)
+    if (!world.bind_base("<port.segment>", robot.<port.name>_pose, world_error)
             || !world.require_base("<port.segment>", world_error)) {
         std::cerr \<\< "[world] " \<\< world_error \<\< std::endl;
         return false;

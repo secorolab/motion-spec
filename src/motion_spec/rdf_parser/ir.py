@@ -202,6 +202,12 @@ def generate_ir(
         )
         group["members"].append(perturbation)
     perturbation_bodies = list(perturbation_groups.values())
+    platform_solvers = [*robots.platform_velocity, *robots.platform_force]
+    base = (
+        mobile_base.read_platform(model, world_trees, platform_solvers)
+        if platform_solvers
+        else None
+    )
     ports = runtime.world_ports(
         model,
         world_trees,
@@ -210,6 +216,7 @@ def generate_ir(
         motions,
         perturbation_bodies,
         backend,
+        base.root_iri if base is not None and base.in_root is not None else None,
     )
 
     config_poses = [
@@ -259,8 +266,9 @@ def generate_ir(
         world_poses,
         sampling,
         ports,
+        base,
     )
-    drives = ir["resources"]["by_kind"].get("mobile_base", {}).get("drives", [])
+    drives = base.drives if base is not None else []
     looked_up_bodies = {
         *(solver.chain.root_uri for solver in robots.serial_chains),
         *(port.iri for port in (*ports["free_roots"], *ports["wrench_cmds"])),
@@ -389,6 +397,7 @@ def resources(
     world_poses,
     sampling,
     ports,
+    base,
 ) -> dict:
     """The resources section: the robots the program commands, split by kind, the devices and
     sensors they carry, and the world trees, frames, ports and poses the runtime builds.
@@ -398,10 +407,7 @@ def resources(
     base_devices = []
     if robots.serial_chains:
         robots_by_kind["serial_chain"] = robots.serial_chains
-    if robots.platform_velocity or robots.platform_force:
-        drives = mobile_base.platform_drives(
-            model, world_trees, itertools.chain(robots.platform_velocity, robots.platform_force)
-        )
+    if base is not None:
         base_agents = {
             solver.agent_iri for solver in (*robots.platform_velocity, *robots.platform_force)
         }
@@ -416,8 +422,14 @@ def resources(
             "device": next(iter(base_devices), None),
             "velocity_solvers": robots.platform_velocity,
             "force_solvers": robots.platform_force,
-            "drives": drives,
-            "num_drives": len(drives),
+            "drives": base.drives,
+            "num_drives": len(base.drives),
+            "platform_in_root": {
+                "position": base.in_root.translation.tolist(),
+                "orientation": base.in_root.rotation.as_quat().tolist(),
+            }
+            if base.in_root is not None
+            else None,
             "wrench_by_motion": mobile_base.wrench_terms_by_motion(
                 motions, views_by_subobject, robots.platform_velocity, robots.platform_force
             ),

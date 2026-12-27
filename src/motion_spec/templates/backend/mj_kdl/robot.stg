@@ -28,7 +28,6 @@ world-port-address(kind, port) ::= <<
 
 world-port ::= [
     "free_root": "world-port-free-root",
-    "free_root_seq": "world-port-free-root-seq",
     "joint": "world-port-joint",
     "joint_velocity": "world-port-joint-velocity",
     "aux_cmd": "world-port-aux-cmd",
@@ -41,7 +40,7 @@ mobile-base-driver-include() ::= <<
 #include \<mj_kdl_wrapper/mj_kdl_wrapper.hpp\>
 >>
 
-mobile-base-robot-struct() ::= <<
+mobile-base-robot-struct(mobile_base) ::= <<
 struct mobile_base_robot {
     mjModel *model = nullptr;
     mjData *data = nullptr;
@@ -100,25 +99,24 @@ world-chain-port-address(solver, index) ::= <<
 world_ports{.position = &robot.mj_<solver.runtime.id>.jnt_pos_msr[<index>], .velocity = &robot.mj_<solver.runtime.id>.jnt_vel_msr[<index>], .effort = &robot.mj_<solver.runtime.id>.jnt_trq_msr[<index>], .effort_cmd = &robot.mj_<solver.runtime.id>.jnt_trq_cmd[<index>], .position_cmd = &robot.mj_<solver.runtime.id>.jnt_pos_cmd[<index>]\}
 >>
 
-world-port-free-root(port)     ::= "&mj_free_root_<port.slot>->pose"
-world-port-free-root-seq(port) ::= "&mj_free_root_<port.slot>->seq"
+world-port-free-root(port)     ::= "&mj_<port.name>->pose"
 world-port-joint(port)          ::= "&mj_scene_joint_<port.slot>->position"
 world-port-joint-velocity(port) ::= "&mj_scene_joint_<port.slot>->velocity"
 world-port-aux-cmd(port)        ::= "&mj_actuator_<port.slot>->command"
 world-port-wrench-cmd(port)     ::= "&mj_body_wrench_<port.slot>->wrench"
 
 scene-state-setup(world_ports, scene) ::= <<
-<world_ports.free_roots:{port | <scene-port-bind(port, scene, "Body", "SceneFreeBodySlot", "mj_free_root", "bind_scene_free_body")>}; separator="\n">
-<world_ports.joints:{port | <scene-port-bind(port, scene, "Joint", "SceneJointSlot", "mj_scene_joint", "bind_scene_joint")>}; separator="\n">
-<world_ports.aux_cmds:{port | <scene-port-bind(port, scene, "Joint", "SceneActuatorSlot", "mj_actuator", "bind_scene_actuator")>}; separator="\n">
-<world_ports.wrench_cmds:{port | <scene-port-bind(port, scene, "Body", "SceneWrenchSlot", "mj_body_wrench", "bind_scene_wrench")>}; separator="\n">
+<world_ports.free_roots:{port | <scene-port-bind(port, scene, "Body", "SceneFreeBodySlot", {mj_<port.name>}, "bind_scene_free_body")>}; separator="\n">
+<world_ports.joints:{port | <scene-port-bind(port, scene, "Joint", "SceneJointSlot", {mj_scene_joint_<port.slot>}, "bind_scene_joint")>}; separator="\n">
+<world_ports.aux_cmds:{port | <scene-port-bind(port, scene, "Joint", "SceneActuatorSlot", {mj_actuator_<port.slot>}, "bind_scene_actuator")>}; separator="\n">
+<world_ports.wrench_cmds:{port | <scene-port-bind(port, scene, "Body", "SceneWrenchSlot", {mj_body_wrench_<port.slot>}, "bind_scene_wrench")>}; separator="\n">
 >>
 
 scene-port-bind(port, scene, kind, slot_type, name, bind) ::= <<
-    const std::string <name>_<port.slot>_name = mj_ref(robot.mj_env, {"<scene.elements.(port.iri).instance>", "<scene.elements.(port.iri).name>", mj_kdl::ElementKind::<kind>\});
-    mj_kdl::<slot_type> *<name>_<port.slot> = mj_kdl::<bind>(&robot.mj_env.scene, <name>_<port.slot>_name.c_str());
-    if (!<name>_<port.slot>) {
-        std::cerr \<\< "<bind>() failed for '" \<\< <name>_<port.slot>_name \<\< "'\\n";
+    const std::string <name>_name = mj_ref(robot.mj_env, {"<scene.elements.(port.iri).instance>", "<scene.elements.(port.iri).name>", mj_kdl::ElementKind::<kind>\});
+    mj_kdl::<slot_type> *<name> = mj_kdl::<bind>(&robot.mj_env.scene, <name>_name.c_str());
+    if (!<name>) {
+        std::cerr \<\< "<bind>() failed for '" \<\< <name>_name \<\< "'\\n";
         mj_kdl::cleanup(&robot.mj_env);
         return false;
     \}

@@ -19,13 +19,14 @@ from motion_spec.setup import find_stst
 
 TESTS = Path(__file__).resolve().parent
 ROBIF2B = TESTS.parents[2] / "install" / "robif2b" / "include"
+KDL = TESTS.parents[2] / "install" / "orocos_kdl"
 COMPILER = shutil.which("g++") or shutil.which("c++")
 STST = find_stst()
 
 pytestmark = pytest.mark.skipif(COMPILER is None, reason="no C++ compiler")
 
 
-def run_fixture(fixture: str, build: Path, times: int = 1) -> None:
+def run_fixture(fixture: str, build: Path, times: int = 1, flags: tuple[str, ...] = ()) -> None:
     binary = build / "fixture"
     subprocess.run(
         [
@@ -39,6 +40,7 @@ def run_fixture(fixture: str, build: Path, times: int = 1) -> None:
             f"-I{TEMPLATES / 'backend' / 'robif2b'}",
             f"-I{ROBIF2B}",
             str(TESTS / fixture),
+            *flags,
             "-o",
             str(binary),
         ],
@@ -52,6 +54,23 @@ def run_fixture(fixture: str, build: Path, times: int = 1) -> None:
 def test_a_reader_never_sees_a_torn_measurement(tmp_path: Path) -> None:
     """A delayed reader still sees one complete publication, never a reused slot."""
     run_fixture("sampled_fixture.cpp", tmp_path, times=10)
+
+
+@pytest.mark.skipif(not KDL.is_dir(), reason="orocos_kdl is not built in this workspace")
+def test_wheel_odometry_follows_the_driven_circle(tmp_path: Path) -> None:
+    """The base's root is placed, not the platform the wheels state the velocity of, and a late
+    tick loses no distance."""
+    run_fixture(
+        "wheel_odometry_fixture.cpp",
+        tmp_path,
+        flags=(
+            f"-I{KDL / 'include'}",
+            "-I/usr/include/eigen3",
+            f"-L{KDL / 'lib'}",
+            f"-Wl,-rpath,{KDL / 'lib'}",
+            "-lorocos-kdl",
+        ),
+    )
 
 
 @pytest.mark.parametrize(

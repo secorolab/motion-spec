@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 import numpy as np
 from rdf_utils.constraints import ConstraintViolation
 from rdflib import URIRef
+from scene_dsl.rdf_parser.kinematics import root_frame_of
+from scipy.spatial.transform import RigidTransform
 
 from motion_spec.classes.geometry import Axis, Subspace
 from motion_spec.rdf_parser.agents import agent_assemblies
@@ -108,11 +110,23 @@ def drive_unit(pivot: dict, wheels: list[dict]) -> DriveUnit:
     )
 
 
-def platform_drives(model, world_trees: list[dict], platform_solvers) -> list[DriveUnit]:
-    """The drive units of the one platform the mobile-platform solvers drive.
+@dataclass
+class Platform:
+    """The body that holds a mobile base's castors, and where it sits on the root of its tree.
+
+    `in_root` is None when a moving joint is between the two.
+    """
+
+    drives: list[DriveUnit]
+    root_iri: str
+    in_root: RigidTransform | None
+
+
+def read_platform(model, world_trees: list[dict], platform_solvers) -> Platform:
+    """The one platform the mobile-platform solvers drive.
 
     Only the bodies the platform agent's own trees hold are searched, so another robot's
-    gripper is never read as a castor. Its root is the first body that holds castors -- a
+    gripper is never read as a castor. It is the first body that holds castors -- a
     base_footprint-style ground frame sits above it and holds none.
 
     Raises:
@@ -127,7 +141,7 @@ def platform_drives(model, world_trees: list[dict], platform_solvers) -> list[Dr
     owned_trees = {
         tree for assembly in agent_assemblies(model) if str(assembly.agent) in agents for tree in assembly.runtime.owned_trees
     }
-    scene_trees = scene_kinematics(model).trees
+    kgraph = scene_kinematics(model)
     for tree in world_trees:
         children: dict[str, list[dict]] = {}
         for segment in tree["segments"]:
@@ -136,19 +150,31 @@ def platform_drives(model, world_trees: list[dict], platform_solvers) -> list[Dr
                 and segment["joint"]["axis"] is not None
                 and any(
                     scene_tree.holds(owned, URIRef(segment["iri"]))
-                    for scene_tree in scene_trees
+                    for scene_tree in kgraph.trees
                     for owned in owned_trees
                 )
             ):
                 children.setdefault(segment["parent"], []).append(segment)
-        for body in [tree["root"], *(segment["name"] for segment in tree["segments"])]:
+        iri_by_body = {
+            tree["root"]: tree["root_iri"],
+            **{segment["name"]: segment["iri"] for segment in tree["segments"]},
+        }
+        for body, body_iri in iri_by_body.items():
             units = [
                 drive_unit(pivot, children[pivot["name"]])
                 for pivot in children.get(body, ())
                 if len(children.get(pivot["name"], ())) == 2
             ]
             if units:
-                return units
+                in_root = kgraph.pose_between(
+                    root_frame_of(URIRef(body_iri), model.graph).id,
+                    root_frame_of(URIRef(tree["root_iri"]), model.graph).id,
+                )
+                return Platform(
+                    drives=units,
+                    root_iri=tree["root_iri"],
+                    in_root=in_root if isinstance(in_root, RigidTransform) else None,
+                )
     raise ConstraintViolation(
         "kinematics",
         "the scene states no castor drive unit: a mobile-platform solver needs a body held by a "

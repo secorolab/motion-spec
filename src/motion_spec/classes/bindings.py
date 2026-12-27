@@ -67,7 +67,8 @@ class WorldPort:
     """One port of the world model's table: a physical variable, its provider mapping, its slot.
 
     `kind` is the variable; `segment` the world-model segment it moves or places, empty for a
-    body-only port; `mapping` the name the backend resolves its provider by.
+    body-only port; `mapping` the name the backend resolves its provider by; `name` what a free
+    body's pose is called in the program.
     """
 
     kind: str
@@ -76,6 +77,7 @@ class WorldPort:
     slot: int
     owner_id: str = ""
     iri: str = field(default="")
+    name: str = ""
     type: str = field(default="WorldPort")
 
 

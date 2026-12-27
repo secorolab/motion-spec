@@ -150,6 +150,7 @@ class KeloDrive(Device):
 
     cmake = "robif2b::kelo robif2b::ethercat"
     header = Path("backend/robif2b/kelo_drive.hpp")
+    shared_headers = (Path("backend/robif2b/wheel_odometry.hpp"),)
     config = KeloDriveConfig
 
 

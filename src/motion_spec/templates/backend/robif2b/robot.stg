@@ -17,11 +17,15 @@ world-port-address(kind, port) ::= <<
 >>
 
 world-port ::= [
+    "free_root": "world-port-free-root",
     "joint": "world-port-joint",
     "joint_velocity": "world-port-joint-velocity",
     "aux_cmd": "world-port-aux-cmd",
     default: "world-port-none"
 ]
+
+// The mobile base's: the generator refuses any other free body on hardware.
+world-port-free-root(port) ::= "&robot.mobile_base.odometry.root_pose"
 
 // A wrench the arm exerts never enters the constraint torque the arm is sent, so J^T f_ext is.
 solver-state-extra-ACHD(solver) ::= <<

@@ -18,6 +18,9 @@ base-state-members() ::= <<>>
 
 base-resolve(resources) ::= <<>>
 
+// Where the platform is, once its velocity is known; a simulator states it itself.
+base-locate() ::= <<>>
+
 // Force distribution, primary task only: the platform wrench spread over the drives by a
 // weighted pseudoinverse.
 base-force-solver-primary(solver) ::= <<
@@ -46,14 +49,13 @@ base-force-solver(solver) ::= <<
 // describe the same platform, and every one of them is handed the same answer.
 base-cycle-compose(base_velocity_solvers) ::= <<
     hddc2b_pltf_frc_comp_mat(NUM_DRIVES, state.drive_attachment, state.pvt_pos, state.g);
-<if(base_velocity_solvers)>
     hddc2b_whl_vel_hub_to_gnd(NUM_DRIVES, state.cfg.wheel_diameter.data(), state.whl_vel, state.xd_ground);
     hddc2b_drv_vel_gnd_to_pvt(NUM_DRIVES, state.wheel_distance, state.castor_offset, state.xd_ground, state.xd_drive);
     motion_spec::runtime::hddc2b_pltf_vel_drv_to_pltf(NUM_DRIVES, EPS, state.g, state.cfg.w_drive.data(), state.xd_drive, state.cfg.w_platform.data(), state.xd_platform);
 <base_velocity_solvers:{solver |    data.<solver.velocity.id>.vel.x(state.xd_platform[0]);
     data.<solver.velocity.id>.vel.y(state.xd_platform[1]);
     data.<solver.velocity.id>.rot.z(state.xd_platform[2]);}; separator="\n">
-<endif>
+<base-locate()>
 >>
 
 // One term of the platform wrench: a controller that closes on a platform component contributes
@@ -113,7 +115,7 @@ using motion_spec::runtime::NUM_GND_COORD;
 using motion_spec::runtime::NUM_PLTF_COORD;
 using motion_spec::runtime::NUM_WHL_COORD;
 
-<mobile-base-robot-struct()>
+<mobile-base-robot-struct(resources.by_kind.mobile_base)>
 
 // The platform's own solver state, mirroring \<solver\>_solver_state on a serial chain: the
 // geometry it drives, the measured and commanded hub quantities, and the hddc2b intermediates.

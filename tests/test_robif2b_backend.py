@@ -123,6 +123,11 @@ def test_a_mobile_base_on_hardware_runs_on_the_device_the_model_binds(
     device = resources["by_kind"]["mobile_base"]["device"]
     assert (device.kind, device.config_key) == ("KeloDrive", "agents.eddie")
     assert list(resources["device_kinds"]) == ["KeloDrive"]
+    # its own wheels place it: the root on the ground, the platform they carry above that
+    (root,) = resources["world_ports"]["free_roots"]
+    assert root.name == "eddie_base_footprint"
+    platform = resources["by_kind"]["mobile_base"]["platform_in_root"]
+    assert platform["position"] == pytest.approx([0.0, 0.0, 0.2164224])
 
 
 @pytest.mark.skipif(find_stst() is None, reason="no stst; run `motion-spec setup`")

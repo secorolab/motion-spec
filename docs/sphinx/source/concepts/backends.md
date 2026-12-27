@@ -42,6 +42,11 @@ kinds are:
 
 A mobile base with no device bound is rejected when the program is generated.
 
+On hardware, a base's pose is added up from the speed of its wheels. A run
+starts with the base at the world's origin, facing x. The pose drifts over time,
+and a slipping wheel counts as motion. Other free bodies have no pose on
+hardware, so a model with one is rejected.
+
 Their addresses are in the [robot configuration](../reference/robot-config.md#hardware-devices).
 
 ## What is the same

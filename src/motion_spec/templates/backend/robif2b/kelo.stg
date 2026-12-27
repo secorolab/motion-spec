@@ -5,12 +5,20 @@
 
 mobile-base-driver-include() ::= <<
 #include "kelo_drive.hpp"
+#include "wheel_odometry.hpp"
 >>
 
-mobile-base-robot-struct() ::= <<
+mobile-base-robot-struct(mobile_base) ::= <<
 struct mobile_base_robot {
     motion_spec::devices::KeloDrive\<NUM_DRIVES\> drives{motion_spec::runtime::kControlPeriodS};
+    motion_spec::devices::WheelOdometry odometry{
+        KDL::Frame(KDL::Rotation::Quaternion(<mobile_base.platform_in_root.orientation; separator=", ">),
+                   KDL::Vector(<mobile_base.platform_in_root.position; separator=", ">))};
 };
+>>
+
+base-locate() ::= <<
+    robot.mobile_base.odometry.advance(state.xd_platform, motion_spec::runtime::monotonic_time_s());
 >>
 
 base-init(device) ::= <<

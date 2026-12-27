@@ -422,9 +422,6 @@ def resources(
         "robots": [*robots.serial_chains, *robots.platform_velocity, *robots.platform_force],
         "by_kind": robots_by_kind,
         "driven": bool(robots_by_kind) or None,
-        "base_owns_runtime": (
-            "mobile_base" in robots_by_kind and not robots.serial_chains
-        ) or None,
         "by_id": robots.by_id,
         "device_kinds": dict.fromkeys(device_kinds, True) or None,
         "sensor_kinds": dict.fromkeys(sensor_kinds, True) or None,

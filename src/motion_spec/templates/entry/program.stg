@@ -70,17 +70,11 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
     timespec _next_tick{};
     clock_gettime(CLOCK_MONOTONIC, &_next_tick);
     double _prev_clock_s = 0.0;
-    while (!motion_spec::runtime::stop_requested() && (<app-loop-condition(resources.by_kind.serial_chain)>)<if(communication.ros)> && rclcpp::ok()<endif>) {
+    while (<if(communication.ros)>rclcpp::ok()<else>true<endif>) {
         const std::int64_t _tick_start_ns = motion_spec::telemetry::steady_time_ns();
-<if(configuration.platform.simulated)>
-        const auto _ctrl = _telemetry.poll_control();
-<if(resources.by_kind.serial_chain)>
-<app-chain-control-apply(resources.by_kind.serial_chain)>
-<endif>
-        if (_ctrl.pause && !_ctrl.step && !motion_spec::runtime::stop_requested()) {
-<if(resources.by_kind.serial_chain)>
-<app-chain-control-paused-step(resources.by_kind.serial_chain)>
-<endif>
+        const auto _run_state = poll_world(robot<if(configuration.platform.simulated)>, _telemetry.poll_control()<endif>);
+        if (_run_state == motion_spec::runtime::RunState::Stopped) break;
+        if (_run_state == motion_spec::runtime::RunState::Paused) {
             // Skip the whole tick: the clock never advanced, so an FSM step or a frame here
             // would be a duplicate, and the controllers would wind up against a frozen plant.
             usleep(20000);
@@ -89,8 +83,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
             motion_spec::runtime::advance_uncapped(_next_tick);
             continue;
         \}
-<endif>
-        data.clock_time_s = <if(resources.driven)><clock-time-source()><else>motion_spec::runtime::monotonic_time_s()<endif>;
+        data.clock_time_s = world_time(robot);
 <if(communication.ros.clock)>
         robot.sim_time_s = data.clock_time_s;
 <endif>
@@ -131,7 +124,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
 <if(communication.ros)>
         ros_publish(robot, data, _step<motion-state-args(coordination.motions)>);
 <endif>
-        if (!step_robot(robot, data)) break;
+        if (!advance_world(robot, data)) break;
         step_fsm(fsm, events);
 <if(resources.by_kind.serial_chain)>
 <app-chain-camera-publish(composition.scene.cameras, communication.ros)>
@@ -155,16 +148,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
 <endif>
         _telemetry.end_tick();
         ++_step;
-        // One pacer for this loop. The real-time factor scales the period rather than adding a
-        // second sleep somewhere else: in simulation it is the viewer's live setting, so the
-        // speed keys work mid-run; on hardware it is 1.0.
-        const double _rtf = <if(resources.driven)><loop-rtf-source()><else>1.0<endif>;
-        if (_rtf > 0.0) {
-            motion_spec::runtime::sleep_until_next(
-              _next_tick, static_cast\<long>(<configuration.control_period_ns> / _rtf));
-        \} else {
-            motion_spec::runtime::advance_uncapped(_next_tick);
-        \}
+        wait_world(robot, _next_tick);
     }
     _telemetry.close();
     shutdown_robot(robot);

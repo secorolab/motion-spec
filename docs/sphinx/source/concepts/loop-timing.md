@@ -99,7 +99,7 @@ to know:
 - Overruns are not in the frame log; only the line at exit reports them.
 
 The waiting code is `sleep_until_next` in
-`src/motion_spec/templates/entry/runtime.stg`; the real-time factor is the
-`loop-rtf-source` rule of each backend's `robot.stg`.
+`src/motion_spec/templates/entry/runtime.stg`; the real-time factor is in the
+`world-wait` rule of each backend's `robot.stg`.
 
 Next: [Generations and runs](runs.md).

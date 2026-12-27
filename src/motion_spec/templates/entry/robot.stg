@@ -12,6 +12,9 @@ robot_header(configuration, resources, composition, computation, coordination, c
 #pragma once
 
 #include "runtime.hpp"
+<if(configuration.platform.simulated)>
+#include "telemetry.hpp"
+<endif>
 #include "algorithm_data.hpp"
 #include "robot_config.hpp"
 
@@ -166,19 +169,7 @@ inline void write_robot([[maybe_unused]] robot_io &robot, [[maybe_unused]] algor
 <endif>
 }
 
-// False when the platform asks the run to end.
-inline bool step_robot([[maybe_unused]] robot_io &robot, [[maybe_unused]] algorithm_data &data) {
-<if(resources.by_kind.serial_chain)>
-<if(coordination.perturbations)>
-<perturbation-arrows(coordination.perturbations, composition.scene)>
-<endif>
-<app-chain-runtime-step(resources.by_kind.serial_chain)>
-<endif>
-<if(resources.base_owns_runtime)>
-<base-runtime-step()>
-<endif>
-    return true;
-}
+<world-functions(configuration, resources, coordination.perturbations, composition.scene)>
 
 inline void shutdown_robot([[maybe_unused]] robot_io &robot) {
 <if(resources.by_kind.serial_chain)>
@@ -190,14 +181,46 @@ inline void shutdown_robot([[maybe_unused]] robot_io &robot) {
 <resources.by_kind.serial_chain:{solver | <robot-shutdown(solver)>}; separator=""><if(resources.by_kind.mobile_base)><app-main-base-stop()><endif>}
 >>
 
-// What a backend with no devices of its own, no fieldbus to start, nothing to prime, or nothing
-// to draw leaves empty.
+// The world's side of the loop: each backend states world-poll, world-time, world-advance and
+// world-wait. A program that drives no robot runs on the host's clock.
+world-functions(configuration, resources, perturbations, scene) ::= <<
+inline motion_spec::runtime::RunState poll_world([[maybe_unused]] robot_io &robot<if(configuration.platform.simulated)>, [[maybe_unused]] const motion_spec::telemetry::ControlState &ctrl<endif>) {
+    using motion_spec::runtime::RunState;
+    if (motion_spec::runtime::stop_requested()) return RunState::Stopped;
+<if(resources.driven)>
+<world-poll()>
+<endif>
+    return RunState::Run;
+}
+
+inline double world_time([[maybe_unused]] const robot_io &robot) {
+    return <if(resources.driven)><world-time()><else>motion_spec::runtime::monotonic_time_s()<endif>;
+}
+
+// False when the world asks the run to end.
+inline bool advance_world([[maybe_unused]] robot_io &robot, [[maybe_unused]] algorithm_data &data) {
+<if(resources.driven)>
+<world-advance(resources, perturbations, scene)>
+<endif>
+    return true;
+}
+
+inline void wait_world([[maybe_unused]] const robot_io &robot, timespec &next_tick) {
+<if(resources.driven)>
+<world-wait(configuration.control_period_ns)>
+<else>
+    motion_spec::runtime::sleep_until_next(next_tick, <configuration.control_period_ns>);
+<endif>
+}
+>>
+
+// What a backend with no devices of its own, no fieldbus to start, or nothing to prime leaves
+// empty.
 robot-device-io(resources) ::= ""
 backend-functions(resources, configuration, scene, ros) ::= ""
 robot-prime(serial_chain_solvers) ::= ""
 app-main-base-start() ::= <<>>
 app-main-base-stop() ::= <<>>
-perturbation-arrows(perturbations, scene) ::= <<>>
 
 // Every distinct scene tree, built once, into the one world model. A tree several robots share
 // is still one tree, and a tree no serial-chain solver commands is still part of the world.

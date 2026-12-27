@@ -53,13 +53,15 @@ from an existing backend's `main.stg` and `robot.stg`.
 The backend's `robot.stg` defines the rules the shared templates call by name.
 Among them:
 
-- `clock-time-source`: where the run's time comes from;
-- `loop-rtf-source`: the real-time factor of the loop;
-- the rules that read sensors, step the platform and write commands.
+- `world-poll`: whether this tick runs, waits in a pause or ends the run;
+- `world-time`: where the run's time comes from;
+- `world-advance`: one physics step, or one exchange with the devices;
+- `world-wait`: the wait for the next tick, at the chosen speed;
+- the rules that read sensors and write commands.
 
 Those rules fill `headers/robot.hpp` (`entry/robot.stg`): the robot I/O struct,
-every resource's state and config reads, and the setup, configure, read, write,
-step and shutdown functions `main.cpp` calls.
+every resource's state and config reads, and the setup, configure, poll, read,
+write, advance, wait and shutdown functions `main.cpp` calls.
 
 Compare `backend/mj_kdl/robot.stg` and `backend/robif2b/robot.stg` rule by rule:
 a rule both define is one a new backend must define too.

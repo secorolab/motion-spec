@@ -74,11 +74,6 @@ solver-run-finalize(solver, motion_driver) ::= <<
 estimator-tau(solver) ::= "*robot.ports_<solver.runtime.id>[i].effort"
 joint-effort(solver, index) ::= "*robot.ports_<solver.runtime.id>[<index>].effort"
 
-// A platform that drives no chain still has to advance the simulation it runs in.
-base-runtime-step() ::= <<
-    if (!mj_kdl::step(&robot.mj_env)) return false;
->>
-
 robot-driver-include(solver, resources) ::= <<
 #include \<mj_kdl_wrapper/mj_kdl_wrapper.hpp\>
 >>
@@ -318,17 +313,6 @@ inline bool take_reset(robot_io &robot) {
     const bool seen = robot.reset_seen;
     robot.reset_seen = false;
     return seen;
-}
-
-// The dashboard's speed, applied only on change so the viewer's own ,/. speed keys keep working
-// in between. False once the window is closed: step() is the sole physics driver, so a paused run
-// does not step, and the window-close request is readable without stepping.
-inline bool apply_run_control(robot_io &robot, double speed) {
-    if (speed != robot.ctrl_speed_applied) {
-        robot.ctrl_speed_applied = speed;
-        if (!robot.headless) robot.mj_viewer.realtime_factor = speed;
-    }
-    return robot.headless || mj_kdl::is_running(&robot.mj_viewer);
 }
 
 // sim time drives the cadence, so a paused or slowed run records at the model's rate
@@ -575,10 +559,6 @@ app-chain-loop-reset(serial_chain_solvers, fsm) ::= <<
         if (take_reset(robot)) fsm->currentStateIndex = fsm->startStateIndex;
 >>
 
-app-loop-condition(has_serial_chain) ::= <<
-(!robot.headless || !robot.steps_limited || robot.headless_steps-- > 0)
->>
-
 app-chain-camera-publish(cameras, ros) ::= <<
         publish_cameras(robot, data);
 >>
@@ -618,25 +598,45 @@ app-chain-provider-update(serial_chain_solvers) ::= <<
     mj_kdl::update(&robot.mj_env);
 >>
 
+world-poll() ::= <<
+    if (robot.headless && robot.steps_limited && robot.headless_steps-- \<= 0) return RunState::Stopped;
+    // The dashboard's speed, applied only on change so the viewer's own ,/. speed keys keep
+    // working in between.
+    if (ctrl.speed != robot.ctrl_speed_applied) {
+        robot.ctrl_speed_applied = ctrl.speed;
+        if (!robot.headless) robot.mj_viewer.realtime_factor = ctrl.speed;
+    }
+    if (ctrl.pause && !ctrl.step) {
+        // A paused run does not step, so the window-close request is read here.
+        return robot.headless || mj_kdl::is_running(&robot.mj_viewer) ? RunState::Paused : RunState::Stopped;
+    }
+>>
+
+// the scene's clock, not a chain's: a platform with no chain reads the same mjData
+world-time() ::= "robot.mj_env.data->time"
+
 // The commands this tick decides go out with the next update(); here the platform only advances.
-app-chain-runtime-step(serial_chain_solvers) ::= <<
+world-advance(resources, perturbations, scene) ::= <<
+<if(resources.by_kind.serial_chain && perturbations)>
+<perturbation-arrows(perturbations, scene)>
+<endif>
     // Closing the viewer ends the run, but it must end the same way S_DONE does. std::exit
     // skips destructors, so the frame logger's writer thread never drained and the log was
     // left with a half-written record and no health record -- break, and let teardown run.
-    if (!mj_kdl::step(&robot.mj_env)) {
-        return false;
+    if (!mj_kdl::step(&robot.mj_env)) return false;
+>>
+
+// 0.0 is uncapped; windowed, the viewer factor is the one setting the dashboard and ,/. keys write
+world-wait(control_period_ns) ::= <<
+    const double rtf = robot.headless ? robot.headless_rtf * robot.ctrl_speed_applied : robot.mj_viewer.realtime_factor;
+    if (rtf > 0.0) {
+        motion_spec::runtime::sleep_until_next(next_tick, static_cast\<long>(<control_period_ns> / rtf));
+    } else {
+        motion_spec::runtime::advance_uncapped(next_tick);
     }
 >>
 
 app-chain-telemetry-sample(serial_chain_solvers) ::= <<
->>
-
-app-chain-control-apply(serial_chain_solvers) ::= <<
-        const bool _viewer_open = apply_run_control(robot, _ctrl.speed);
->>
-
-app-chain-control-paused-step(serial_chain_solvers) ::= <<
-            if (!_viewer_open) break;
 >>
 
 // arrows at the CoM, where MuJoCo applies xfrc_applied; length is the magnitude
@@ -784,13 +784,3 @@ app-main-base-setup(resources, scene) ::= <<
 >>
 
 backend-runtime(resources) ::= ""
-
-// the scene's clock, not a chain's: a platform with no chain reads the same mjData
-clock-time-source() ::= <<
-robot.mj_env.data->time
->>
-
-// 0.0 is uncapped; windowed, the viewer factor is the one setting the dashboard and ,/. keys write
-loop-rtf-source() ::= <<
-(robot.headless ? robot.headless_rtf * robot.ctrl_speed_applied : robot.mj_viewer.realtime_factor)
->>

@@ -195,10 +195,6 @@ inline void apply_mobile_base(
 }
 >>
 
-// A platform that drives no chain advances the simulation it runs in; on hardware the plant
-// advances itself and there is nothing to step.
-base-runtime-step() ::= <<>>
-
 mobile-base-runtime-includes() ::= <<
 #include \<hddc2b/functions/platform.h\>
 #include \<hddc2b/functions/solver.h\>

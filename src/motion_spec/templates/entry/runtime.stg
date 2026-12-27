@@ -64,6 +64,9 @@ inline void install_stop_handlers() {
     std::signal(SIGTERM, request_stop);
 \}
 
+// What the world answers at the start of a tick.
+enum class RunState { Run, Paused, Stopped \};
+
 inline constexpr double kControlPeriodS = <configuration.control_period_ns> * 1e-9;
 
 // A fixed band, not an authored one: make it a model property if real-robot jitter demands it.

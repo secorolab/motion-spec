@@ -265,10 +265,13 @@ Explained in [Solvers](../concepts/control.md#solvers).
 ## Platforms and devices
 
 `simulation { name: MuJoCo }`
-: The only simulator.
+: `MuJoCo` is the only simulator.
 
 `real-world { <agent> realized by KIND, ... }`
 : Kinds: `KinovaGen3`, `KinovaGen3-2F85`, `Robotiq2F85`, `RobotiqFT300s`,
   `KeloDrive`.
+
+The language takes any name here. `motion-spec gen` rejects one it does not know
+and lists the known ones.
 
 Explained in [Backends](../concepts/backends.md).

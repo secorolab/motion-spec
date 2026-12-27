@@ -12,7 +12,7 @@ from motion_spec.rdf_parser.quantities import JOINT_QUANTITY_TYPES
 
 
 class DeviceKind(StrEnum):
-    """The grammar's `DeviceKind` rule (motion-spec-dsl `model.tx`)."""
+    """What a model names a device by in `realized by`."""
 
     KINOVA_GEN3 = "KinovaGen3"
     KINOVA_GEN3_2F85 = "KinovaGen3-2F85"

@@ -117,8 +117,10 @@ def read_platform(model) -> dict:
     platform = platform_facts(model)
     if platform["simulated"]:
         if platform["backend"] is None:
+            known = [backend.world.name for backend in BACKENDS.values() if backend.world.simulated]
             raise ConstraintViolation(
-                "platform", f"Unsupported simulation platform '{platform['name']}'."
+                "platform",
+                f"'{platform['name']}' is no known simulator. Known: {', '.join(known)}",
             )
         return platform
     if platform["uri"] is None:
@@ -129,16 +131,15 @@ def read_platform(model) -> dict:
         )
     reject_scene_objects_on_hardware(model)
     kinds_by_element = device_kinds(model)
-    bound = {kind for kinds in kinds_by_element.values() for kind in kinds}
     driven = BACKENDS[platform["backend"]].devices
-    undriven = [name for name in bound if name not in driven]
-    if undriven:
-        raise ConstraintViolation(
-            "platform",
-            f"no backend support for device(s): {', '.join(undriven)}. "
-            f"Driven: {', '.join(driven)}. Remove the binding, or add "
-            "the driver templates before binding it.",
-        )
+    for element, kinds in kinds_by_element.items():
+        for kind in kinds:
+            if kind not in driven:
+                raise ConstraintViolation(
+                    "platform",
+                    f"'{local_name(element)}' is realized by '{kind}', which is no known device. "
+                    f"Known: {', '.join(sorted(driven))}",
+                )
     # on hardware an unbound sensor reads uninitialised memory
     unbound = [
         local_name(sensor)

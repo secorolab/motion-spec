@@ -96,8 +96,12 @@ def test_a_gripper_joint_no_device_holds_is_rejected() -> None:
         ("{ <agents.eddie> realized by KeloDrive }", None),
         ("", "'eddie' is realized by no device"),
         ("{ <agents.eddie> realized by KinovaGen3 }", "'eddie' is realized by KinovaGen3"),
+        (
+            "{ <agents.eddie> realized by KeloDriv }",
+            "'eddie' is realized by 'KeloDriv', which is no known device. Known: KeloDrive, ",
+        ),
     ],
-    ids=["bound", "unbound", "an arm's device"],
+    ids=["bound", "unbound", "an arm's device", "unknown"],
 )
 def test_a_mobile_base_on_hardware_runs_on_the_device_the_model_binds(
     bindings: str, refused: str | None, tmp_path: Path
@@ -128,6 +132,17 @@ def test_a_mobile_base_on_hardware_runs_on_the_device_the_model_binds(
     assert root.name == "eddie_base_footprint"
     platform = resources["by_kind"]["mobile_base"]["platform_in_root"]
     assert platform["position"] == pytest.approx([0.0, 0.0, 0.2164224])
+
+
+def test_an_unknown_simulator_is_refused_with_the_known_ones(tmp_path: Path) -> None:
+    name = "mobile_base_driving"
+    source = tmp_path / name
+    shutil.copytree(EXAMPLES[name], source)
+    robmot = source / f"{name}.robmot"
+    robmot.write_text(robmot.read_text().replace("name: MuJoCo", "name: Gazebo"))
+    loaded = load_model(robmot)
+    with pytest.raises(ConstraintViolation, match="'Gazebo' is no known simulator. Known: mujoco"):
+        generate_ir(loaded.model, loaded.fsm)
 
 
 @pytest.mark.skipif(find_stst() is None, reason="no stst; run `motion-spec setup`")

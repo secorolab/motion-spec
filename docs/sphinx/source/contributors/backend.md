@@ -97,9 +97,9 @@ registry.
 
 A new kind of device touches more than the registry:
 
-- the grammar of motion-spec-dsl (`DeviceKind` in `grammars/model.tx`);
-- `rdf_parser/devices.py`, which knows which kinds hold a gripper and what
-  joint state each provides;
+- `rdf_parser/devices.py`, which holds the name a model binds it by, and knows
+  which kinds hold a gripper or drive a mobile base and what joint state each
+  provides;
 - `backends/device.py`, which names its CMake target and its header, and holds
   the keys of its section in the robot configuration;
 - its header under `templates/backend/robif2b/`: one class with `configure`,

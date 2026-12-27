@@ -9,7 +9,7 @@ device-io-state-KinovaGen3-2F85(solver, device) ::= <<
     motion_spec::devices::KinovaGen3 kinova_<solver.runtime.id>{motion_spec::runtime::kControlPeriodS, true};
     double &gripper_<solver.runtime.id>_cmd = kinova_<solver.runtime.id>.gripper_cmd_rad;
     double &gripper_<solver.runtime.id>_pos_rad = kinova_<solver.runtime.id>.gripper_pos_rad;
-    double &gripper_<solver.runtime.id>_vel_rads = kinova_<solver.runtime.id>.gripper_vel_pct;
+    double &gripper_<solver.runtime.id>_vel_rads = kinova_<solver.runtime.id>.gripper_vel_rads;
 >>
 
 device-init-KinovaGen3(solver, device) ::= <<
@@ -21,6 +21,7 @@ device-init-KinovaGen3-2F85(solver, device) ::= <<
 <device-init-KinovaGen3(solver, device)>
     robot.kinova_<solver.runtime.id>.gripper_speed_pct = static_cast\<float\>(motion_spec::config::gripper_pct(robot.config, "<device.config_key>", "gripper_speed_pct"));
     robot.kinova_<solver.runtime.id>.gripper_force_pct = static_cast\<float\>(motion_spec::config::gripper_pct(robot.config, "<device.config_key>", "gripper_force_pct"));
+    robot.kinova_<solver.runtime.id>.gripper_velocity_window_ms = motion_spec::config::gripper_velocity_window_ms(robot.config, "<device.config_key>");
 >>
 
 device-configure-KinovaGen3(solver, device) ::= <<

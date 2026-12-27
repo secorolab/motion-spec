@@ -138,7 +138,8 @@ gripper_speed_pct = 50
 
 : Required: `ip`, `user`, `password`, `port`, `port_real_time`,
   `session_timeout_ms`, `connection_timeout_ms`. The `-2F85` kind also reads
-  `gripper_speed_pct` and `gripper_force_pct` (0 to 100, default 50).
+  `gripper_speed_pct` and `gripper_force_pct` (0 to 100, default 50), and
+  `gripper_velocity_window_ms` (100), the time its velocity is measured over.
 
 `Robotiq2F85`
 

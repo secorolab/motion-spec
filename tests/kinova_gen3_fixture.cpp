@@ -4,10 +4,13 @@
 
 #include "kinova_gen3.hpp"
 
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -38,6 +41,22 @@ void expect(bool ok, const std::string &what) {
 
 using Calls = std::vector<std::string>;
 
+using Clock = std::chrono::steady_clock;
+
+// A gripper moving at a constant rate, as the 2F-85 reports it: in 255 counts, renewed only
+// every 10 ms.
+bool moving = false;
+double rate_rads = 0.0;
+Clock::time_point moving_since;
+
+float position_pct() {
+    using std::chrono::milliseconds;
+    const auto renewed =
+        std::chrono::duration_cast<milliseconds>(Clock::now() - moving_since) / milliseconds(10);
+    const double position = 0.4 + rate_rads * 0.010 * static_cast<double>(renewed);
+    return static_cast<float>(100.0 * std::round(255.0 * position / 0.8) / 255.0);
+}
+
 }  // namespace
 
 extern "C" {
@@ -62,7 +81,7 @@ void robif2b_kg3_robotiq_gripper_stop(robif2b_kg3_robotiq_gripper_nbx *b) {
     *b->success = runs("gripper-stop");
 }
 void robif2b_kg3_robotiq_gripper_update(robif2b_kg3_robotiq_gripper_nbx *b) {
-    *b->gripper_pos_msr = *b->gripper_pos_cmd;
+    *b->gripper_pos_msr = moving ? position_pct() : *b->gripper_pos_cmd;
     *b->success = runs("gripper-update");
 }
 void publish_gripper_measurement(robif2b_kg3_robotiq_gripper_nbx *b) { *b->gripper_pos_msr = 50.0f; }
@@ -143,6 +162,35 @@ int main() {
     expect(arm.exchange() && arm.gripper_pos_rad == 0.8, "a command past the stroke is not clamped");
     arm.gripper_cmd_rad = -1.0;
     expect(arm.exchange() && arm.gripper_pos_rad == 0.0, "a command below the stroke is not clamped");
+
+    const toml::table defaults = toml::parse("[agents.arm1]");
+    const double window_ms =
+        motion_spec::config::gripper_velocity_window_ms(defaults, "agents.arm1");
+    expect(window_ms == 100.0, "the velocity window does not default to 100 ms");
+    const toml::table stated = toml::parse("[agents.arm1]\ngripper_velocity_window_ms = 40");
+    expect(motion_spec::config::gripper_velocity_window_ms(stated, "agents.arm1") == 40.0,
+           "the velocity window is not read from the config");
+    // Closing, opening and standing still, within the count and the 10 ms the reading lags by.
+    for (const double rate : {1.0, -1.0, 0.0}) {
+        KinovaGen3 gripping{period_s, true};
+        gripping.gripper_velocity_window_ms = window_ms;
+        expect(gripping.configure() && gripping.activate(), "a healthy arm did not start");
+        moving = true;
+        rate_rads = rate;
+        moving_since = Clock::now();
+        for (int cycle = 1; cycle <= 200; ++cycle) {
+            std::this_thread::sleep_until(moving_since + std::chrono::milliseconds(cycle));
+            expect(gripping.exchange(), "a moving gripper failed a cycle");
+            const double velocity = gripping.gripper_vel_rads;
+            if (cycle < 100) expect(velocity == 0.0, "a velocity from a window not yet full");
+            if (cycle > 100) {
+                expect(std::fabs(velocity - rate) <= 0.15 * std::fabs(rate),
+                       "at " + std::to_string(rate) + " rad/s it reads " +
+                           std::to_string(velocity));
+            }
+        }
+        moving = false;
+    }
 
     calls.clear();
     KinovaGen3 bare{period_s, false};

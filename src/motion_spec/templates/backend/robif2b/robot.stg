@@ -583,6 +583,10 @@ config-connections(resources) ::= <<
 
 <config-gripper-pct()>
 <endif>
+<if(resources.device_kinds.("KinovaGen3-2F85"))>
+
+<config-gripper-velocity-window()>
+<endif>
 <if(resources.device_kinds.("Robotiq2F85"))>
 
 <config-gripper-pct-byte()>
@@ -637,6 +641,19 @@ inline double gripper_pct(const toml::table &config, const std::string &key,
     const double value = section(config, key)[field].value_or(50.0);
     if (value \< 0.0 || value > 100.0) {
         throw std::runtime_error("robot config [" + key + "] has '" + field + "' outside 0-100");
+    \}
+    return value;
+\}
+>>
+
+config-gripper-velocity-window() ::= <<
+// How far back the gripper's velocity is measured from. Optional: over 100 ms one count of the
+// 2F-85's position is 0.03 rad/s, well under its slowest 0.19 rad/s, for 50 ms of delay.
+inline double gripper_velocity_window_ms(const toml::table &config, const std::string &key) {
+    const double value = section(config, key)["gripper_velocity_window_ms"].value_or(100.0);
+    if (!(value > 0.0)) {
+        throw std::runtime_error("robot config [" + key +
+                                 "] has 'gripper_velocity_window_ms' not above zero");
     \}
     return value;
 \}

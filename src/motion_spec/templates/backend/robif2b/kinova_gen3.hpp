@@ -8,8 +8,12 @@
 #include <robif2b/functions/kinova_gen3.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstddef>
 #include <iostream>
 #include <string>
+#include <vector>
 
 namespace motion_spec::devices {
 
@@ -31,10 +35,11 @@ public:
 
     // The gripper closes under its own speed and force loop; the model commands position only.
     double gripper_pos_rad = 0.0;
-    double gripper_vel_pct = 0.0;
+    double gripper_vel_rads = 0.0;
     double gripper_cmd_rad = 0.0;
     float gripper_speed_pct = 0.0f;
     float gripper_force_pct = 0.0f;
+    double gripper_velocity_window_ms = 0.0;
 
     // The driver reads PERIOD_S on every update, so it must outlive the device.
     KinovaGen3(const double &period_s, bool has_gripper) : has_gripper_(has_gripper) {
@@ -133,15 +138,28 @@ private:
         if (!gripper_started_) return false;
         // Commanded to where it is, so the first cycle opens nothing held.
         publish_gripper_measurement(&gripper_);
+        const double slots = std::round(gripper_velocity_window_ms / 1000.0 / *arm_.cycle_time);
+        readings_.assign(static_cast<std::size_t>(std::max(1.0, slots)), GripperReading{});
+        next_reading_ = 0;
+        window_full_ = false;
         read_gripper();
         gripper_cmd_rad = gripper_pos_rad;
         return true;
     }
 
+    // Kortex states the gripper's velocity as an unsigned percentage of an undocumented maximum, so
+    // the rate is the measured position's over the window: one count of the 2F-85's 8-bit position
+    // over a single cycle would read as more than its top speed. Zero until the window has filled.
     void read_gripper() {
+        const auto now = std::chrono::steady_clock::now();
         gripper_pos_rad = kGripperTravel * (gripper_pos_msr_ / 100.0);
-        // Scaling the percentage needs the Kortex spec, so a model thresholds the percentage.
-        gripper_vel_pct = gripper_vel_msr_;
+        GripperReading &oldest = readings_[next_reading_];
+        const std::chrono::duration<double> elapsed = now - oldest.time;
+        gripper_vel_rads =
+            window_full_ ? (gripper_pos_rad - oldest.position) / elapsed.count() : 0.0;
+        oldest = {now, gripper_pos_rad};
+        next_reading_ = (next_reading_ + 1) % readings_.size();
+        window_full_ = window_full_ || next_reading_ == 0;
     }
 
     // Every driver call resets the error, so each one is checked, and reported, on its own.
@@ -182,6 +200,15 @@ private:
     float gripper_vel_msr_ = 0.0f;
     float gripper_cur_msr_ = 0.0f;
     float gripper_pos_cmd_ = 0.0f;
+
+    struct GripperReading {
+        std::chrono::steady_clock::time_point time;
+        double position = 0.0;
+    };
+    // One per cycle of the window, the oldest overwritten next.
+    std::vector<GripperReading> readings_;
+    std::size_t next_reading_ = 0;
+    bool window_full_ = false;
 };
 
 }  // namespace motion_spec::devices

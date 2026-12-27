@@ -12,6 +12,7 @@ from motion_spec_dsl.vocab import EXEC
 from rdf_utils.constraints import ConstraintViolation
 from rdflib import Dataset
 
+from motion_spec.backends.device import DEVICES
 from motion_spec.generation.codegen import CONFIG_CHECK, render_template
 from motion_spec.rdf_parser.deployment import (
     AGENT_HOME_KEY,
@@ -96,6 +97,7 @@ CONFIGURATION = {
     "config_check": {"home_key": AGENT_HOME_KEY, "pose_fields": list(CONFIG_POSE_FIELDS)},
 }
 ARM_ROBOT = {"id": "arm_solver", "runtime": {"owner": True}}
+DEVICE_KINDS = {"KinovaGen3": DEVICES["KinovaGen3"].template_facts()}
 STST = find_stst()
 
 
@@ -118,7 +120,10 @@ def test_robot_config_must_cover_every_bound_device(tmp_path: Path, source: Path
                     "config_poses": [],
                 },
                 "resources": {
-                    "by_kind": {"serial_chain": [{**ARM_ROBOT, "devices": [ARM_DEVICE, FT_DEVICE]}]}
+                    "device_kinds": {**DEVICE_KINDS, "RobotiqFT300s": True},
+                    "by_kind": {
+                        "serial_chain": [{**ARM_ROBOT, "devices": [ARM_DEVICE, FT_DEVICE]}]
+                    },
                 },
             }
         )
@@ -160,7 +165,8 @@ def test_a_pose_the_model_reads_binds_its_section(tmp_path: Path, source: Path) 
                     "config_poses": [{"id": "home", "config_key": "poses.home"}],
                 },
                 "resources": {
-                    "by_kind": {"serial_chain": [{**ARM_ROBOT, "devices": [ARM_DEVICE]}]}
+                    "device_kinds": DEVICE_KINDS,
+                    "by_kind": {"serial_chain": [{**ARM_ROBOT, "devices": [ARM_DEVICE]}]},
                 },
             }
         )
@@ -197,7 +203,8 @@ def test_a_home_is_rejected_on_a_real_device(tmp_path: Path, source: Path) -> No
                     "config_poses": [],
                 },
                 "resources": {
-                    "by_kind": {"serial_chain": [{**ARM_ROBOT, "devices": [ARM_DEVICE]}]}
+                    "device_kinds": DEVICE_KINDS,
+                    "by_kind": {"serial_chain": [{**ARM_ROBOT, "devices": [ARM_DEVICE]}]},
                 },
             }
         )

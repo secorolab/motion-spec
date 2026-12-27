@@ -24,8 +24,7 @@ DEVICES = [
 # What each kind's reader in robot_config.hpp demands of its section; optional keys
 # (timeout_ms, bias_samples, poll_interval_ms) have defaults there.
 DEVICE_KEYS = {
-    "KinovaGen3": ("ip", "user", "password", "port", "port_real_time", "session_timeout_ms", "connection_timeout_ms"),
-    "KinovaGen3-2F85": ("ip", "user", "password", "port", "port_real_time", "session_timeout_ms", "connection_timeout_ms"),
+<["KinovaGen3", "KinovaGen3-2F85"]:{kind | <if(resources.device_kinds.(kind))>    "<kind>": (<resources.device_kinds.(kind).config:{field | "<field.name>"}; separator=", ">),<\n><endif>}; separator="">
     "Robotiq2F85": ("port", "baudrate", "slave_address"),
     "RobotiqFT300s": ("port", "baudrate", "slave_address"),
 }

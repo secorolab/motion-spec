@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from itertools import chain
@@ -195,9 +196,10 @@ def generate_model(
     from scene_dsl import gens as scene_gens
 
     from motion_spec.backends import BACKENDS
+    from motion_spec.backends.device import DEVICES
     from motion_spec.classes.base import published
     from motion_spec.generation.artifacts import IR_FILE
-    from motion_spec.generation.codegen import generate_code, write_payload
+    from motion_spec.generation.codegen import TEMPLATES, generate_code, write_payload
     from motion_spec.rdf_parser.deployment import (
         AGENT_HOME_KEY,
         CONFIG_POSE_FIELDS,
@@ -343,6 +345,9 @@ def generate_model(
             renders,
             header_record,
         )
+        kinds = ir["resources"]["device_kinds"] or {}
+        for header in {DEVICES[kind].header for kind in kinds if kind in DEVICES}:
+            written_code.append(Path(shutil.copy(TEMPLATES / header, headers / header.name)))
         log.debug("wrote %s", header_file)
         for path in written_code:
             log.debug("wrote %s", path)

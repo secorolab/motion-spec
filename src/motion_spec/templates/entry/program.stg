@@ -40,17 +40,28 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
 <if(resources.by_kind.serial_chain)>
 <app-chain-post-setup(resources.by_kind.serial_chain, coordination.motions, configuration.agent_homes)>
 <endif>
-    if (!configure_robot(robot)) return 1;
+    // A start that fails half way leaves devices running.
+    const auto give_up = [&robot] {
+        deactivate_world(robot);
+        cleanup_world(robot);
+        return 1;
+    };
+    try {
+        if (!configure_robot(robot)) return give_up();
 <if(communication.ros)>
-    if (!ros_start(robot)) return 1;
+        if (!ros_start(robot)) return give_up();
 <endif>
+    \} catch (const std::exception &error) {
+        std::cerr \<\< "[run] " \<\< error.what() \<\< std::endl;
+        return give_up();
+    \}
 
     struct fsm_nbx *fsm = <coordination.fsm.cpp_namespace>::create_fsm();
     if (!fsm) {
 <if(communication.ros)>
         ros_stop_before_loop(robot);
 <endif>
-        return 1;
+        return give_up();
     \}
     robot.fsm_events = fsm->eventData;
 
@@ -70,7 +81,8 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
     timespec _next_tick{};
     clock_gettime(CLOCK_MONOTONIC, &_next_tick);
     double _prev_clock_s = 0.0;
-    while (<if(communication.ros)>rclcpp::ok()<else>true<endif>) {
+    bool _failed = false;
+    while (<if(communication.ros)>rclcpp::ok()<else>true<endif>) try {
         const std::int64_t _tick_start_ns = motion_spec::telemetry::steady_time_ns();
         const auto _run_state = poll_world(robot<if(configuration.platform.simulated)>, _telemetry.poll_control()<endif>);
         if (_run_state == motion_spec::runtime::RunState::Stopped) break;
@@ -149,7 +161,11 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
         _telemetry.end_tick();
         ++_step;
         wait_world(robot, _next_tick);
-    }
+    \} catch (const std::exception &error) {
+        std::cerr \<\< "[run] " \<\< error.what() \<\< std::endl;
+        _failed = true;
+        break;
+    \}
     deactivate_world(robot);
     _telemetry.close();
     cleanup_world(robot);
@@ -161,6 +177,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
         std::cerr \<\< "[run] " \<\< motion_spec::runtime::overrun_count() \<\< " of " \<\< _step
                   \<\< " cycles overran the control period" \<\< std::endl;
     \}
+    if (_failed) return 1;
     if (motion_spec::runtime::stop_requested()) {
         std::cerr \<\< "[run] interrupted; frame log closed at step " \<\< _step \<\< std::endl;
         return 130;

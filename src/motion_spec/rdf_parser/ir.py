@@ -17,6 +17,7 @@ from rdflib import URIRef
 from rdflib.namespace import PROV, RDF
 
 from motion_spec.backends import BACKENDS
+from motion_spec.backends.device import DEVICES
 from motion_spec.classes.base import published
 from motion_spec.classes.dynamics import JointQuantity
 from motion_spec.classes.geometry import Orientation, Position
@@ -419,7 +420,11 @@ def resources(
         "by_kind": robots_by_kind,
         "driven": bool(robots_by_kind) or None,
         "by_id": robots.by_id,
-        "device_kinds": dict.fromkeys(device_kinds, True) or None,
+        "device_kinds": {
+            kind: DEVICES[kind].template_facts() if kind in DEVICES else True
+            for kind in device_kinds
+        }
+        or None,
         "sensor_kinds": dict.fromkeys(sensor_kinds, True) or None,
         "world_observations": runtime.world_observations(robots.serial_chains),
     }

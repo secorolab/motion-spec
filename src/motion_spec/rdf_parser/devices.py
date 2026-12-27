@@ -22,11 +22,13 @@ class DeviceKind(StrEnum):
 
 @dataclass(frozen=True)
 class Device:
-    """`robot_model` is the model a chain the kind realizes is driven as, and `joint_state` the
-    joint quantities the kind reports when it is that model."""
+    """`robot_model` is the model a chain the kind realizes is driven as, `joint_state` the
+    joint quantities the kind reports when it is that model, and `gripper` whether it reports and
+    drives a gripper's joint."""
 
     robot_model: DeviceKind
     joint_state: frozenset[str] = frozenset()
+    gripper: bool = False
 
 
 DEVICES = {
@@ -34,7 +36,7 @@ DEVICES = {
         DeviceKind.KINOVA_GEN3, frozenset(JOINT_QUANTITY_TYPES.values())
     ),
     # the 2F85 on the arm's tool connector, driven through the arm
-    DeviceKind.KINOVA_GEN3_2F85: Device(DeviceKind.KINOVA_GEN3),
-    DeviceKind.ROBOTIQ_2F85: Device(DeviceKind.ROBOTIQ_2F85),
+    DeviceKind.KINOVA_GEN3_2F85: Device(DeviceKind.KINOVA_GEN3, gripper=True),
+    DeviceKind.ROBOTIQ_2F85: Device(DeviceKind.ROBOTIQ_2F85, gripper=True),
     DeviceKind.ROBOTIQ_FT300S: Device(DeviceKind.ROBOTIQ_FT300S),
 }

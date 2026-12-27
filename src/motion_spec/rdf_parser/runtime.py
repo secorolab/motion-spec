@@ -525,7 +525,7 @@ def split_gripper_outputs(solver) -> None:
             has no gripper device to report it.
     """
     chain_joints = {joint.iri for joint in solver.chain.joints}
-    grippers = [device for device in solver.devices if device.realizes == "tool"]
+    grippers = [device for device in solver.devices if DEVICES[device.kind].gripper]
     outputs, gripper_outputs = [], []
     for out in solver.output:
         joint = str(out.joint_name) if isinstance(out, JointQuantity) else ""
@@ -575,10 +575,7 @@ def bind_motion_runtimes(motion, by_id: dict, mode_by_driver: dict, commanding: 
             mode_by_runtime[canonical.runtime.id] = solver.command_mode
         solver.output = canonical.output
         solver.gripper_joint_outputs = [
-            out
-            for device in canonical.devices
-            if device.realizes == "tool"
-            for out in device.joint_outputs
+            out for device in canonical.devices for out in device.joint_outputs
         ]
         # commanded or held, never both: a torque-streamed arm drops
         if solver.read_only and canonical.runtime.id in commanding:

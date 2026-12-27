@@ -10,11 +10,16 @@ import re
 import shutil
 import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from rdf_utils.constraints import ConstraintViolation
 from support import EXAMPLES
 
+from motion_spec.classes.bindings import DeviceBinding
+from motion_spec.classes.dynamics import JointQuantity
 from motion_spec.generation.pipeline import generate_model
+from motion_spec.rdf_parser.runtime import split_gripper_outputs
 from motion_spec.setup import find_stst
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "src" / "motion_spec" / "templates"
@@ -60,6 +65,34 @@ def test_a_commanded_joint_position_reaches_each_route_as_that_devices_units(tmp
     binary = tmp_path / "gripper"
     subprocess.run([compiler, "-std=c++20", "-O0", str(source), "-o", str(binary)], check=True)
     subprocess.run([str(binary)], check=True)
+
+
+@pytest.mark.parametrize(
+    ("kind", "realizes"), [("KinovaGen3-2F85", "arm"), ("Robotiq2F85", "tool")]
+)
+def test_a_gripper_joint_is_reported_by_the_device_that_holds_the_gripper(
+    kind: str, realizes: str
+) -> None:
+    """The 2F-85 on the arm's connection comes with the arm, so no second device is bound."""
+    reading = JointQuantity("gripper_pos", "left_driver_joint", "JointPosition", "app:driver")
+    device = DeviceBinding(kind=kind, config_key="agents.arm1", realizes=realizes)
+    solver = SimpleNamespace(
+        id="arm_solver", chain=SimpleNamespace(joints=[]), devices=[device], output=[reading]
+    )
+    split_gripper_outputs(solver)
+    assert device.joint_outputs == [reading]
+    assert solver.output == []
+
+
+def test_a_gripper_joint_no_device_holds_is_rejected() -> None:
+    solver = SimpleNamespace(
+        id="arm_solver",
+        chain=SimpleNamespace(joints=[]),
+        devices=[DeviceBinding(kind="KinovaGen3", config_key="agents.arm1", realizes="arm")],
+        output=[JointQuantity("gripper_pos", "left_driver_joint", "JointPosition", "app:driver")],
+    )
+    with pytest.raises(ConstraintViolation, match="no gripper device is bound"):
+        split_gripper_outputs(solver)
 
 
 @pytest.mark.skipif(find_stst() is None, reason="no stst; run `motion-spec setup`")

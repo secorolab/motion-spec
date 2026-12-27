@@ -6,7 +6,7 @@
 // hddc2b pipeline itself is the same on every platform and lives in resources/mobile_base.stg;
 // this group supplies only what the fieldbus adds.
 
-app-main-base-start() ::= <<
+base-activate() ::= <<
     robif2b_ethercat_configure(&robot.mobile_base.ethercat);
     robif2b_ethercat_start(&robot.mobile_base.ethercat);
 >>
@@ -16,8 +16,8 @@ base-deactivate() ::= <<
     robif2b_ethercat_stop(&robot.mobile_base.ethercat);
 >>
 
-app-main-base-shutdown() ::= <<
-    robif2b_ethercat_shutdown(&robot.mobile_base.ethercat);<\n>
+base-cleanup() ::= <<
+    robif2b_ethercat_shutdown(&robot.mobile_base.ethercat);
 >>
 
 // The hubs read back the way hddc2b writes them: a unit runs its two channels against each
@@ -43,7 +43,7 @@ base-write(resources) ::= <<
     robif2b_kelo_drive_actuator_update(&robot.mobile_base.wheel_actuator);
 >>
 
-app-main-base-setup(resources, scene) ::= <<
+base-configure() ::= <<
     {
         mobile_base_robot &base = robot.mobile_base;
         // the fieldbus keeps a pointer into the interface name for the whole run

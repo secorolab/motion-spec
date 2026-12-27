@@ -613,9 +613,9 @@ app-args-check() ::= <<
     }
 >>
 
-app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= <<
+world-configure(resources, scene, config_path, ros) ::= <<
     robot.config = motion_spec::config::load("<config_path>");
-<serial_chain_solvers:{solver |
+<resources.by_kind.serial_chain:{solver |
 
 <robot-state-init(solver)>
 
@@ -626,14 +626,23 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
 <robot-assign(solver)>
 <if(solver.runtime.owner)><solver.devices:{device | <({<device-io-assign-impl.(device.kind)>})(solver, device)>}; separator=""><endif>
 }; separator="\n">
+<if(resources.by_kind.mobile_base)>
+
+<base-configure()>
+<endif>
 >>
 
-// Primed at configure, after every device is up: nothing resets a real robot.
+// Primed only once every device is up.
+world-activate(resources) ::= <<
+<if(resources.by_kind.mobile_base)>
+<base-activate()>
+<endif>
+<resources.by_kind.serial_chain:{solver | <robot-configure(solver)>}; separator="">
+<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><solver.devices:{device | <device-prime(solver, device)>}; separator=""><endif>}; separator="">
+>>
+
+// Nothing resets a real robot.
 app-chain-post-setup(serial_chain_solvers, motions, agent_homes) ::= ""
-
-robot-prime(serial_chain_solvers) ::= <<
-<serial_chain_solvers:{solver | <if(solver.runtime.owner)><solver.devices:{device | <device-prime(solver, device)>}; separator=""><endif>}; separator="">
->>
 
 // The driver fills its own state on its own schedule; nothing to read here.
 app-chain-provider-update(serial_chain_solvers) ::= <<
@@ -679,9 +688,12 @@ app-chain-telemetry-sample(serial_chain_solvers) ::= <<
 <serial_chain_solvers:{solver | <if(solver.runtime.owner)><solver.devices:{device | <({<device-telemetry-sample-impl.(device.kind)>})(solver, device)>}; separator=""><endif>}; separator="">
 >>
 
-app-chain-cleanup(has_serial_chain) ::= <<
+world-cleanup(resources, scene) ::= <<
+<resources.by_kind.serial_chain:{solver | <robot-shutdown(solver)>}; separator="">
+<if(resources.by_kind.mobile_base)>
+<base-cleanup()>
+<endif>
 >>
-
 
 cmake-device-link-KinovaGen3() ::= <<
     robif2b::kinova_gen3
@@ -727,10 +739,6 @@ app-chain-loop-reset(serial_chain_solvers, fsm) ::= ""
 
 // Cameras render against the simulated scene, so only a simulation backend serves them.
 app-chain-camera-publish(cameras, ros) ::= ""
-
-app-chain-camera-cleanup(cameras) ::= <<
-
->>
 
 backend-runtime(resources) ::= <<
 // A driver that reports a failed cycle has not refreshed anything it owns: its measurements keep

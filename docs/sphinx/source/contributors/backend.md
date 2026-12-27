@@ -65,12 +65,16 @@ from an existing backend's `main.stg` and `robot.stg`.
 The backend's `robot.stg` defines the rules the shared templates call by name.
 Among them:
 
+- `world-configure`: builds the simulation, or prepares the devices without
+  connecting to them;
+- `world-activate`: connects to the devices and starts them;
 - `world-poll`: whether this tick runs, waits in a pause or ends the run;
 - `world-time`: where the run's time comes from;
 - `world-advance`: one physics step, or one exchange with the devices;
 - `world-wait`: the wait for the next tick, at the chosen speed;
 - `world-deactivate`: stops the devices when the loop ends. The log is closed
-  next, and only then are the connections released;
+  next;
+- `world-cleanup`: releases the simulation, or the connections to the devices;
 - the rules that read sensors and write commands.
 
 Those rules fill `headers/robot.hpp` (`entry/robot.stg`): the robot I/O struct,

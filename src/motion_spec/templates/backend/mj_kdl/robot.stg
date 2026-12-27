@@ -227,14 +227,6 @@ mj-sensor-config-ForceTorque(solver, sensor) ::= <<
     robot.ft_<sensor.id>_bias_max_drift = motion_spec::config::bias_max_drift(robot.config, "<sensor.config_key>");
 >>
 
-robot-configure(solver) ::= <<
->>
-
-robot-shutdown(solver) ::= <<
-<if(solver.runtime.owner)>    mj_kdl::cleanup(&robot.mj_<solver.runtime.id>);
-<endif>
->>
-
 app-chain-includes(has_serial_chain, resources, ros, cameras) ::= <<
 <if(has_serial_chain)>
 #include \<algorithm\>
@@ -321,7 +313,7 @@ inline void publish_cameras(robot_io &robot, const algorithm_data &data) {
 }<endif>
 >>
 
-app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= <<
+world-configure(resources, scene, config_path, ros) ::= <<
     robot.config = motion_spec::config::load("<config_path>");
     robot.headless = robot.config["run"]["headless"].value_or(false);
     const auto _steps = robot.config["run"]["steps"].value\<int\>();
@@ -428,8 +420,8 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
     robot.mj_env.model->opt.impratio   = kMjImpratio;
     robot.mj_env.model->opt.cone       = mjCONE_ELLIPTIC;
 
-<scene-state-setup(world_ports, scene)>
-<serial_chain_solvers:{solver |<robot-state-init(solver)>
+<scene-state-setup(resources.world_ports, scene)>
+<resources.by_kind.serial_chain:{solver |<robot-state-init(solver)>
 <robot-init(solver, scene)>
 <robot-chain(solver)>
 <robot-assign(solver)><mj-sensor-io-assign(solver)>}; separator="\n">
@@ -536,7 +528,13 @@ app-chain-setup(serial_chain_solvers, scene, config_path, ros, world_ports) ::= 
             \}
         \}
     \}}; separator="\n\n"><endif>
+<if(resources.by_kind.mobile_base)>
+
+<base-configure(resources, scene)>
+<endif>
 >>
+
+world-activate(resources) ::= <<>>
 
 app-chain-post-setup(serial_chain_solvers, motions, agent_homes) ::= <<
     install_reset_handler(robot<motion-state-args(motions)>);
@@ -582,15 +580,16 @@ camera-publish(cameras, ros) ::= <<
     \}}; separator="\n">
 >>
 
-// Drains each render thread before the publishers and the Env it snapshotted go.
-app-chain-camera-cleanup(cameras) ::= <<
+world-cleanup(resources, scene) ::= <<
+<if(resources.by_kind.serial_chain)>
+    // Drains each render thread before the publishers and the Env it snapshotted go.
     mj_kdl::cleanup(&robot.cam_default);
-<cameras:{camera |
+<scene.cameras:{camera |
     mj_kdl::cleanup(&robot.cam_<camera.id>);}; separator="\n">
->>
-
-app-chain-cleanup(has_serial_chain) ::= <<
-<if(has_serial_chain)>    mj_kdl::cleanup(&robot.mj_env);<endif>
+<endif>
+    mj_kdl::cleanup(&robot.mj_env);
+<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)>    mj_kdl::cleanup(&robot.mj_<solver.runtime.id>);
+<endif>}; separator="">
 >>
 
 // as on a fieldbus: a command acts one period after the state it was computed from
@@ -774,7 +773,7 @@ base-read(resources) ::= <<
 
 base-write(resources) ::= <<>>
 
-app-main-base-setup(resources, scene) ::= <<
+base-configure(resources, scene) ::= <<
     robot.mobile_base.model = robot.mj_env.model;
     robot.mobile_base.data = robot.mj_env.data;
 <resources.by_kind.mobile_base.drives:{drive |

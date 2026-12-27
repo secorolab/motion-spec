@@ -90,7 +90,7 @@ robot_config_header(resources, configuration, composition) ::= <<
 <if(composition.sampling)>#include \<cstdint\>
 #include \<random\>
 <endif>
-<if(resources.by_kind.mobile_base)>#include \<vector\>
+<if(resources.device_kinds || resources.by_kind.mobile_base)>#include \<vector\>
 <endif>
 #include \<toml++/toml.hpp\>
 <if(configuration.config_poses)>#include \<array\>
@@ -118,7 +118,7 @@ inline const toml::table &section(const toml::table &config, const std::string &
     \}
     return *node->as_table();
 \}
-<if(resources.device_kinds || resources.by_kind.mobile_base)>
+<if(resources.device_kinds)>
 
 <config-required()>
 <endif>
@@ -155,6 +155,21 @@ inline int required_int(const toml::table &table, const std::string &key,
     const auto value = table[key].value\<int\>();
     if (!value) throw std::runtime_error("robot config [" + where + "] is missing '" + key + "'");
     return *value;
+\}
+
+inline std::vector\<int\> required_ints(const toml::table &table, const std::string &key,
+                                      const std::string &where) {
+    const toml::array *values = table[key].as_array();
+    if (!values) throw std::runtime_error("robot config [" + where + "] is missing '" + key + "'");
+    std::vector\<int\> out;
+    for (const auto &entry : *values) {
+        const auto value = entry.value\<int\>();
+        if (!value) {
+            throw std::runtime_error("robot config [" + where + "] '" + key + "' is not all integers");
+        \}
+        out.push_back(*value);
+    \}
+    return out;
 \}
 >>
 
@@ -281,32 +296,6 @@ inline Platform platform(const toml::table &config, const std::string &key) {
     out.w_platform = doubles_or(entry, "w_platform", out.w_platform, key);
     out.w_drive = doubles_or(entry, "w_drive", out.w_drive, key);
     out.w_align = doubles_or(entry, "w_align", out.w_align, key);
-    return out;
-\}
-
-// The fieldbus the drives are reached over: which network interface, and each drive's position
-// on the bus -- facts of the wiring, which no model states.
-struct Ethercat {
-    std::string interface;
-    std::vector\<int\> slave_index;
-};
-
-inline Ethercat ethercat(const toml::table &config, const std::string &key, int num_drives) {
-    const toml::table &entry = section(config, key);
-    Ethercat out;
-    out.interface = required_string(entry, "interface", key);
-    const toml::array *indices = entry["slave_index"].as_array();
-    if (!indices || static_cast\<int\>(indices->size()) != num_drives) {
-        throw std::runtime_error("robot config [" + key + "] 'slave_index' needs " +
-                                 std::to_string(num_drives) + " integers, one per drive");
-    \}
-    for (const auto &index : *indices) {
-        const auto value = index.value\<int\>();
-        if (!value) {
-            throw std::runtime_error("robot config [" + key + "] 'slave_index' is not integral");
-        \}
-        out.slave_index.push_back(*value);
-    \}
     return out;
 \}
 >>

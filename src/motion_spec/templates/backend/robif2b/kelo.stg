@@ -1,169 +1,54 @@
 // SPDX-License-Identifier: MPL-2.0
-// The KELO drive units as real hardware: the EtherCAT fieldbus they are driven over, their drive
-// and wheel I/O, and the two ends of the platform cycle that read and write them.
-//
-// EtherCAT lives here rather than with the robot because only this base is driven over it. The
-// hddc2b pipeline itself is the same on every platform and lives in resources/mobile_base.stg;
-// this group supplies only what the fieldbus adds.
-
-base-activate() ::= <<
-    robif2b_ethercat_configure(&robot.mobile_base.ethercat);
-    robif2b_ethercat_start(&robot.mobile_base.ethercat);
->>
-
-base-deactivate() ::= <<
-    robif2b_kelo_drive_actuator_stop(&robot.mobile_base.wheel_actuator);
-    robif2b_ethercat_stop(&robot.mobile_base.ethercat);
->>
-
-base-cleanup() ::= <<
-    robif2b_ethercat_shutdown(&robot.mobile_base.ethercat);
->>
-
-// The hubs read back the way hddc2b writes them: a unit runs its two channels against each
-// other, as the mirrored motors do, and robif2b normalises neither direction -- it copies
-// velocity_1/2 out of the PDO and writes setpoint1/2 into it untouched. The sign is one
-// convention, so it applies to the rates read and the setpoints sent alike.
-base-read(resources) ::= <<
-    robif2b_ethercat_update(&robot.mobile_base.ethercat);
-    robif2b_kelo_drive_encoder_update(&robot.mobile_base.drive_encoder);
-    for (int i = 0; i \< NUM_DRIVES; ++i) {
-        state.pvt_pos[i] = robot.mobile_base.measurement.pvt_pos[i] + state.pivot_offset[i];
-        for (int w = 0; w \< NUM_WHL_COORD; ++w) {
-            const int channel = i * NUM_WHL_COORD + w;
-            state.whl_vel[channel] = robot.mobile_base.measurement.whl_vel[channel];
-        \}
-    \}
->>
-
-base-write(resources) ::= <<
-    for (int i = 0; i \< NUM_DRIVES * NUM_WHL_COORD; ++i) {
-        robot.mobile_base.command.trq[i] = state.trq[i];
-    \}
-    robif2b_kelo_drive_actuator_update(&robot.mobile_base.wheel_actuator);
->>
-
-base-configure() ::= <<
-    {
-        mobile_base_robot &base = robot.mobile_base;
-        // the fieldbus keeps a pointer into the interface name for the whole run
-        static const motion_spec::config::Ethercat ethercat_config = motion_spec::config::ethercat(
-            motion_spec::config::load("<configuration.platform.config>"), "ethercat", NUM_SLAVES);
-        base.ethercat_state.ethernet_if = ethercat_config.interface.c_str();
-        base.ethercat_state.num_exposed_slaves = NUM_SLAVES;
-
-        for (int i = 0; i \< NUM_DRIVES; ++i) {
-            base.ethercat_state.slave_idx[i] = ethercat_config.slave_index[i];
-            base.ethercat_state.name[i] = "KELOD105";
-            base.ethercat_state.prod_code[i] = 0x02001001;
-            base.ethercat_state.input_size[i] = sizeof(base.ethercat_comm.drv_msr_pdo[i]);
-            base.ethercat_state.output_size[i] = sizeof(base.ethercat_comm.drv_cmd_pdo[i]);
-            base.ethercat_input[i] = &base.ethercat_comm.drv_msr_pdo[i];
-            base.ethercat_output[i] = &base.ethercat_comm.drv_cmd_pdo[i];
-        }
-
-        base.ethercat.ethernet_if = &base.ethercat_state.ethernet_if[0];
-        base.ethercat.num_exposed_slaves = &base.ethercat_state.num_exposed_slaves;
-        base.ethercat.slave_idx = &base.ethercat_state.slave_idx[0];
-        base.ethercat.name = &base.ethercat_state.name[0];
-        base.ethercat.product_code = &base.ethercat_state.prod_code[0];
-        base.ethercat.input_size = &base.ethercat_state.input_size[0];
-        base.ethercat.output_size = &base.ethercat_state.output_size[0];
-        base.ethercat.error_code = &base.ethercat_state.error_code;
-        base.ethercat.num_initial_slaves = &base.ethercat_state.num_found_slaves;
-        base.ethercat.num_current_slaves = &base.ethercat_state.num_active_slaves;
-        base.ethercat.is_connected = &base.ethercat_state.is_connected[0];
-        base.ethercat.input = base.ethercat_input;
-        base.ethercat.output = base.ethercat_output;
-
-        base.drive_encoder.num_drives = &base.num_drives;
-        base.drive_encoder.msr_pdo = &base.ethercat_comm.drv_msr_pdo[0];
-        base.drive_encoder.wheel_pos_msr = &base.measurement.whl_pos[0];
-        base.drive_encoder.wheel_vel_msr = &base.measurement.whl_vel[0];
-        base.drive_encoder.pivot_pos_msr = &base.measurement.pvt_pos[0];
-        base.drive_encoder.pivot_vel_msr = &base.measurement.pvt_vel[0];
-        base.drive_encoder.pivot_pos_off = &base.measurement.pvt_off[0];
-
-        for (int i = 0; i \< NUM_DRIVES; ++i) {
-            base.command.ctrl_mode[i] = ROBIF2B_CTRL_MODE_FORCE;
-            base.command.max_current[i * 2 + 0] = 10.0;
-            base.command.max_current[i * 2 + 1] = 10.0;
-            base.command.trq_const[i * 2 + 0] = 0.29;
-            base.command.trq_const[i * 2 + 1] = 0.29;
-        }
-
-        base.wheel_actuator = robif2b_kelo_drive_actuator{
-            .num_drives = &base.num_drives,
-            .cmd_pdo = &base.ethercat_comm.drv_cmd_pdo[0],
-            .ctrl_mode = &base.command.ctrl_mode[0],
-            .act_vel_cmd = &base.command.vel[0],
-            .act_trq_cmd = &base.command.trq[0],
-            .act_cur_cmd = &base.command.cur[0],
-            .max_current = &base.command.max_current[0],
-            .trq_const = &base.command.trq_const[0],
-        };
-    }
->>
+// The KELO drives as the device of a mobile base: its names and calls. What they do is in
+// kelo_drive.hpp. The platform's control cycle is the same on every backend and lives in
+// resources/mobile_base.stg.
 
 mobile-base-driver-include() ::= <<
-#include \<robif2b/functions/ethercat.h\>
-#include \<robif2b/functions/kelo_drive.h\>
+#include "kelo_drive.hpp"
 >>
 
 mobile-base-robot-struct() ::= <<
-struct ecat_state {
-    const char *ethernet_if = nullptr;
-    int error_code = 0;
-    int num_exposed_slaves = 0;
-    int num_found_slaves = 0;
-    int num_active_slaves = 0;
-    int slave_idx[NUM_SLAVES] = {0};
-    const char *name[NUM_SLAVES] = {nullptr};
-    unsigned int prod_code[NUM_SLAVES] = {0U};
-    size_t input_size[NUM_SLAVES] = {0U};
-    size_t output_size[NUM_SLAVES] = {0U};
-    bool is_connected[NUM_SLAVES] = {false};
-};
-
-struct ecat_comm {
-    robif2b_kelo_drive_api_msr_pdo drv_msr_pdo[NUM_DRIVES];
-    robif2b_kelo_drive_api_cmd_pdo drv_cmd_pdo[NUM_DRIVES];
-};
-
-struct kelo_msr {
-    double pvt_off[NUM_DRIVES] = {0.0};
-    double pvt_pos[NUM_DRIVES] = {0.0};
-    double pvt_vel[NUM_DRIVES] = {0.0};
-    double whl_pos[NUM_DRIVES * 2] = {0.0};
-    double whl_vel[NUM_DRIVES * 2] = {0.0};
-    double imu_ang_vel[NUM_DRIVES * 3] = {0.0};
-    double imu_lin_acc[NUM_DRIVES * 3] = {0.0};
-    double bat_volt = 0.0;
-    double bat_cur = 0.0;
-    double bat_pwr = 0.0;
-    int bat_lvl = 0;
-};
-
-struct kelo_cmd {
-    enum robif2b_ctrl_mode ctrl_mode[NUM_DRIVES] = {ROBIF2B_CTRL_MODE_FORCE};
-    double vel[NUM_DRIVES * 2] = {0.0};
-    double trq[NUM_DRIVES * 2] = {0.0};
-    double cur[NUM_DRIVES * 2] = {0.0};
-    double max_current[NUM_DRIVES * 2] = {0.0};
-    double trq_const[NUM_DRIVES * 2] = {0.0};
-};
-
-// The fieldbus and drive handles hold pointers into the rest, so it all lives as long as the run.
 struct mobile_base_robot {
-    int num_drives = NUM_DRIVES;
-    ecat_state ethercat_state{};
-    ecat_comm ethercat_comm{};
-    void *ethercat_input[NUM_SLAVES] = {nullptr};
-    const void *ethercat_output[NUM_SLAVES] = {nullptr};
-    robif2b_ethercat ethercat{};
-    kelo_msr measurement{};
-    kelo_cmd command{};
-    robif2b_kelo_drive_encoder drive_encoder{};
-    robif2b_kelo_drive_actuator wheel_actuator{};
+    motion_spec::devices::KeloDrive\<NUM_DRIVES\> drives{motion_spec::runtime::kControlPeriodS};
 };
+>>
+
+base-init(device) ::= <<
+    robot.mobile_base.drives.name = "<device.config_key>";
+    motion_spec::config::read(robot.config, "<device.config_key>", robot.mobile_base.drives.config);
+>>
+
+base-configure() ::= <<
+    if (!robot.mobile_base.drives.configure()) return false;
+>>
+
+base-activate() ::= <<
+    if (!robot.mobile_base.drives.activate()) return false;
+>>
+
+base-exchange(device) ::= <<
+        motion_spec::runtime::require_driver(robot.mobile_base.drives.exchange(), "<device.config_key>");
+>>
+
+base-brake() ::= <<
+    robot.mobile_base.drives.brake();
+>>
+
+base-deactivate() ::= <<
+    robot.mobile_base.drives.deactivate();
+>>
+
+base-cleanup() ::= <<
+    robot.mobile_base.drives.cleanup();
+>>
+
+base-read(resources) ::= <<
+    for (int i = 0; i \< NUM_DRIVES; ++i) {
+        state.pvt_pos[i] = robot.mobile_base.drives.pvt_pos[i] + state.pivot_offset[i];
+    \}
+    std::copy(std::begin(robot.mobile_base.drives.whl_vel), std::end(robot.mobile_base.drives.whl_vel), std::begin(state.whl_vel));
+>>
+
+base-write(resources) ::= <<
+    std::copy(std::begin(state.trq), std::end(state.trq), std::begin(robot.mobile_base.drives.trq));
 >>

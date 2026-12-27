@@ -65,5 +65,6 @@ Folders follow the IR sections.
 | | `robot.stg` | MuJoCo+KDL robot, camera, simulated mobile base |
 | `backend/robif2b/` | `main.stg` | root: imports `robot.stg`, `kelo.stg`, then the entry groups |
 | | `robot.stg` | robif2b robot; imports `devices.stg` |
-| | `devices.stg` | bound serial devices' threads and handoffs (rendered into `robot.hpp`) |
-| | `kelo.stg` | KELO mobile base over EtherCAT |
+| | `devices.stg` | a chain's devices: their names and calls |
+| | `kelo.stg` | the KELO drives of a mobile base: their name and calls |
+| | `*.hpp` | what each device does; copied beside the generated code |

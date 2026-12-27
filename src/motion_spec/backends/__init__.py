@@ -9,6 +9,7 @@ from __future__ import annotations
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from motion_spec.backends.device import DEVICES
 from motion_spec.backends.mj_kdl import (
     MujocoWorld,
     mj_kdl_build_checks,
@@ -72,7 +73,7 @@ BACKENDS = {
     "robif2b": Backend(
         name="robif2b",
         world=HardwareWorld(),
-        devices=frozenset({"KinovaGen3", "KinovaGen3-2F85", "Robotiq2F85", "RobotiqFT300s"}),
+        devices=frozenset(DEVICES),
         tree_entity_is_root=False,
         extra_renders=(("config_check", CONFIG_CHECK),),
         runtime_package="robif2b",

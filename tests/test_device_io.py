@@ -59,8 +59,9 @@ def test_a_reader_never_sees_a_torn_measurement(tmp_path: Path) -> None:
     [
         ("kinova_gen3_fixture.cpp", ["KinovaGen3-2F85"]),
         ("serial_devices_fixture.cpp", ["Robotiq2F85", "RobotiqFT300s"]),
+        ("kelo_drive_fixture.cpp", ["KeloDrive"]),
     ],
-    ids=["kinova", "serial"],
+    ids=["kinova", "serial", "kelo"],
 )
 @pytest.mark.skipif(STST is None, reason="no stst; run `motion-spec setup`")
 @pytest.mark.skipif(not ROBIF2B.is_dir(), reason="robif2b is not built in this workspace")

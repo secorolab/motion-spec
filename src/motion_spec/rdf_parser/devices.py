@@ -18,17 +18,19 @@ class DeviceKind(StrEnum):
     KINOVA_GEN3_2F85 = "KinovaGen3-2F85"
     ROBOTIQ_2F85 = "Robotiq2F85"
     ROBOTIQ_FT300S = "RobotiqFT300s"
+    KELO_DRIVE = "KeloDrive"
 
 
 @dataclass(frozen=True)
 class Device:
     """`robot_model` is the model a chain the kind realizes is driven as, `joint_state` the
-    joint quantities the kind reports when it is that model, and `gripper` whether it reports and
-    drives a gripper's joint."""
+    joint quantities the kind reports when it is that model, `gripper` whether it reports and
+    drives a gripper's joint, and `mobile_base` whether it drives a mobile base."""
 
     robot_model: DeviceKind
     joint_state: frozenset[str] = frozenset()
     gripper: bool = False
+    mobile_base: bool = False
 
 
 DEVICES = {
@@ -39,4 +41,5 @@ DEVICES = {
     DeviceKind.KINOVA_GEN3_2F85: Device(DeviceKind.KINOVA_GEN3, gripper=True),
     DeviceKind.ROBOTIQ_2F85: Device(DeviceKind.ROBOTIQ_2F85, gripper=True),
     DeviceKind.ROBOTIQ_FT300S: Device(DeviceKind.ROBOTIQ_FT300S),
+    DeviceKind.KELO_DRIVE: Device(DeviceKind.KELO_DRIVE, mobile_base=True),
 }

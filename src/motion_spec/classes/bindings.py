@@ -130,10 +130,12 @@ class CameraBinding:
 
 @dataclass
 class DeviceBinding:
-    """Hardware bound on this chain: what it is, where it is configured, what it drives.
+    """Hardware bound on a chain or a mobile base: what it is, where it is configured, what it
+    drives.
 
     `realizes` is what the model has it realize: "arm" for the chain's own agent, "tool" for
-    another agent mounted on the chain, or a sensor's metamodel class IRI.
+    another agent mounted on the chain, "base" for a mobile base, or a sensor's metamodel class
+    IRI.
     """
 
     kind: str

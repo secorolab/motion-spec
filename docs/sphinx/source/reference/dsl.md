@@ -268,6 +268,7 @@ Explained in [Solvers](../concepts/control.md#solvers).
 : The only simulator.
 
 `real-world { <agent> realized by KIND, ... }`
-: Kinds: `KinovaGen3`, `KinovaGen3-2F85`, `Robotiq2F85`, `RobotiqFT300s`.
+: Kinds: `KinovaGen3`, `KinovaGen3-2F85`, `Robotiq2F85`, `RobotiqFT300s`,
+  `KeloDrive`.
 
 Explained in [Backends](../concepts/backends.md).

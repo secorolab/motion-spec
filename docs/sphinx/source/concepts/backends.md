@@ -36,7 +36,11 @@ kinds are:
 - `KinovaGen3-2F85`: the arm with a Robotiq 2F-85 gripper attached, as one
   device;
 - `Robotiq2F85`: a Robotiq 2F-85 gripper on a serial port;
-- `RobotiqFT300s`: a Robotiq FT 300-S force-torque sensor on a serial port.
+- `RobotiqFT300s`: a Robotiq FT 300-S force-torque sensor on a serial port;
+- `KeloDrive`: a mobile base on KELO drives, all on one EtherCAT bus, as one
+  device.
+
+A mobile base with no device bound is rejected when the program is generated.
 
 Their addresses are in the [robot configuration](../reference/robot-config.md#hardware-devices).
 

@@ -9,10 +9,6 @@ cmake-languages() ::= "C CXX"
 cmake-find() ::= "find_package(robif2b REQUIRED CONFIG)"
 cmake-link(resources) ::= <<
 <resources.devices:{device |     <device.cmake>}; separator="\n">
-<if(resources.by_kind.mobile_base)>
-    robif2b::kelo
-    robif2b::ethercat
-<endif>
 >>
 
 // an unprovided kind renders a null address, which startup refuses by name
@@ -225,7 +221,7 @@ world-configure(resources, scene, config_path, ros) ::= <<
 }; separator="\n">
 <if(resources.by_kind.mobile_base)>
 
-<base-configure()>
+<base-init(resources.by_kind.mobile_base.device)>
 <endif>
 >>
 
@@ -233,10 +229,13 @@ world-configure(resources, scene, config_path, ros) ::= <<
 // one is live, and stop first.
 world-activate(resources) ::= <<
 <if(resources.by_kind.mobile_base)>
-<base-activate()>
+<base-configure()>
 <endif>
 <resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><reverse(solver.devices):{device | <device-configure(solver, device)><\n>}; separator=""><endif>}; separator="">
 <resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><reverse(rest(solver.devices)):{device | <device-activate(solver, device)><\n>}; separator=""><endif>}; separator="">
+<if(resources.by_kind.mobile_base)>
+<base-activate()>
+<endif>
 <resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><device-activate(solver, first(solver.devices))><\n><endif>}; separator="">
 >>
 
@@ -254,12 +253,13 @@ world-time() ::= "motion_spec::runtime::monotonic_time_s()"
 
 // a stop-requested cycle must not reach the hardware: its staged command is a substitute
 world-advance(resources, perturbations, scene) ::= <<
-<if(resources.by_kind.serial_chain)>
     if (!motion_spec::runtime::stop_requested()) {
+<if(resources.by_kind.mobile_base)>
+<base-exchange(resources.by_kind.mobile_base.device)>
+<endif>
 <resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><solver.devices:{device | <device-exchange(solver, device)>
 }; separator=""><endif>}; separator="">
     \}
-<endif>
 >>
 
 // Hardware runs at wall speed.
@@ -267,7 +267,12 @@ world-wait(control_period_ns) ::= <<
     motion_spec::runtime::sleep_until_next(next_tick, <control_period_ns>);
 >>
 
+// The Kinova driver takes over a second to stop its arm: the base must not drive on its last
+// torques meanwhile.
 world-deactivate(resources) ::= <<
+<if(resources.by_kind.mobile_base)>
+<base-brake()>
+<endif>
 <resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><device-deactivate(solver, first(solver.devices))><\n><endif>}; separator="">
 <resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><rest(solver.devices):{device | <device-deactivate(solver, device)><\n>}; separator=""><endif>}; separator="">
 <if(resources.by_kind.mobile_base)>
@@ -318,8 +323,8 @@ config-connections(resources) ::= <<
 <config-device(device.config)>}; separator="\n">
 >>
 
-config-field-type ::= ["str": "std::string", "int": "int", "float": "double"]
-config-field-reader ::= ["str": "required_string", "int": "required_int"]
+config-field-type ::= ["str": "std::string", "int": "int", "float": "double", "list[int]": {std::vector\<int>}]
+config-field-reader ::= ["str": "required_string", "int": "required_int", "list[int]": "required_ints"]
 
 // CONFIG is the device's config dataclass in backends/device.py.
 config-device(config) ::= <<

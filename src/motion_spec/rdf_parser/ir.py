@@ -395,13 +395,25 @@ def resources(
     """
     # split by kind here, ST4 cannot filter; absent rather than empty
     robots_by_kind = {}
+    base_devices = []
     if robots.serial_chains:
         robots_by_kind["serial_chain"] = robots.serial_chains
     if robots.platform_velocity or robots.platform_force:
         drives = mobile_base.platform_drives(
             model, world_trees, itertools.chain(robots.platform_velocity, robots.platform_force)
         )
+        base_agents = {
+            solver.agent_iri for solver in (*robots.platform_velocity, *robots.platform_force)
+        }
+        base_devices = [
+            device
+            for assembly in agents.agent_assemblies(model)
+            if str(assembly.agent) in base_agents
+            for device in assembly.devices
+        ]
         robots_by_kind["mobile_base"] = {
+            # None in simulation, which binds no device
+            "device": next(iter(base_devices), None),
             "velocity_solvers": robots.platform_velocity,
             "force_solvers": robots.platform_force,
             "drives": drives,
@@ -412,7 +424,8 @@ def resources(
             "force_by_motion": mobile_base.force_solvers_by_motion(motions, robots.platform_force),
         }
 
-    device_kinds = {device.kind for robot in robots.serial_chains for device in robot.devices}
+    chain_devices = (device for robot in robots.serial_chains for device in robot.devices)
+    device_kinds = {device.kind for device in (*chain_devices, *base_devices)}
     sensor_kinds = {sensor.type for robot in robots.serial_chains for sensor in robot.sensors}
 
     section = {

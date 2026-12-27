@@ -111,7 +111,6 @@ using motion_spec::runtime::NUM_DRV_COORD;
 using motion_spec::runtime::NUM_G_COORD;
 using motion_spec::runtime::NUM_GND_COORD;
 using motion_spec::runtime::NUM_PLTF_COORD;
-using motion_spec::runtime::NUM_SLAVES;
 using motion_spec::runtime::NUM_WHL_COORD;
 
 <mobile-base-robot-struct()>
@@ -206,7 +205,6 @@ mobile-base-runtime-includes() ::= <<
 mobile-base-runtime(mobile_base) ::= <<
 // How many castors the platform has is the scene tree's statement, not a constant of the base.
 inline constexpr int NUM_DRIVES = <mobile_base.num_drives>;
-inline constexpr int NUM_SLAVES = NUM_DRIVES;
 inline constexpr int NUM_WHL_COORD = 2;
 inline constexpr int NUM_GND_COORD = 2;
 inline constexpr int NUM_DRV_COORD = 2;

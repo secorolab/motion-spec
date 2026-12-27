@@ -248,12 +248,16 @@ def agent_assemblies(model) -> list[AgentAssembly]:
             # a mobile platform: no serial chain, but the scene still spawns its asset
             root_tree = own[0].mapping.target_id
             root_frame = root_frame_of(root_tree, graph).id
+            agent_key = config_key(model, agent, agent, "")
             result.append(
                 AgentAssembly(
                     agent=agent,
                     sensors=[],
                     cameras=cameras(model, hosted, ""),
-                    devices=[],
+                    devices=[
+                        DeviceBinding(kind=kind, config_key=agent_key, realizes="base")
+                        for kind in device_kinds(model).get(agent, [])
+                    ],
                     hardware=HardwareBinding(
                         urdf=str(file_of[own[0].mapping.model_id]), model="", tool_body="", tcp_frame=""
                     ),
@@ -262,7 +266,7 @@ def agent_assemblies(model) -> list[AgentAssembly]:
                         owner=False,
                         prefix="",
                         owned_trees=[mapped.mapping.target_id for mapped in own],
-                        config_key=config_key(model, agent, agent, ""),
+                        config_key=agent_key,
                     ),
                     tree=root_tree,
                     serial_chain=None,
@@ -776,7 +780,8 @@ def build_robots(model, setups, derivation, backend: str, detect_pose_ids=()) ->
 
     Raises:
         ConstraintViolation: a mobile-platform solver names an algorithm with no codegen wiring,
-            or a chain runs an unsupported robot model.
+            a chain runs an unsupported robot model, or no mobile-base device is bound on a
+            mobile base that runs on hardware.
     """
     graph = model.graph
 
@@ -857,5 +862,18 @@ def build_robots(model, setups, derivation, backend: str, detect_pose_ids=()) ->
                 f"Unsupported robot model(s) for {backend}: {', '.join(unsupported)}. "
                 f"Supported: {', '.join(driven_devices)}",
             )
+        base_agents = {solver.agent_iri for solver in (*platform_velocity, *platform_force)}
+        for assembly in agent_assemblies(model):
+            kinds = [device.kind for device in assembly.devices]
+            if str(assembly.agent) in base_agents and [
+                DEVICES[kind].mobile_base for kind in kinds
+            ] != [True]:
+                raise ConstraintViolation(
+                    "platform",
+                    f"mobile base '{local_name(assembly.agent)}' is realized by "
+                    f"{', '.join(kinds) or 'no device'} -- on hardware one mobile-base device "
+                    "drives it. Bind one in the platform block: "
+                    f"{', '.join(kind for kind, device in DEVICES.items() if device.mobile_base)}",
+                )
 
     return Robots(serial_chains, platform_velocity, platform_force)

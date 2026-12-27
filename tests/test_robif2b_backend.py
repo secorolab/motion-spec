@@ -17,7 +17,8 @@ from support import EXAMPLES
 
 from motion_spec.classes.bindings import DeviceBinding
 from motion_spec.classes.dynamics import JointQuantity
-from motion_spec.generation.pipeline import generate_model
+from motion_spec.generation.pipeline import generate_model, load_model
+from motion_spec.rdf_parser.ir import generate_ir
 from motion_spec.rdf_parser.runtime import split_gripper_outputs
 from motion_spec.setup import find_stst
 
@@ -87,6 +88,41 @@ def test_a_gripper_joint_no_device_holds_is_rejected() -> None:
     )
     with pytest.raises(ConstraintViolation, match="no gripper device is bound"):
         split_gripper_outputs(solver)
+
+
+@pytest.mark.parametrize(
+    ("bindings", "refused"),
+    [
+        ("{ <agents.eddie> realized by KeloDrive }", None),
+        ("", "'eddie' is realized by no device"),
+        ("{ <agents.eddie> realized by KinovaGen3 }", "'eddie' is realized by KinovaGen3"),
+    ],
+    ids=["bound", "unbound", "an arm's device"],
+)
+def test_a_mobile_base_on_hardware_runs_on_the_device_the_model_binds(
+    bindings: str, refused: str | None, tmp_path: Path
+) -> None:
+    """No base is assumed to be a KELO: one the model binds no mobile-base device on is refused."""
+    name = "mobile_base_driving"
+    source = tmp_path / name
+    shutil.copytree(EXAMPLES[name], source)
+    robmot = source / f"{name}.robmot"
+    simulated = "simulation { name: MuJoCo }"
+    assert simulated in robmot.read_text()
+    robmot.write_text(robmot.read_text().replace(simulated, f"real-world {bindings}"))
+    # without the simulation clock it configures
+    (source / "robot.toml").write_text(
+        '[agents.eddie]\ninterface = "eth0"\nslave_index = [1, 2, 3, 4]\n'
+    )
+    loaded = load_model(robmot)
+    if refused:
+        with pytest.raises(ConstraintViolation, match=refused):
+            generate_ir(loaded.model, loaded.fsm)
+        return
+    resources = generate_ir(loaded.model, loaded.fsm)[0]["resources"]
+    device = resources["by_kind"]["mobile_base"]["device"]
+    assert (device.kind, device.config_key) == ("KeloDrive", "agents.eddie")
+    assert list(resources["device_kinds"]) == ["KeloDrive"]
 
 
 @pytest.mark.skipif(find_stst() is None, reason="no stst; run `motion-spec setup`")

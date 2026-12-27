@@ -108,9 +108,6 @@ out every control cycle.
 - `w_drive`: four values per drive.
 - `w_platform`: nine values for the platform.
 
-`[ethercat]`, on hardware: `interface` (network interface name) and
-`slave_index` (one integer per drive). Both required.
-
 ## Hardware devices
 
 [Example 11](examples.md#11-real-gripper-cycle-ft-monitoring):
@@ -152,9 +149,16 @@ gripper_speed_pct = 50
   `bias_samples` (200), `bias_max_drift` (1.0 N), `stale_after_ms` (100),
   `invalid_after_ms` (0), `poll_interval_ms` (10).
 
-A run connects to every device first, then starts the sensor, the gripper and
-last the arm. A device that does not connect, or gives no valid reading within
-`stale_after_ms`, ends the start.
+`KeloDrive`
+
+: Required: `interface`, the network interface of the EtherCAT bus, and
+  `slave_index`, each drive's place on that bus, counted from 1. Optional:
+  `stop_timeout_ms` (1000): at the end of a run the wheels are commanded to
+  stand still, and the bus is stopped once they do, or after this time.
+
+A run connects to every device first, then starts the sensor, the gripper, the
+base and last the arm. A device that does not connect, or gives no valid
+reading in time, ends the start.
 
 A device section on hardware must not contain `home`: a real arm starts where
 it is.

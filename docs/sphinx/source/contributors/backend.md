@@ -61,7 +61,7 @@ Among them:
 
 Those rules fill `headers/robot.hpp` (`entry/robot.stg`): the robot I/O struct,
 every resource's state and config reads, and the setup, configure, poll, read,
-write, advance, wait and shutdown functions `main.cpp` calls.
+write, advance, wait, deactivate and cleanup functions `main.cpp` calls.
 
 Compare `backend/mj_kdl/robot.stg` and `backend/robif2b/robot.stg` rule by rule:
 a rule both define is one a new backend must define too.
@@ -69,6 +69,8 @@ a rule both define is one a new backend must define too.
 ## 4. Make health and setup aware of it
 
 - New source repositories go into a `.repos` manifest.
+- `world-deactivate`: stops the devices when the loop ends. The log is closed
+  next, and only then are the connections released;
 - `health.py` needs an entry in its `SOURCES` and `APT_PACKAGES` tables for each
   new package that comes from apt.
 

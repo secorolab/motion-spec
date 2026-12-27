@@ -533,14 +533,30 @@ device-update-RobotiqFT300s(solver, device) ::= <<
             "<device.config_key>");
 >>
 
+// A device that only measures, or that holds by itself, has nothing to stop: its thread and its
+// connection go in device-shutdown.
+device-deactivate-impl ::= [
+    "KinovaGen3": "device-deactivate-KinovaGen3",
+    "KinovaGen3-2F85": "device-deactivate-KinovaGen3-2F85",
+    default: "device-nothing"
+]
+
+// Back to position mode: the arm holds where it is.
+device-deactivate-KinovaGen3(solver, device) ::= <<
+    <robif2b-stop-kinova(solver.runtime.id)><\n>
+>>
+
+device-deactivate-KinovaGen3-2F85(solver, device) ::= <<
+    robif2b_kg3_robotiq_gripper_stop(&robot.gripper_<solver.runtime.id>);
+<device-deactivate-KinovaGen3(solver, device)>
+>>
+
 device-shutdown-KinovaGen3(solver, device) ::= <<
-    <robif2b-stop-kinova(solver.runtime.id)>
     <robif2b-shutdown-kinova(solver.runtime.id)>
 <device-disconnect-check({robot.kinova_<solver.runtime.id>_state}, device.config_key)>
 >>
 
 device-shutdown-KinovaGen3-2F85(solver, device) ::= <<
-    robif2b_kg3_robotiq_gripper_stop(&robot.gripper_<solver.runtime.id>);
 <device-shutdown-KinovaGen3(solver, device)>
 >>
 
@@ -641,6 +657,13 @@ world-advance(resources, perturbations, scene) ::= <<
 // Hardware runs at wall speed.
 world-wait(control_period_ns) ::= <<
     motion_spec::runtime::sleep_until_next(next_tick, <control_period_ns>);
+>>
+
+world-deactivate(resources) ::= <<
+<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><solver.devices:{device | <({<device-deactivate-impl.(device.kind)>})(solver, device)>}; separator=""><endif>}; separator="">
+<if(resources.by_kind.mobile_base)>
+<base-deactivate()>
+<endif>
 >>
 
 device-telemetry-sample-impl ::= [

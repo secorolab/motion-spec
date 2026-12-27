@@ -636,6 +636,8 @@ world-wait(control_period_ns) ::= <<
     }
 >>
 
+world-deactivate(resources) ::= <<>>
+
 app-chain-telemetry-sample(serial_chain_solvers) ::= <<
 >>
 

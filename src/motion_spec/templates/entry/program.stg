@@ -150,8 +150,9 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
         ++_step;
         wait_world(robot, _next_tick);
     }
+    deactivate_world(robot);
     _telemetry.close();
-    shutdown_robot(robot);
+    cleanup_world(robot);
     <coordination.fsm.cpp_namespace>::destroy_fsm(fsm);
 <if(communication.ros)>
     ros_shutdown(robot);

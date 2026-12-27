@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MPL-2.0
 // The robot header: everything the program says to the robot. The I/O struct, the state and the
-// config reads of every resource, and the setup, configure, read, write, step and shutdown the
+// config reads of every resource, and the setup, configure, read, write and world functions the
 // program calls. The backend's group fills what only it knows.
 
 import "../resources/mobile_base.stg"
@@ -171,18 +171,26 @@ inline void write_robot([[maybe_unused]] robot_io &robot, [[maybe_unused]] algor
 
 <world-functions(configuration, resources, coordination.perturbations, composition.scene)>
 
-inline void shutdown_robot([[maybe_unused]] robot_io &robot) {
+// Every device stops commanding its robot; connections stay open until cleanup_world().
+inline void deactivate_world([[maybe_unused]] robot_io &robot) {
+<if(resources.driven)>
+<world-deactivate(resources)>
+<endif>
+}
+
+inline void cleanup_world([[maybe_unused]] robot_io &robot) {
 <if(resources.by_kind.serial_chain)>
 <app-chain-camera-cleanup(composition.scene.cameras)>
 <endif>
 <if(resources.driven)>
 <app-chain-cleanup(resources.driven)>
 <endif>
-<resources.by_kind.serial_chain:{solver | <robot-shutdown(solver)>}; separator=""><if(resources.by_kind.mobile_base)><app-main-base-stop()><endif>}
+<resources.by_kind.serial_chain:{solver | <robot-shutdown(solver)>}; separator=""><if(resources.by_kind.mobile_base)><app-main-base-shutdown()><endif>}
 >>
 
 // The world's side of the loop: each backend states world-poll, world-time, world-advance and
-// world-wait. A program that drives no robot runs on the host's clock.
+// world-wait, and world-deactivate after it. A program that drives no robot runs on the host's
+// clock.
 world-functions(configuration, resources, perturbations, scene) ::= <<
 inline motion_spec::runtime::RunState poll_world([[maybe_unused]] robot_io &robot<if(configuration.platform.simulated)>, [[maybe_unused]] const motion_spec::telemetry::ControlState &ctrl<endif>) {
     using motion_spec::runtime::RunState;
@@ -220,7 +228,7 @@ robot-device-io(resources) ::= ""
 backend-functions(resources, configuration, scene, ros) ::= ""
 robot-prime(serial_chain_solvers) ::= ""
 app-main-base-start() ::= <<>>
-app-main-base-stop() ::= <<>>
+app-main-base-shutdown() ::= <<>>
 
 // Every distinct scene tree, built once, into the one world model. A tree several robots share
 // is still one tree, and a tree no serial-chain solver commands is still part of the world.

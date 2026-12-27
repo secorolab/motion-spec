@@ -609,6 +609,11 @@ world-poll() ::= <<
         // A paused run does not step, so the window-close request is read here.
         return robot.headless || mj_kdl::is_running(&robot.mj_viewer) ? RunState::Paused : RunState::Stopped;
     }
+    switch (mj_kdl::poll(&robot.mj_env)) {
+        case mj_kdl::RunState::Stopped: return RunState::Stopped;
+        case mj_kdl::RunState::Paused: return RunState::Paused;
+        case mj_kdl::RunState::Run: break;
+    }
 >>
 
 // the scene's clock, not a chain's: a platform with no chain reads the same mjData
@@ -619,10 +624,7 @@ world-advance(resources, perturbations, scene) ::= <<
 <if(resources.by_kind.serial_chain && perturbations)>
 <perturbation-arrows(perturbations, scene)>
 <endif>
-    // Closing the viewer ends the run, but it must end the same way S_DONE does. std::exit
-    // skips destructors, so the frame logger's writer thread never drained and the log was
-    // left with a half-written record and no health record -- break, and let teardown run.
-    if (!mj_kdl::step(&robot.mj_env)) return false;
+    mj_kdl::step(&robot.mj_env);
 >>
 
 // 0.0 is uncapped; windowed, the viewer factor is the one setting the dashboard and ,/. keys write

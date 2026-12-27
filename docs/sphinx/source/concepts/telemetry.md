@@ -142,6 +142,7 @@ motion-spec control "$GENERATION/runs/first" resume
 ```
 
 A paused run does nothing at all: no state machine step, no control, no frame.
+Pausing in the MuJoCo window does the same.
 On hardware these controls do not exist.
 
 Next: [Inspect a run](../tutorials/inspect.md) applies all of this to one

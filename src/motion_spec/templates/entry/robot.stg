@@ -196,12 +196,10 @@ inline double world_time([[maybe_unused]] const robot_io &robot) {
     return <if(resources.driven)><world-time()><else>motion_spec::runtime::monotonic_time_s()<endif>;
 }
 
-// False when the world asks the run to end.
-inline bool advance_world([[maybe_unused]] robot_io &robot, [[maybe_unused]] algorithm_data &data) {
+inline void advance_world([[maybe_unused]] robot_io &robot, [[maybe_unused]] algorithm_data &data) {
 <if(resources.driven)>
 <world-advance(resources, perturbations, scene)>
 <endif>
-    return true;
 }
 
 inline void wait_world([[maybe_unused]] const robot_io &robot, timespec &next_tick) {

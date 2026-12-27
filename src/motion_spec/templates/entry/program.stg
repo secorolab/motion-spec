@@ -124,7 +124,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
 <if(communication.ros)>
         ros_publish(robot, data, _step<motion-state-args(coordination.motions)>);
 <endif>
-        if (!advance_world(robot, data)) break;
+        advance_world(robot, data);
         step_fsm(fsm, events);
 <if(resources.by_kind.serial_chain)>
 <app-chain-camera-publish(composition.scene.cameras, communication.ros)>

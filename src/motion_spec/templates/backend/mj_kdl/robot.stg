@@ -743,7 +743,8 @@ base-resolve(resources) ::= <<
 // hub_sign: hddc2b mirrors a unit's channels, MJCF wheels share one axis; pivot spin is subtracted
 base-read(resources) ::= <<
     {
-        const mjData *_d = robot.mobile_base.data;
+        mjData *_d = robot.mobile_base.data;
+        const mjModel *_m = robot.mobile_base.model;
         for (int i = 0; i \< NUM_DRIVES; ++i) {
             state.pvt_pos[i] = _d->qpos[state.pivot_qpos[i]] + state.pivot_offset[i];
             for (int w = 0; w \< NUM_WHL_COORD; ++w) {
@@ -755,13 +756,8 @@ base-read(resources) ::= <<
                     state.hub_sign[_channel] * (_d->qvel[state.wheel_dof[_channel]] + _spin);
             \}
         \}
-    \}
->>
-
-base-write(resources) ::= <<
-    {
-        mjData *_d = robot.mobile_base.data;
-        const mjModel *_m = robot.mobile_base.model;
+        // The last tick's torques go out here, one period after the state they were computed
+        // from, as the arms' do in update().
         for (int i = 0; i \< NUM_DRIVES * NUM_WHL_COORD; ++i) {
             const int _act = state.wheel_ctrl[i];
             double _tau = state.hub_sign[i] * state.trq[i];
@@ -773,6 +769,8 @@ base-write(resources) ::= <<
         \}
     \}
 >>
+
+base-write(resources) ::= <<>>
 
 app-main-base-setup(resources, scene) ::= <<
     robot.mobile_base.model = robot.mj_env.model;

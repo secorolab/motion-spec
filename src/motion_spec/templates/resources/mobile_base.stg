@@ -120,8 +120,9 @@ using motion_spec::runtime::NUM_WHL_COORD;
 // geometry it drives, the measured and commanded hub quantities, and the hddc2b intermediates.
 // None of it is a D-block, so none of it is in the algorithm data.
 //
-// `pvt_pos`, `whl_vel` and `trq` are the backend boundary: a read hook fills the first two from
-// whatever the platform is running on, a write hook drains the third.
+// `pvt_pos`, `whl_vel` and `trq` are the backend boundary: the backend fills the first two from
+// whatever the platform is running on and drains the third, which acts one tick after the state
+// it was computed from.
 struct mobile_base_state {
     bool initialized = false;
     motion_spec::config::Platform cfg;

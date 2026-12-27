@@ -42,7 +42,6 @@ class Backend:
         view: composes a scene and opens its viewer, `(model, poses, title, headless)`, or None
         toolchain: the platform version its runtime package's CMake config directory names, or
             None
-        package_details: per package it needs, what health reports it is for
     """
 
     name: str
@@ -59,7 +58,6 @@ class Backend:
     runtime_targets: tuple
     view: Callable | None
     toolchain: Callable | None
-    package_details: dict
 
 
 BACKENDS = {
@@ -78,24 +76,6 @@ BACKENDS = {
         runtime_targets=(("mj_kdl_wrapper", "mj_kdl_wrapper::mj_kdl_wrapper", None),),
         view=mj_kdl_view,
         toolchain=mj_kdl_toolchain,
-        package_details={
-            "OpenGL": {
-                "why": "mj_kdl_wrapper renders the scene through it, on screen and off",
-                "source": "https://www.khronos.org/opengl",
-            },
-            "EGL": {
-                "why": "the headless context mj_kdl_wrapper's video recorder renders into",
-                "source": "https://www.khronos.org/egl",
-            },
-            "ffmpeg": {
-                "why": "encodes the recorder's frames and the ROS camera recordings into MP4",
-                "source": "https://ffmpeg.org",
-            },
-            "mj_kdl_wrapper": {
-                "why": "the MuJoCo simulation the generated controller drives, and its camera "
-                "publisher"
-            },
-        },
     ),
     "robif2b": Backend(
         name="robif2b",
@@ -116,23 +96,6 @@ BACKENDS = {
         ),
         view=None,
         toolchain=None,
-        package_details={
-            "robif2b": {
-                "why": "the real-robot hardware drivers the robif2b backend generates against"
-            },
-            "urdfdom": {
-                "why": "parses the robot's URDF for the real-platform chain",
-                "source": "https://github.com/ros/urdfdom",
-            },
-            "urdfdom_headers": {
-                "why": "parses the robot's URDF for the real-platform chain",
-                "source": "https://github.com/ros/urdfdom_headers",
-            },
-            "serial": {"why": "the serial line the Robotiq devices are driven over"},
-            "robotiq_driver_noros": {
-                "why": "drives the Robotiq gripper and force-torque sensor on a real platform"
-            },
-        },
     ),
 }
 BACKEND_BY_TARGET = {backend.target: backend for backend in BACKENDS.values()}

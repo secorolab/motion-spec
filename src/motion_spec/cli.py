@@ -23,10 +23,10 @@ import click
 
 from motion_spec.backends import BACKEND_BY_TARGET, BACKENDS
 from motion_spec.health import (
-    DETAILS,
     ENVIRONMENT_DEFAULTS,
     PROFILES,
     SETUP_PROVIDES,
+    SOURCES,
     VERDICTS,
     HealthCheck,
     apt_packages,
@@ -194,11 +194,11 @@ def requirements_reported():
         yield
     except ImportError as exc:
         dependency = (exc.name or "").partition(".")[0]
-        spec = DETAILS.get(dependency)
+        source = SOURCES.get(dependency)
         install = remedy(dependency) if dependency in SETUP_PROVIDES else INSTALLS.get(dependency)
-        if spec is None or install is None:
+        if source is None or install is None:
             raise
-        rows = [("why", spec["why"]), ("source", spec["source"]), ("install", install)]
+        rows = [("source", source), ("install", install)]
         body = [f"│ {key:<8} {value}" for key, value in rows]
         width = max(len(dependency) + 14, *(len(line) for line in body)) + 1
         top = f"┌─ {dependency} not found " + "─" * (width - len(dependency) - 14)
@@ -293,8 +293,7 @@ def run_options(command):
         "record",
         multiple=True,
         metavar="CAMERA",
-        help="Record this camera to MP4 beside the log. Simulations render declared "
-        "cameras; real runs record their declared ROS image topics. Repeatable.",
+        help="Record this camera of a simulation to MP4 beside the log. Repeatable.",
     )(command)
     return click.option(
         "--run-id",
@@ -677,7 +676,7 @@ def health(
 
 
 def show_check(check: HealthCheck, dependency_width: int, what_width: int) -> None:
-    """One health row and, under a check that blocks, why it is needed and how to fix it."""
+    """One health row and, under a check that blocks, how to fix it."""
     status = "OK" if check.ok else "ABSENT" if check.optional else "MISSING"
     colour = "green" if check.ok else "yellow" if check.optional else "red"
     stamp("info" if check.ok or check.optional else "error", err=False)
@@ -689,7 +688,6 @@ def show_check(check: HealthCheck, dependency_width: int, what_width: int) -> No
     # apt packages go into the one install line below
     fix = "" if check.apt else check.detail
     for label, value, colour in (
-        ("why", check.why, "white"),
         ("source", check.source, "blue"),
         ("fix", fix, COMMAND_COLOUR),
         ("or", check.alternative if fix else "", COMMAND_COLOUR),
@@ -1033,85 +1031,3 @@ def control(run_dir: Path, action: str, value: float | None) -> None:
         f"{run_dir.name}: {'paused' if status['paused'] else 'running'} at {status['speed']:g}x"
         + ("" if status["alive"] else ", and the loop did not acknowledge"),
     )
-
-
-@main.command(short_help="Whether two generations had the same model, inputs and tools.")
-@click.argument(
-    "generation_a", metavar="GEN_A", type=click.Path(exists=True, file_okay=False, path_type=Path)
-)
-@click.argument(
-    "generation_b", metavar="GEN_B", type=click.Path(exists=True, file_okay=False, path_type=Path)
-)
-def compare(generation_a: Path, generation_b: Path) -> None:
-    """Whether GEN_A and GEN_B were generated from the same input by the same tools.
-
-    The same input is an isomorphic model graph and the same recorded input files, by hash; the
-    same tools are the same recorded package versions and revisions. Then the IR and the code
-    are the same up to order. Exits 1 on any difference.
-    """
-    from rdflib.compare import graph_diff
-
-    model_a, packages_a, inputs_a = recorded_generation(generation_a)
-    model_b, packages_b, inputs_b = recorded_generation(generation_b)
-    differences = []
-    if model_a != model_b:
-        _, only_a, only_b = graph_diff(model_a, model_b)
-        differences.append(
-            f"model graphs differ: {len(only_a)} triples only in GEN_A, {len(only_b)} only in GEN_B"
-        )
-    differences += [
-        f"{name}: {packages_a.get(name)} in GEN_A, {packages_b.get(name)} in GEN_B"
-        for name in packages_a.keys() | packages_b.keys()
-        if packages_a.get(name) != packages_b.get(name)
-    ]
-    differences += [f"input only in GEN_A: {inputs_a[key]}" for key in inputs_a.keys() - inputs_b]
-    differences += [f"input only in GEN_B: {inputs_b[key]}" for key in inputs_b.keys() - inputs_a]
-    if not differences:
-        say("done", "same model, inputs and tools: the IR and code are the same up to order")
-        return
-    for difference in differences:
-        say("warn", difference)
-    raise SystemExit(1)
-
-
-def recorded_generation(generation: Path) -> tuple:
-    """What `compare` compares of GENERATION: its model graph, made isomorphic, the package
-    versions and revisions its provenance records, and its input files by hash."""
-    from rdf_utils.models.prov import get_file_path
-    from rdflib import Graph
-    from rdflib.compare import to_isomorphic
-    from rdflib.namespace import DCTERMS, PROV, RDF, SDO
-
-    from motion_spec.runs.provenance import generation_model
-
-    try:
-        document = generation_model(generation / "generated").graph
-    except ValueError as exc:
-        raise click.ClickException(str(exc)) from exc
-    # bundles hold one generation's times and ids
-    model, provenance = Graph(), Graph()
-    for graph in document.graphs():
-        if (graph.identifier, RDF.type, PROV.Bundle) in graph:
-            provenance += graph
-        else:
-            model += graph
-    packages = {
-        str(provenance.value(package, SDO.name)): (
-            str(version),
-            str(provenance.value(package, SDO.identifier)),
-        )
-        for package, version in provenance.subject_objects(SDO.softwareVersion)
-    }
-    # inputs: the hashed files the generation used and did not itself generate
-    inputs = {}
-    for entity, digest in provenance.subject_objects(DCTERMS.identifier):
-        if (None, PROV.used, entity) not in provenance or (
-            entity,
-            PROV.wasGeneratedBy,
-            None,
-        ) in provenance:
-            continue
-        inputs[str(digest)] = entity
-        with contextlib.suppress(ValueError):
-            inputs[str(digest)] = get_file_path(provenance, entity) or entity
-    return to_isomorphic(model), packages, inputs

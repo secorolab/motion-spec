@@ -190,7 +190,6 @@ class HealthCheck:
     path: str | None
     ok: bool
     detail: str
-    why: str = ""
     source: str = ""
     alternative: str = ""
     # absent by choice: not counted against the install
@@ -199,103 +198,34 @@ class HealthCheck:
     apt: tuple[str, ...] = ()
 
 
-DETAILS: dict[str, dict[str, str]] = {
-    "click": {"why": "the CLI itself runs on it", "source": "https://github.com/pallets/click"},
-    "rdflib": {
-        "why": "every model is an RDF graph; parsing, querying and serializing run on it",
-        "source": "https://github.com/RDFLib/rdflib",
-    },
-    "rdf_utils": {
-        "why": "shared RDF loaders, resolvers and vocabularies every secorolab tool uses"
-    },
-    "pyshacl": {
-        "why": "validates a generated model graph against the published SHACL shapes",
-        "source": "https://github.com/RDFLib/pySHACL",
-    },
-    "rec": {"why": "the archive contract: what a recorded run keeps and how it is read back"},
-    "google.protobuf": {
-        "why": "decodes the frame log every run writes",
-        "source": "https://github.com/protocolbuffers/protobuf",
-    },
-    "java": {
-        "why": "runs stst, the StringTemplate engine the C++ generator drives",
-        "source": "https://openjdk.org",
-    },
-    "ant": {
-        "why": "builds STSTv4 from source when `motion-spec setup` installs it",
-        "source": "https://ant.apache.org",
-    },
-    "protoc": {
-        "why": "compiles the frame-log schema into the C++ every recorded run links",
-        "source": "https://github.com/protocolbuffers/protobuf",
-    },
-    "textx": {
-        "why": "parses the DSL grammars; every .robmot compile starts in it",
-        "source": "https://github.com/textX/textX",
-    },
-    "motion_spec_dsl": {
-        "why": "compiles .robmot models into the RDF graphs every later stage reads"
-    },
-    "coord_dsl": {"why": "compiles .fsm coordination models into the FSM the runtime dispatches"},
-    "scene_dsl": {
-        "why": "compiles .scenex/.ktree scenes into the kinematic tree and simulator assets"
-    },
-    "rosidl_runtime_py": {
-        "why": "reads a ROS message's shape, turning declared types into fields and headers",
-        "source": "https://github.com/ros2/rosidl_runtime_py",
-    },
-    "ament_package": {
-        "why": "ament's cmake scripts import it, so find_package(rclcpp) fails without it",
-        "source": "https://github.com/ament/ament_package",
-    },
-    "yaml": {
-        "why": "rosidl_runtime_py reads message shapes through it; apt supplies it, not ROS",
-        "source": "https://pyyaml.org",
-    },
-    "stst": {"why": "renders the generated C++ from the packaged StringTemplate groups"},
-    "cmake": {"why": "configures every generated controller build", "source": "https://cmake.org"},
-    "c++": {"why": "compiles the generated controller", "source": "https://gcc.gnu.org"},
-    "Protobuf": {
-        "why": "the generated runtime links it to write the frame log",
-        "source": "https://github.com/protocolbuffers/protobuf",
-    },
-    "coord2b": {"why": "the FSM event loop the generated controller links and dispatches through"},
-    "Eigen3": {
-        "why": "the linear algebra under KDL's kinematics",
-        "source": "https://gitlab.com/libeigen/eigen",
-    },
-    "tomlplusplus": {
-        "why": "reads the deployment's robot.toml at controller startup",
-        "source": "https://github.com/marzer/tomlplusplus",
-    },
-    "orocos_kdl": {
-        "why": "chains, solvers and frames: the kinematics the generated control math runs on"
-    },
-    "rclcpp": {
-        "why": "the ROS node a model with a ros block publishes and serves through",
-        "source": "https://github.com/ros2/rclcpp",
-    },
-    "realtime_tools": {
-        "why": "lock-free publishers, so the control loop hands off messages without blocking",
-        "source": "https://github.com/ros-controls/realtime_tools",
-    },
-    "action_msgs": {
-        "why": "the goal/result plumbing under every served behaviour action",
-        "source": "https://github.com/ros2/rcl_interfaces",
-    },
-    "rclcpp_action": {
-        "why": "serves the behaviour action a coordinator sends goals to",
-        "source": "https://github.com/ros2/rclcpp",
-    },
-    "rosidl_pycommon": {
-        "why": "reads a ROS message's shape, turning declared types into fields and headers",
-        "source": "https://github.com/ros2/rosidl",
-    },
-    **{
-        package: details
-        for backend in BACKENDS.values()
-        for package, details in backend.package_details.items()
-    },
+# what `setup` provides is added from the manifests
+SOURCES = {
+    "click": "https://github.com/pallets/click",
+    "rdflib": "https://github.com/RDFLib/rdflib",
+    "pyshacl": "https://github.com/RDFLib/pySHACL",
+    "google.protobuf": "https://github.com/protocolbuffers/protobuf",
+    "java": "https://openjdk.org",
+    "ant": "https://ant.apache.org",
+    "protoc": "https://github.com/protocolbuffers/protobuf",
+    "textx": "https://github.com/textX/textX",
+    "rosidl_runtime_py": "https://github.com/ros2/rosidl_runtime_py",
+    "ament_package": "https://github.com/ament/ament_package",
+    "yaml": "https://pyyaml.org",
+    "cmake": "https://cmake.org",
+    "c++": "https://gcc.gnu.org",
+    "Protobuf": "https://github.com/protocolbuffers/protobuf",
+    "Eigen3": "https://gitlab.com/libeigen/eigen",
+    "tomlplusplus": "https://github.com/marzer/tomlplusplus",
+    "rclcpp": "https://github.com/ros2/rclcpp",
+    "realtime_tools": "https://github.com/ros-controls/realtime_tools",
+    "action_msgs": "https://github.com/ros2/rcl_interfaces",
+    "rclcpp_action": "https://github.com/ros2/rclcpp",
+    "rosidl_pycommon": "https://github.com/ros2/rosidl",
+    "OpenGL": "https://www.khronos.org/opengl",
+    "EGL": "https://www.khronos.org/egl",
+    "ffmpeg": "https://ffmpeg.org",
+    "urdfdom": "https://github.com/ros/urdfdom",
+    "urdfdom_headers": "https://github.com/ros/urdfdom_headers",
 }
 
 
@@ -308,7 +238,7 @@ def manifest_sources() -> None:
     for repository in manifest_in_force(files):
         dependency = PROVIDED_AS.get(repository.name, repository.name.replace("-", "_"))
         SETUP_PROVIDES[dependency] = repository.name
-        DETAILS[dependency]["source"] = repository.url.removesuffix(".git")
+        SOURCES[dependency] = repository.url.removesuffix(".git")
         if repository.name in real:
             DEVICE_PACKAGES.add(dependency)
 
@@ -733,11 +663,10 @@ PROFILE_CHECKS = {
 
 
 def with_details(check: HealthCheck, env: dict[str, str] | None) -> HealthCheck:
-    """CHECK with why it is needed, where it comes from, how to build it instead, and the apt
-    packages that provide it."""
+    """CHECK with where it comes from, how to build it instead, and the apt packages that
+    provide it."""
     bare = check.name or check.dependency
     name = bare.partition("::")[0]
-    spec = DETAILS.get(check.dependency) or DETAILS.get(name) or {}
     enabled_by = next(
         (
             (package, flag)
@@ -755,8 +684,7 @@ def with_details(check: HealthCheck, env: dict[str, str] | None) -> HealthCheck:
         alternative = cmake_build(name, *installed_options(name))
     return dataclasses.replace(
         check,
-        why=spec.get("why", ""),
-        source=spec.get("source", ""),
+        source=SOURCES.get(check.dependency) or SOURCES.get(name, ""),
         alternative=alternative,
         apt=tuple(
             package.replace("$ROS_DISTRO", ros_distro(env) or "$ROS_DISTRO")

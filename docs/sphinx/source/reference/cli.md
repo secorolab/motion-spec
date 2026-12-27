@@ -59,7 +59,9 @@ generation. Each call starts one run.
 : As for `gen` and `build`. `--name` needs a `.robmot` input.
 
 `--record CAMERA`
-: Record this camera to MP4 beside the log. Repeatable.
+: Record this camera of a simulation to MP4 beside the log. Repeatable. On real
+  hardware, name the image topics under `[rosbag]` in the
+  [robot configuration](robot-config.md) instead.
 
 `--no-log`
 : Write no frame log. The run cannot be replayed.
@@ -123,17 +125,6 @@ motion-spec replay [--jsonl | --verify] LOG
   reported. Exit status 1 on any problem.
 
 [Inspect a run](../tutorials/inspect.md) shows all three.
-
-### `compare`
-
-```text
-motion-spec compare GEN_A GEN_B
-```
-
-Tells whether two generations came from the same input with the same tools: the
-same model graph, the same input files by hash, and the same package versions
-and revisions. Prints one line per difference and exits with status 1 if there
-is any.
 
 ### `dashboard`
 

@@ -66,9 +66,9 @@ a rule both define is one a new backend must define too.
 
 ## 4. Make health and setup aware of it
 
-- `health.py` needs an entry for each new package in its `DETAILS` and
-  `APT_PACKAGES` tables. A manifest repository without one fails at import.
 - New source repositories go into a `.repos` manifest.
+- `health.py` needs an entry in its `SOURCES` and `APT_PACKAGES` tables for each
+  new package that comes from apt.
 
 The health targets and the dashboard's target list are derived from the
 registry.

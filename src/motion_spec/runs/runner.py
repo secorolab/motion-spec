@@ -27,7 +27,6 @@ from rdflib.namespace import PROV
 from rec import State, Verdict
 
 from motion_spec.generation.codegen import CONFIG_CHECK
-from motion_spec.rdf_parser.agents import agent_cameras
 from motion_spec.rdf_parser.deployment import platform_config, platform_facts
 from motion_spec.runs.lifecycle_events import publish_lifecycle
 from motion_spec.runs.memory import build_memory
@@ -44,7 +43,6 @@ from motion_spec.runs.provenance import (
     run_frame_log,
     run_process,
 )
-from motion_spec.runs.ros_video import RosImageRecorder, real_camera_recordings
 from motion_spec.runs.verify import verify_run
 from motion_spec.telemetry.frame_log_pb import (
     ctrl_shm_name,
@@ -84,6 +82,11 @@ def run_cataloged(
     schema_hash = read_contract(header).header.schema_hash
     model = generation_model(source_dir)
     platform = platform_facts(model)
+    if record and not platform["simulated"]:
+        raise RunnerError(
+            "--record renders a simulation's cameras; on real hardware, name the image topics "
+            "under [rosbag] in the robot configuration"
+        )
     config = Path(platform["config"]) if platform["config"] else None
     run_dir.mkdir(parents=True, exist_ok=True)
     run, bundle_id = start_rec_run(
@@ -98,12 +101,7 @@ def run_cataloged(
 
     try:
         topics, use_sim_time = bag_topics(model)
-        with (
-            rosbag_recorder(run_dir, topics, use_sim_time),
-            real_camera_recorders(
-                [] if platform["simulated"] else agent_cameras(model), record, frame_log.parent
-            ),
-        ):
+        with rosbag_recorder(run_dir, topics, use_sim_time):
             returncode = run_executable(
                 executable,
                 frame_log=frame_log,
@@ -334,29 +332,6 @@ def wait_for_bag(bag_dir: Path, spinner: threading.Thread) -> None:
             raise RunnerError(f"{bag_dir}: the rosbag2 recorder stopped before it opened the bag")
         time.sleep(0.01)
     raise RunnerError(f"{bag_dir}: the rosbag2 recorder did not open the bag in 30s")
-
-
-@contextmanager
-def real_camera_recorders(cameras: list, record: list[str] | None, output_dir: Path):
-    """Record selected real RGB camera topics while the generated controller runs."""
-    recorders = [
-        RosImageRecorder(camera, output_dir / f"{camera.id}.mp4")
-        for camera in real_camera_recordings(cameras, record)
-    ]
-    for recorder in recorders:
-        recorder.start()
-    try:
-        yield
-    finally:
-        for recorder in recorders:
-            recorder.close()
-            if recorder.error:
-                wrote = recorder.output.exists() and recorder.output.stat().st_size > 0
-                outcome = f"kept {recorder.output.name}" if wrote else "not recorded"
-                print(
-                    f"camera '{recorder.recording.id}': {recorder.error}; {outcome}",
-                    file=sys.stderr,
-                )
 
 
 def run_executable(

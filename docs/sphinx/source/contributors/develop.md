@@ -32,9 +32,6 @@ motion-spec replay --verify "$MOTION_SPEC_GEN/latest/runs/check"
 A run that reached its end state is not yet a correct run. Follow the checklist
 of [Inspect a run](../tutorials/inspect.md#a-checklist).
 
-To see whether a change altered the model or the tools of a generation, not the
-code, use `motion-spec compare`.
-
 ## Build these pages
 
 The pages are Sphinx with myst-parser, the furo theme and Graphviz. `dot` must

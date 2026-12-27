@@ -3,7 +3,6 @@
 // hook the shared groups below call.
 
 import "robot.stg"
-import "kinova_gen3.stg"
 import "kelo.stg"
 import "../../entry/program.stg"
 import "../../entry/robot.stg"

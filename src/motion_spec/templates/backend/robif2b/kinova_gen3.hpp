@@ -3,6 +3,7 @@
 // through and the order it is started and stopped in.
 #pragma once
 
+#include "gripper_2f85.hpp"
 #include "robot_config.hpp"
 
 #include <robif2b/functions/kinova_gen3.h>
@@ -20,11 +21,9 @@ namespace motion_spec::devices {
 class KinovaGen3 {
 public:
     static constexpr int kJoints = ROBIF2B_KINOVA_GEN3_NR_JOINTS;
-    // 2F-85 driver joint, fully open to fully closed [rad]
-    static constexpr double kGripperTravel = 0.8;
 
     std::string name;  // its section of the robot config
-    config::Device connection;
+    config::KinovaConfig config;
 
     enum robif2b_ctrl_mode ctrl_mode = ROBIF2B_CTRL_MODE_FORCE;
     double pos_msr[kJoints] = {0.0};
@@ -37,9 +36,6 @@ public:
     double gripper_pos_rad = 0.0;
     double gripper_vel_rads = 0.0;
     double gripper_cmd_rad = 0.0;
-    float gripper_speed_pct = 0.0f;
-    float gripper_force_pct = 0.0f;
-    double gripper_velocity_window_ms = 0.0;
 
     // The driver reads PERIOD_S on every update, so it must outlive the device.
     KinovaGen3(const double &period_s, bool has_gripper) : has_gripper_(has_gripper) {
@@ -62,8 +58,8 @@ public:
         gripper_.gripper_vel_msr = &gripper_vel_msr_;
         gripper_.gripper_cur_msr = &gripper_cur_msr_;
         gripper_.gripper_pos_cmd = &gripper_pos_cmd_;
-        gripper_.gripper_vel_cmd = &gripper_speed_pct;
-        gripper_.gripper_frc_cmd = &gripper_force_pct;
+        gripper_.gripper_vel_cmd = &gripper_vel_cmd_;
+        gripper_.gripper_frc_cmd = &gripper_frc_cmd_;
         gripper_.success = &gripper_success_;
     }
 
@@ -73,13 +69,13 @@ public:
 
     // Connects. A failed connection leaves nothing the other calls may touch.
     bool configure() {
-        arm_.conf.ip_address = connection.ip.c_str();
-        arm_.conf.port = connection.port;
-        arm_.conf.port_real_time = connection.port_real_time;
-        arm_.conf.user = connection.user.c_str();
-        arm_.conf.password = connection.password.c_str();
-        arm_.conf.session_timeout = connection.session_timeout_ms;
-        arm_.conf.connection_timeout = connection.connection_timeout_ms;
+        arm_.conf.ip_address = config.ip.c_str();
+        arm_.conf.port = config.port;
+        arm_.conf.port_real_time = config.port_real_time;
+        arm_.conf.user = config.user.c_str();
+        arm_.conf.password = config.password.c_str();
+        arm_.conf.session_timeout = config.session_timeout_ms;
+        arm_.conf.connection_timeout = config.connection_timeout_ms;
         robif2b_kinova_gen3_configure(&arm_);
         connected_ = succeeded("connect");
         return connected_;
@@ -102,9 +98,8 @@ public:
         robif2b_kinova_gen3_update(&arm_);
         if (!succeeded("exchange a cycle")) return false;
         if (!has_gripper_) return true;
-        // Clamped: past its stroke, a real gripper closes on whatever is between its fingers.
         gripper_pos_cmd_ =
-            static_cast<float>(100.0 * std::clamp(gripper_cmd_rad / kGripperTravel, 0.0, 1.0));
+            static_cast<float>(100.0 * gripper_2f85::closed_fraction(gripper_cmd_rad));
         robif2b_kg3_robotiq_gripper_update(&gripper_);
         if (!gripper_succeeded("exchange a cycle")) return false;
         read_gripper();
@@ -132,13 +127,16 @@ public:
 
 private:
     bool activate_gripper() {
+        gripper_vel_cmd_ = static_cast<float>(config.gripper_speed_pct);
+        gripper_frc_cmd_ = static_cast<float>(config.gripper_force_pct);
         robif2b_kg3_robotiq_gripper_configure(&gripper_, &arm_);
         robif2b_kg3_robotiq_gripper_start(&gripper_);
         gripper_started_ = gripper_succeeded("start");
         if (!gripper_started_) return false;
         // Commanded to where it is, so the first cycle opens nothing held.
         publish_gripper_measurement(&gripper_);
-        const double slots = std::round(gripper_velocity_window_ms / 1000.0 / *arm_.cycle_time);
+        const double slots =
+            std::round(config.gripper_velocity_window_ms / 1000.0 / *arm_.cycle_time);
         readings_.assign(static_cast<std::size_t>(std::max(1.0, slots)), GripperReading{});
         next_reading_ = 0;
         window_full_ = false;
@@ -152,7 +150,7 @@ private:
     // over a single cycle would read as more than its top speed. Zero until the window has filled.
     void read_gripper() {
         const auto now = std::chrono::steady_clock::now();
-        gripper_pos_rad = kGripperTravel * (gripper_pos_msr_ / 100.0);
+        gripper_pos_rad = gripper_2f85::kTravel * (gripper_pos_msr_ / 100.0);
         GripperReading &oldest = readings_[next_reading_];
         const std::chrono::duration<double> elapsed = now - oldest.time;
         gripper_vel_rads =
@@ -200,6 +198,8 @@ private:
     float gripper_vel_msr_ = 0.0f;
     float gripper_cur_msr_ = 0.0f;
     float gripper_pos_cmd_ = 0.0f;
+    float gripper_vel_cmd_ = 0.0f;
+    float gripper_frc_cmd_ = 0.0f;
 
     struct GripperReading {
         std::chrono::steady_clock::time_point time;

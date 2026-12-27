@@ -97,7 +97,7 @@ CONFIGURATION = {
     "config_check": {"home_key": AGENT_HOME_KEY, "pose_fields": list(CONFIG_POSE_FIELDS)},
 }
 ARM_ROBOT = {"id": "arm_solver", "runtime": {"owner": True}}
-DEVICE_KINDS = {"KinovaGen3": DEVICES["KinovaGen3"].template_facts()}
+DEVICE_KINDS = {kind: device.template_facts() for kind, device in DEVICES.items()}
 STST = find_stst()
 
 
@@ -120,7 +120,7 @@ def test_robot_config_must_cover_every_bound_device(tmp_path: Path, source: Path
                     "config_poses": [],
                 },
                 "resources": {
-                    "device_kinds": {**DEVICE_KINDS, "RobotiqFT300s": True},
+                    "device_kinds": DEVICE_KINDS,
                     "by_kind": {
                         "serial_chain": [{**ARM_ROBOT, "devices": [ARM_DEVICE, FT_DEVICE]}]
                     },

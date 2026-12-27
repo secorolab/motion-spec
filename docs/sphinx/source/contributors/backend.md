@@ -98,12 +98,13 @@ registry.
 A new kind of device touches more than the registry:
 
 - the grammar of motion-spec-dsl (`DeviceKind` in `grammars/model.tx`);
-- `rdf_parser/agents.py`, which knows which kinds are grippers and what joint
-  state each provides;
-- `templates/entry/build.stg`, which reads the device's section of the robot
-  configuration;
-- `templates/entry/config_check.stg`, which lists its required keys;
-- the device templates of the backend.
+- `rdf_parser/devices.py`, which knows which kinds hold a gripper and what
+  joint state each provides;
+- `backends/device.py`, which names its CMake target and its header, and holds
+  the keys of its section in the robot configuration;
+- its header under `templates/backend/robif2b/`: one class with `configure`,
+  `activate`, `exchange`, `deactivate` and `cleanup`;
+- `templates/backend/robif2b/devices.stg`, which names it in the program.
 
 ## Check your work
 

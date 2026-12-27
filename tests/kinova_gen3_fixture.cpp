@@ -163,17 +163,20 @@ int main() {
     arm.gripper_cmd_rad = -1.0;
     expect(arm.exchange() && arm.gripper_pos_rad == 0.0, "a command below the stroke is not clamped");
 
-    const toml::table defaults = toml::parse("[agents.arm1]");
-    const double window_ms =
-        motion_spec::config::gripper_velocity_window_ms(defaults, "agents.arm1");
-    expect(window_ms == 100.0, "the velocity window does not default to 100 ms");
-    const toml::table stated = toml::parse("[agents.arm1]\ngripper_velocity_window_ms = 40");
-    expect(motion_spec::config::gripper_velocity_window_ms(stated, "agents.arm1") == 40.0,
+    const std::string required =
+        "[agents.arm1]\nip = 'a'\nuser = 'u'\npassword = 'p'\nport = 1\nport_real_time = 2\n"
+        "session_timeout_ms = 3\nconnection_timeout_ms = 4\n";
+    motion_spec::config::KinovaConfig config;
+    motion_spec::config::read(toml::parse(required), "agents.arm1", config);
+    expect(config.gripper_velocity_window_ms == 100.0,
+           "the velocity window does not default to 100 ms");
+    motion_spec::config::read(toml::parse(required + "gripper_velocity_window_ms = 40"),
+                              "agents.arm1", config);
+    expect(config.gripper_velocity_window_ms == 40.0,
            "the velocity window is not read from the config");
     // Closing, opening and standing still, within the count and the 10 ms the reading lags by.
     for (const double rate : {1.0, -1.0, 0.0}) {
         KinovaGen3 gripping{period_s, true};
-        gripping.gripper_velocity_window_ms = window_ms;
         expect(gripping.configure() && gripping.activate(), "a healthy arm did not start");
         moving = true;
         rate_rads = rate;

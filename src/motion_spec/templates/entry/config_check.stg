@@ -17,17 +17,10 @@ import sys
 import tomllib
 
 CONFIG = "<configuration.platform.config>"
-# The section each device is configured in, and the device's kind.
+# The section each device is configured in, the device's kind, and the keys it cannot do without.
 DEVICES = [
-<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><solver.devices:{device |     ("<device.config_key>", "<device.kind>"),}; separator="\n"><endif>}; separator="\n">
+<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><solver.devices:{device |     ("<device.config_key>", "<device.kind>", (<resources.device_kinds.(device.kind).config.required:{key | "<key>",}; separator=" ">)),}; separator="\n"><endif>}; separator="\n">
 ]
-# What each kind's reader in robot_config.hpp demands of its section; optional keys
-# (timeout_ms, bias_samples, poll_interval_ms) have defaults there.
-DEVICE_KEYS = {
-<["KinovaGen3", "KinovaGen3-2F85"]:{kind | <if(resources.device_kinds.(kind))>    "<kind>": (<resources.device_kinds.(kind).config:{field | "<field.name>"}; separator=", ">),<\n><endif>}; separator="">
-    "Robotiq2F85": ("port", "baudrate", "slave_address"),
-    "RobotiqFT300s": ("port", "baudrate", "slave_address"),
-}
 POSES = [<configuration.config_poses:{pose | "<pose.config_key>"}; separator=", ">]
 POSE_FIELDS = (<configuration.config_check.pose_fields:{field | "<field>"}; separator=", ">)
 HOME_KEY = "<configuration.config_check.home_key>"
@@ -51,12 +44,12 @@ except tomllib.TOMLDecodeError as error:
 
 problems = []
 devices = list(dict.fromkeys(DEVICES))
-for key, kind in devices:
+for key, kind, required in devices:
     section = section_of(config, key)
     if section is None:
         problems.append(f"no [{key}] section for the bound {kind}")
         continue
-    missing = [field for field in DEVICE_KEYS.get(kind, ()) if field not in section]
+    missing = [field for field in required if field not in section]
     if missing:
         problems.append(f"[{key}] is missing {', '.join(missing)}")
     if HOME_KEY in section:

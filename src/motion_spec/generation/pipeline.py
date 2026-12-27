@@ -345,8 +345,8 @@ def generate_model(
             renders,
             header_record,
         )
-        kinds = ir["resources"]["device_kinds"] or {}
-        for header in {DEVICES[kind].header for kind in kinds if kind in DEVICES}:
+        devices = [DEVICES[kind] for kind in ir["resources"]["device_kinds"] or {}]
+        for header in sorted({h for d in devices for h in (d.header, *d.shared_headers)}):
             written_code.append(Path(shutil.copy(TEMPLATES / header, headers / header.name)))
         log.debug("wrote %s", header_file)
         for path in written_code:

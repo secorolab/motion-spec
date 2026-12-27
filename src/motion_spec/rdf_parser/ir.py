@@ -420,10 +420,12 @@ def resources(
         "by_kind": robots_by_kind,
         "driven": bool(robots_by_kind) or None,
         "by_id": robots.by_id,
-        "device_kinds": {
-            kind: DEVICES[kind].template_facts() if kind in DEVICES else True
-            for kind in device_kinds
-        }
+        "device_kinds": {kind: DEVICES[kind].template_facts() for kind in device_kinds} or None,
+        # one per driver: two kinds may share one
+        "devices": [
+            device.template_facts()
+            for device in dict.fromkeys(DEVICES[kind] for kind in sorted(device_kinds))
+        ]
         or None,
         "sensor_kinds": dict.fromkeys(sensor_kinds, True) or None,
         "world_observations": runtime.world_observations(robots.serial_chains),

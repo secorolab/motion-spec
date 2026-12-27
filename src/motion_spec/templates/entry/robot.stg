@@ -58,7 +58,6 @@ robot_header(configuration, resources, composition, computation, coordination, c
 <if(resources.driven)>
 <app-chain-includes(resources.driven, resources, communication.ros, composition.scene.cameras)>
 <endif>
-<robot-device-io(resources)>
 <if(resources.by_kind.mobile_base)>
 
 <mobile-base-structs(resources)>
@@ -212,7 +211,6 @@ inline void wait_world([[maybe_unused]] const robot_io &robot, timespec &next_ti
 >>
 
 // What a backend with no devices of its own leaves empty.
-robot-device-io(resources) ::= ""
 backend-functions(resources, configuration, scene, ros) ::= ""
 
 // Every distinct scene tree, built once, into the one world model. A tree several robots share

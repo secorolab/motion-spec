@@ -8,7 +8,7 @@ backend-name() ::= "robif2b"
 cmake-languages() ::= "C CXX"
 cmake-find() ::= "find_package(robif2b REQUIRED CONFIG)"
 cmake-link(resources) ::= <<
-<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><solver.devices:{device | <({cmake-device-link-<device.kind>})()>}; separator="\n"><endif>}; separator="\n">
+<resources.devices:{device |     <device.cmake>}; separator="\n">
 <if(resources.by_kind.mobile_base)>
     robif2b::kelo
     robif2b::ethercat
@@ -81,30 +81,22 @@ robot-chain(solver) ::= <<
 robot-assign(solver) ::= <<
 <({robot-assign-<solver.hardware.model>})(solver)>
 >>
-robot-configure(solver) ::= <<
-<({robot-configure-<solver.hardware.model>})(solver)>
->>
-robot-shutdown(solver) ::= <<
-<({robot-shutdown-<solver.hardware.model>})(solver)>
->>
 robot-io-members(solver) ::= <<
 <({robot-io-members-<solver.hardware.model>})(solver)>
 >>
 
-// What each driven chain's runtime holds for the run: its driver handles and the state they
-// write through, which the driver keeps pointers into.
+// What each driven chain's runtime holds for the run: its devices.
 backend-io-members(resources, scene, ros) ::= <<
 <resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><robot-io-members(solver)><endif>}; separator="">
 >>
 
-// The robotiq driver headers ride in robot-device-io, which includes them per bound device.
 robot-driver-include-KinovaGen3(solver, resources) ::= <<
-#include "kinova_gen3.hpp"
+<resources.devices:{device | #include "<device.header>"}; separator="\n">
 >>
 
 robot-io-members-KinovaGen3(solver) ::= <<
     KDL::Chain chain_<solver.runtime.id>{};
-<solver.devices:{device | <({<device-io-state-impl.(device.kind)>})(solver, device)><\n>}; separator="">
+<solver.devices:{device | <device-members(solver, device)><\n>}; separator="">
 >>
 
 robot-state-struct-KinovaGen3(solver) ::= <<>>
@@ -137,14 +129,11 @@ wrench-gravity(solver, chain_solver) ::= <<
 KDL::Vector(<chain_solver.gravity; separator=", ">)
 >>
 
-// The driver reports in the sensor's own frame; its thread fills the sample the loop reads.
 wrench-raw(solver, out) ::= <<
-    const auto <out.id>_sample = robot.ft_<out.sensor_name>->read();
-    // The FT 300-S reports the effort applied on its tool side (manual 5.1, 9.1); the tare
-    // expects the simulator's sign, the reaction, so the real reading is negated here.
+    const auto &ft_<out.id> = robot.ft_<out.sensor_name>;
     const KDL::Wrench raw_<out.id>(
-        KDL::Vector(-<out.id>_sample.value.force[0], -<out.id>_sample.value.force[1], -<out.id>_sample.value.force[2]),
-        KDL::Vector(-<out.id>_sample.value.moment[0], -<out.id>_sample.value.moment[1], -<out.id>_sample.value.moment[2]));
+        KDL::Vector(ft_<out.id>.force[0], ft_<out.id>.force[1], ft_<out.id>.force[2]),
+        KDL::Vector(ft_<out.id>.moment[0], ft_<out.id>.moment[1], ft_<out.id>.moment[2]));
 >>
 
 // A runtime only read has no mode and is held in position.
@@ -161,7 +150,6 @@ runtime-ctrl-mode(mode) ::= "<kinova-ctrl-mode.(mode)>"
 
 robot-state-init-KinovaGen3(solver) ::= <<
 <if(solver.runtime.owner)>    robot.kinova_<solver.runtime.id>.ctrl_mode = <kinova-ctrl-mode.(solver.runtime.command_mode)>;
-<solver.devices:{device | <({<device-state-init-impl.(device.kind)>})(solver, device)>}; separator="\n">
 <endif>
 >>
 
@@ -177,9 +165,7 @@ chain-device-members(solver) ::= <<
 <solver.devices:{device | <({<device-io-member-impl.(device.kind)>})(solver, device)>}; separator="">
 >>
 
-// the sensor's thread fills it: the loop sees the last completed reading
 device-io-member-RobotiqFT300s(solver, device) ::= <<
-    const ft_sensor_sample *ft_<device.drives> = nullptr;
     int ft_<device.drives>_bias_samples = 0;
     double ft_<device.drives>_bias_max_drift = 0.0;
     // What hangs off the sensor, in its frame: the tare predicts this weight at every pose.
@@ -192,221 +178,8 @@ device-io-assign-impl ::= [
 ]
 
 device-io-assign-RobotiqFT300s(solver, device) ::= <<
-    robot.ft_<device.drives> = &robot.ft_<device.drives>_io.sample;
     robot.ft_<device.drives>_bias_samples = motion_spec::config::bias_samples(robot.config, "<device.config_key>");
     robot.ft_<device.drives>_bias_max_drift = motion_spec::config::bias_max_drift(robot.config, "<device.config_key>");
->>
-
-device-state-init-impl ::= [
-    "Robotiq2F85": "device-state-init-Robotiq2F85",
-    "RobotiqFT300s": "device-state-init-RobotiqFT300s",
-    default: "device-nothing"
-]
-
-// The driver handle comes before the state its thread runs against, so the thread is joined
-// while the handle still stands.
-device-io-state-impl ::= [
-    "KinovaGen3": "device-io-state-KinovaGen3",
-    "KinovaGen3-2F85": "device-io-state-KinovaGen3-2F85",
-    "Robotiq2F85": "device-io-state-Robotiq2F85",
-    "RobotiqFT300s": "device-io-state-RobotiqFT300s",
-    default: "device-nothing"
-]
-
-// Modbus at 115200 baud misses a cycle: the device has its own thread, the loop only the handoffs
-device-io-state-Robotiq2F85(solver, device) ::= <<
-    motion_spec::config::Serial cfg_gripper_<solver.runtime.id>;
-    robif2b_robotiq_gripper_nbx gripper_<solver.runtime.id>{};
-    serial_gripper_io gripper_<solver.runtime.id>_io{};
-    bool gripper_<solver.runtime.id>_configured = false;
-    double gripper_<solver.runtime.id>_cmd = 0.0;
-    double gripper_<solver.runtime.id>_pos_rad = 0.0;
-    double gripper_<solver.runtime.id>_vel_rads = 0.0;
->>
-
-device-io-state-RobotiqFT300s(solver, device) ::= <<
-    motion_spec::config::Serial cfg_ft_<device.drives>;
-    robif2b_robotiq_ft_sensor_nbx ft_<device.drives>_driver{};
-    ft_sensor_io ft_<device.drives>_io{};
-    bool ft_<device.drives>_configured = false;
->>
-
-device-state-init-Robotiq2F85(solver, device) ::= <<
-    robot.gripper_<solver.runtime.id>_io.state.speed_cmd = motion_spec::config::gripper_pct_byte(robot.config, "<device.config_key>", "gripper_speed_pct");
-    robot.gripper_<solver.runtime.id>_io.state.force_cmd = motion_spec::config::gripper_pct_byte(robot.config, "<device.config_key>", "gripper_force_pct");
-    robot.gripper_<solver.runtime.id>_io.stale.limit = motion_spec::io::stale_after_cycles(
-        motion_spec::config::stale_after_ms(robot.config, "<device.config_key>"),
-        motion_spec::runtime::kControlPeriodS);
->>
-
-device-state-init-RobotiqFT300s(solver, device) ::= <<
-    robot.ft_<device.drives>_io.stale.limit = motion_spec::io::stale_after_cycles(
-        motion_spec::config::stale_after_ms(robot.config, "<device.config_key>"),
-        motion_spec::runtime::kControlPeriodS);
-    robot.ft_<device.drives>_io.stale.invalid_limit = motion_spec::io::stale_after_cycles(
-        motion_spec::config::invalid_after_ms(robot.config, "<device.config_key>"),
-        motion_spec::runtime::kControlPeriodS);
->>
-
-// a gripper on the arm's interconnect is wired by the arm's rule set
-device-init(solver, device) ::= <<
-<({device-init-<device.kind>})(solver, device)>
->>
-
-device-configure(solver, device) ::= <<
-<({device-configure-<device.kind>})(solver, device)>
->>
-
-// lifts the connect-time reading into the ports: no command, no extra bus transaction
-device-prime(solver, device) ::= <<
-<({<device-prime-impl.(device.kind)>})(solver, device)>
->>
-
-device-prime-impl ::= [
-    "Robotiq2F85": "device-prime-Robotiq2F85",
-    default: "device-nothing"
-]
-
-device-update(solver, device) ::= <<
-<({device-update-<device.kind>})(solver, device)>
->>
-
-device-shutdown(solver, device) ::= <<
-<({device-shutdown-<device.kind>})(solver, device)>
->>
-
-// 2F-85 driver joint travel, fully open to fully closed [rad]
-gripper-travel-Robotiq2F85() ::= "0.8"
-
-device-init-Robotiq2F85(solver, device) ::= <<
-<if(solver.runtime.owner)>    robot.cfg_gripper_<solver.runtime.id> = motion_spec::config::serial(robot.config, "<device.config_key>");
-    robot.gripper_<solver.runtime.id>.serial.port = robot.cfg_gripper_<solver.runtime.id>.port.c_str();
-    robot.gripper_<solver.runtime.id>.serial.baudrate = robot.cfg_gripper_<solver.runtime.id>.baudrate;
-    robot.gripper_<solver.runtime.id>.serial.timeout_ms = robot.cfg_gripper_<solver.runtime.id>.timeout_ms;
-    robot.gripper_<solver.runtime.id>.serial.slave_address = robot.cfg_gripper_<solver.runtime.id>.slave_address;
-    robot.gripper_<solver.runtime.id>.position_msr = &robot.gripper_<solver.runtime.id>_io.state.position_msr;
-    robot.gripper_<solver.runtime.id>.current_msr = &robot.gripper_<solver.runtime.id>_io.state.current_msr;
-    robot.gripper_<solver.runtime.id>.is_gripper_moving = &robot.gripper_<solver.runtime.id>_io.state.is_moving;
-    robot.gripper_<solver.runtime.id>.obj_detection_status = &robot.gripper_<solver.runtime.id>_io.state.obj_status;
-    robot.gripper_<solver.runtime.id>.gripper_status = &robot.gripper_<solver.runtime.id>_io.state.status;
-    robot.gripper_<solver.runtime.id>.position_cmd = &robot.gripper_<solver.runtime.id>_io.state.position_cmd;
-    robot.gripper_<solver.runtime.id>.speed_cmd = &robot.gripper_<solver.runtime.id>_io.state.speed_cmd;
-    robot.gripper_<solver.runtime.id>.force_cmd = &robot.gripper_<solver.runtime.id>_io.state.force_cmd;
-    robot.gripper_<solver.runtime.id>.error = &robot.gripper_<solver.runtime.id>_io.state.error;
-    robot.gripper_<solver.runtime.id>.success = &robot.gripper_<solver.runtime.id>_io.state.success;
-<endif>
->>
-
-device-init-RobotiqFT300s(solver, device) ::= <<
-<if(solver.runtime.owner)>    robot.cfg_ft_<device.drives> = motion_spec::config::serial(robot.config, "<device.config_key>");
-    robot.ft_<device.drives>_driver.serial.port = robot.cfg_ft_<device.drives>.port.c_str();
-    robot.ft_<device.drives>_driver.serial.baudrate = robot.cfg_ft_<device.drives>.baudrate;
-    robot.ft_<device.drives>_driver.serial.timeout_ms = robot.cfg_ft_<device.drives>.timeout_ms;
-    robot.ft_<device.drives>_driver.serial.slave_address = robot.cfg_ft_<device.drives>.slave_address;
-    robot.ft_<device.drives>_driver.force_msr = &robot.ft_<device.drives>_io.state.force[0];
-    robot.ft_<device.drives>_driver.force_offset = &robot.ft_<device.drives>_io.state.force_offset[0];
-    robot.ft_<device.drives>_driver.moment_msr = &robot.ft_<device.drives>_io.state.moment[0];
-    robot.ft_<device.drives>_driver.moment_offset = &robot.ft_<device.drives>_io.state.moment_offset[0];
-    robot.ft_<device.drives>_driver.success = &robot.ft_<device.drives>_io.state.success;
-<endif>
->>
-
-// a driver that cannot connect must not reach the loop: the first solve would price a stale pose
-device-disconnected(config_key) ::= <<
-    std::cerr \<\< "[run] device '<config_key>' disconnected" \<\< std::endl;
->>
-
-device-configure-check(handle, config_key) ::= <<
-    if (!<handle>.success) {
-        std::cerr \<\< "[run] device '<config_key>' failed to configure\n";
-        return false;
-    \}
->>
-
-device-configure-Robotiq2F85(solver, device) ::= <<
-    robif2b_robotiq_gripper_configure(&robot.gripper_<solver.runtime.id>);
-<device-configure-check({robot.gripper_<solver.runtime.id>_io.state}, device.config_key)>
-    robot.gripper_<solver.runtime.id>_configured = true;
-    robot.gripper_<solver.runtime.id>_io.start(robot.gripper_<solver.runtime.id>);
->>
-
-device-configure-RobotiqFT300s(solver, device) ::= <<
-    robif2b_robotiq_ft_configure(&robot.ft_<device.drives>_driver);
-    if (!robot.ft_<device.drives>_io.state.success) {
-        std::cerr \<\< "[run] device '<device.config_key>' failed to configure\n";
-    \} else {
-        robot.ft_<device.drives>_configured = true;
-        robot.ft_<device.drives>_io.start(
-            robot.ft_<device.drives>_driver,
-            motion_spec::config::ft_poll_interval_ms(robot.config, "<device.config_key>"));
-    \}
->>
-
-// seed position and command from where the gripper is, so the first cycle opens nothing held
-// waits for the thread's first transaction, within the loop's staleness bound
-device-prime-Robotiq2F85(solver, device) ::= <<
-    const auto gripper_<solver.runtime.id>_first = robot.gripper_<solver.runtime.id>_io.sample.await(
-        motion_spec::config::stale_after_ms(robot.config, "<device.config_key>"));
-    if (gripper_<solver.runtime.id>_first.seq == 0) {
-        std::cerr \<\< "[run] device '<device.config_key>' completed no transaction\n";
-        return false;
-    \}
-    robot.gripper_<solver.runtime.id>_pos_rad =
-        <gripper-travel-Robotiq2F85()> * (gripper_<solver.runtime.id>_first.value.position_msr / 255.0);
-    robot.gripper_<solver.runtime.id>_cmd = robot.gripper_<solver.runtime.id>_pos_rad;
->>
-
-// no bus transaction: hand over the scaled command, read the thread's last reading
-device-update-Robotiq2F85(solver, device) ::= <<
-        robot.gripper_<solver.runtime.id>_io.wire_cmd = static_cast\<std::uint8_t\>(std::lround(
-            255.0 * motion_spec::runtime::gripper_closed_fraction(
-                robot.gripper_<solver.runtime.id>_cmd, <gripper-travel-Robotiq2F85()>)));
-        const auto gripper_<solver.runtime.id>_msr = robot.gripper_<solver.runtime.id>_io.sample.read();
-        motion_spec::io::require_fresh(robot.gripper_<solver.runtime.id>_io.stale, gripper_<solver.runtime.id>_msr.seq, gripper_<solver.runtime.id>_msr.value.success, true, "<device.config_key>");
-        robot.gripper_<solver.runtime.id>_pos_rad =
-            <gripper-travel-Robotiq2F85()> * (gripper_<solver.runtime.id>_msr.value.position_msr / 255.0);
-        robot.gripper_<solver.runtime.id>_vel_rads =
-            <gripper-travel-Robotiq2F85()> * (gripper_<solver.runtime.id>_msr.value.velocity_counts_per_s / 255.0);
->>
-
-device-update-RobotiqFT300s(solver, device) ::= <<
-        const auto ft_<device.drives>_msr = robot.ft_<device.drives>_io.sample.read();
-        // The FT wrench is a world observation: annotate_runtime puts it in world_output, so
-        // world-state-block reads and tares it once per tick, in every state, whether or not
-        // the active motion consumes ext_force. A thread that stops advancing therefore
-        // freezes the tare and every consumer downstream of it, in any state -- so freshness
-        // is required for the whole run, not per motion.
-        motion_spec::io::require_fresh(
-            robot.ft_<device.drives>_io.stale,
-            ft_<device.drives>_msr.seq,
-            ft_<device.drives>_msr.value.success,
-            true,
-            "<device.config_key>");
->>
-
-// A device that only measures, or that holds by itself, has nothing to stop: its thread and its
-// connection go in device-shutdown.
-device-deactivate-impl ::= [
-    "KinovaGen3": "device-deactivate-KinovaGen3",
-    "KinovaGen3-2F85": "device-deactivate-KinovaGen3",
-    default: "device-nothing"
-]
-
-// Join before the driver goes: a thread must not reach a connection that has been torn down.
-device-shutdown-Robotiq2F85(solver, device) ::= <<
-    if (robot.gripper_<solver.runtime.id>_configured) {
-        robot.gripper_<solver.runtime.id>_io.stop();
-        robif2b_robotiq_gripper_shutdown(&robot.gripper_<solver.runtime.id>);
-    <device-disconnected(device.config_key)>
-    \}
->>
-
-device-shutdown-RobotiqFT300s(solver, device) ::= <<
-    if (robot.ft_<device.drives>_configured) {
-        robot.ft_<device.drives>_io.stop();
-        robif2b_robotiq_ft_shutdown(&robot.ft_<device.drives>_driver);
-    <device-disconnected(device.config_key)>
-    \}
 >>
 
 robot-chain-KinovaGen3(solver) ::= <<
@@ -421,16 +194,6 @@ robot-assign-KinovaGen3(solver) ::= <<
     robot.<solver.id> = manipulator_robot{
         .chain = &robot.chain_<solver.runtime.id>,
     };
->>
-
-robot-configure-KinovaGen3(solver) ::= <<
-<if(solver.runtime.owner)><solver.devices:{device | <device-configure(solver, device)>}; separator="\n">
-<endif>
->>
-
-robot-shutdown-KinovaGen3(solver) ::= <<
-<if(solver.runtime.owner)><solver.devices:{device | <device-shutdown(solver, device)>}; separator="\n">
-<endif>
 >>
 
 app-chain-includes(has_serial_chain, resources, ros, cameras) ::= <<
@@ -466,13 +229,15 @@ world-configure(resources, scene, config_path, ros) ::= <<
 <endif>
 >>
 
-// Primed only once every device is up.
+// A chain's first device is its arm. Arms start last, so no other device can fail to start while
+// one is live, and stop first.
 world-activate(resources) ::= <<
 <if(resources.by_kind.mobile_base)>
 <base-activate()>
 <endif>
-<resources.by_kind.serial_chain:{solver | <robot-configure(solver)>}; separator="">
-<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><solver.devices:{device | <device-prime(solver, device)>}; separator=""><endif>}; separator="">
+<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><reverse(solver.devices):{device | <device-configure(solver, device)><\n>}; separator=""><endif>}; separator="">
+<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><reverse(rest(solver.devices)):{device | <device-activate(solver, device)><\n>}; separator=""><endif>}; separator="">
+<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><device-activate(solver, first(solver.devices))><\n><endif>}; separator="">
 >>
 
 // Nothing resets a real robot.
@@ -491,7 +256,7 @@ world-time() ::= "motion_spec::runtime::monotonic_time_s()"
 world-advance(resources, perturbations, scene) ::= <<
 <if(resources.by_kind.serial_chain)>
     if (!motion_spec::runtime::stop_requested()) {
-<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><solver.devices:{device | <device-update(solver, device)>
+<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><solver.devices:{device | <device-exchange(solver, device)>
 }; separator=""><endif>}; separator="">
     \}
 <endif>
@@ -503,7 +268,8 @@ world-wait(control_period_ns) ::= <<
 >>
 
 world-deactivate(resources) ::= <<
-<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><solver.devices:{device | <({<device-deactivate-impl.(device.kind)>})(solver, device)>}; separator=""><endif>}; separator="">
+<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><device-deactivate(solver, first(solver.devices))><\n><endif>}; separator="">
+<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><rest(solver.devices):{device | <device-deactivate(solver, device)><\n>}; separator=""><endif>}; separator="">
 <if(resources.by_kind.mobile_base)>
 <base-deactivate()>
 <endif>
@@ -515,7 +281,7 @@ device-telemetry-sample-impl ::= [
 ]
 
 device-telemetry-sample-RobotiqFT300s(solver, device) ::= <<
-        { const auto health = robot.ft_<device.drives>_io.sample.read(); _telemetry.device_sample(<device.health_index>, health.seq, health.value.success); \}
+        _telemetry.device_sample(<device.health_index>, robot.ft_<device.drives>.seq, robot.ft_<device.drives>.valid);
 >>
 
 app-chain-telemetry-sample(serial_chain_solvers) ::= <<
@@ -523,18 +289,10 @@ app-chain-telemetry-sample(serial_chain_solvers) ::= <<
 >>
 
 world-cleanup(resources, scene) ::= <<
-<resources.by_kind.serial_chain:{solver | <robot-shutdown(solver)>}; separator="">
+<resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><solver.devices:{device | <device-cleanup(solver, device)><\n>}; separator=""><endif>}; separator="">
 <if(resources.by_kind.mobile_base)>
 <base-cleanup()>
 <endif>
->>
-
-cmake-device-link-Robotiq2F85() ::= <<
-    robif2b::robotiq_gripper
->>
-
-cmake-device-link-RobotiqFT300s() ::= <<
-    robif2b::robotiq_ft_sensor
 >>
 
 app-chain-loop-reset(serial_chain_solvers, fsm) ::= ""
@@ -552,117 +310,42 @@ inline void require_driver(bool ok, std::string_view device) {
     request_stop(0);
 \}
 
-<if(resources.device_kinds.("Robotiq2F85"))>
-// A commanded gripper joint position as a fraction of the device's travel: 0 fully open, 1
-// fully closed. Clamped, because a controller may overshoot the authored range and no device
-// takes a command outside its stroke -- and on this path an out-of-range value closes a real
-// gripper on whatever is between its fingers.
-inline double gripper_closed_fraction(double joint_position, double travel) {
-    if (!(travel > 0.0)) {
-        throw std::runtime_error("gripper travel must be positive");
-    }
-    return std::clamp(joint_position / travel, 0.0, 1.0);
-}
-
-<endif>
 >>
 
 config-connections(resources) ::= <<
-<if(resources.device_kinds.("KinovaGen3"))>
+<resources.devices:{device |
 
-<config-device(resources.device_kinds.("KinovaGen3").config)>
-<elseif(resources.device_kinds.("KinovaGen3-2F85"))>
-
-<config-device(resources.device_kinds.("KinovaGen3-2F85").config)>
-<endif>
-<if(resources.device_kinds.("Robotiq2F85") || resources.device_kinds.("RobotiqFT300s"))>
-
-<config-serial()>
-<endif>
-<if(resources.device_kinds.("KinovaGen3-2F85") || resources.device_kinds.("Robotiq2F85"))>
-
-<config-gripper-pct()>
-<endif>
-<if(resources.device_kinds.("KinovaGen3-2F85"))>
-
-<config-gripper-velocity-window()>
-<endif>
-<if(resources.device_kinds.("Robotiq2F85"))>
-
-<config-gripper-pct-byte()>
-<endif>
+<config-device(device.config)>}; separator="\n">
 >>
 
-config-field-type ::= ["str": "std::string", "int": "int"]
+config-field-type ::= ["str": "std::string", "int": "int", "float": "double"]
 config-field-reader ::= ["str": "required_string", "int": "required_int"]
 
-// FIELDS are the device's config dataclass in backends/device.py.
-config-device(fields) ::= <<
-struct Device {
-    <fields:{field | <config-field-type.(field.type)> <field.name>{\};}; separator="\n">
+// CONFIG is the device's config dataclass in backends/device.py.
+config-device(config) ::= <<
+struct <config.name> {
+    <config.fields:{field | <config-field-type.(field.type)> <field.name>{<field.default>\};}; separator="\n">
 };
 
-inline Device device(const toml::table &config, const std::string &key) {
+inline void read(const toml::table &config, const std::string &key, <config.name> &out) {
     const toml::table &entry = section(config, key);
-    Device out;
-    <fields:{field | out.<field.name> = <config-field-reader.(field.type)>(entry, "<field.name>", key);}; separator="\n">
-    return out;
+    <config.fields:config-field-read(); separator="\n">
 \}
 >>
 
-config-serial() ::= <<
-struct Serial {
-    std::string port;
-    int baudrate = 0;
-    double timeout_ms = 0.0;
-    int slave_address = 0;
-};
-
-inline Serial serial(const toml::table &config, const std::string &key) {
-    const toml::table &entry = section(config, key);
-    Serial out;
-    out.port = required_string(entry, "port", key);
-    out.baudrate = required_int(entry, "baudrate", key);
-    // Milliseconds, as the name says: a device that answers a request waits for the answer,
-    // one that streams waits for the next frame, and both fail the read when it does not come.
-    out.timeout_ms = entry["timeout_ms"].value_or(1000.0);
-    out.slave_address = required_int(entry, "slave_address", key);
-    return out;
-\}
->>
-
-config-gripper-pct() ::= <<
-// How hard and how fast a gripper closes, as a percentage of the device's own limits. The model
-// commands position; speed and force are the deployment's to state, since they are a property of
-// the hardware and what it may touch. Optional: 50 % is mid-range on every supported gripper --
-// fast enough to keep up with a motion, soft enough not to crush.
-inline double gripper_pct(const toml::table &config, const std::string &key,
-                          const std::string &field) {
-    const double value = section(config, key)[field].value_or(50.0);
-    if (value \< 0.0 || value > 100.0) {
-        throw std::runtime_error("robot config [" + key + "] has '" + field + "' outside 0-100");
-    \}
-    return value;
-\}
->>
-
-config-gripper-velocity-window() ::= <<
-// How far back the gripper's velocity is measured from. Optional: over 100 ms one count of the
-// 2F-85's position is 0.03 rad/s, well under its slowest 0.19 rad/s, for 50 ms of delay.
-inline double gripper_velocity_window_ms(const toml::table &config, const std::string &key) {
-    const double value = section(config, key)["gripper_velocity_window_ms"].value_or(100.0);
-    if (!(value > 0.0)) {
-        throw std::runtime_error("robot config [" + key +
-                                 "] has 'gripper_velocity_window_ms' not above zero");
-    \}
-    return value;
-\}
->>
-
-config-gripper-pct-byte() ::= <<
-// The same percentage for a device that counts 0-255 instead.
-inline uint8_t gripper_pct_byte(const toml::table &config, const std::string &key,
-                                const std::string &field) {
-    return static_cast\<uint8_t\>(gripper_pct(config, key, field) * 255.0 / 100.0 + 0.5);
-\}
+config-field-read(field) ::= <<
+<if(field.default)>
+out.<field.name> = entry["<field.name>"].value_or(out.<field.name>);
+<else>
+out.<field.name> = <config-field-reader.(field.type)>(entry, "<field.name>", key);
+<endif>
+<if(field.min)>
+if (!(out.<field.name> >= <field.min>)) throw std::runtime_error("robot config [" + key + "] has '<field.name>' below <field.min>");
+<endif>
+<if(field.max)>
+if (!(out.<field.name> \<= <field.max>)) throw std::runtime_error("robot config [" + key + "] has '<field.name>' above <field.max>");
+<endif>
+<if(field.above)>
+if (!(out.<field.name> > <field.above>)) throw std::runtime_error("robot config [" + key + "] has '<field.name>' not above <field.above>");
+<endif>
 >>

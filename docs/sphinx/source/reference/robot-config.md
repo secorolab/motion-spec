@@ -152,8 +152,15 @@ gripper_speed_pct = 50
   `bias_samples` (200), `bias_max_drift` (1.0 N), `stale_after_ms` (100),
   `invalid_after_ms` (0), `poll_interval_ms` (10).
 
+A run connects to every device first, then starts the sensor, the gripper and
+last the arm. A device that does not connect, or gives no valid reading within
+`stale_after_ms`, ends the start.
+
 A device section on hardware must not contain `home`: a real arm starts where
 it is.
 
-The keys are read by `rdf_parser/deployment.py`, `templates/entry/build.stg`,
-`templates/entry/config_check.stg` and the backend templates.
+A device's keys, defaults and limits are its config dataclass in
+`backends/device.py`; `bias_samples` and `bias_max_drift` are read by
+`templates/entry/build.stg`, in simulation too. The other keys are read by
+`rdf_parser/deployment.py`, `templates/entry/build.stg` and
+`templates/entry/config_check.stg`.

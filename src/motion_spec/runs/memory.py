@@ -27,9 +27,6 @@ from pathlib import Path
 from rdflib import Literal, Namespace, URIRef
 from rdflib.namespace import DCTERMS, PROV, RDF, TIME
 
-# a trigger's kind: the only one the generated program writes
-TRIGGER_EVENT = 1
-
 
 def build_memory(run_dir: Path) -> None:
     """Map RUN_DIR's frame log onto the authored elements, as a bundle of the run's own document
@@ -71,7 +68,7 @@ def build_memory(run_dir: Path) -> None:
         log_entity, log = recorded_log
         model = generation_model(generation / "generated")
         # the process the run was delegated to carried out every phase
-        process = run_process(record, run) or run
+        process = run_process(record, run)
         header = (contract := frame_log_pb.read_contract(log)).header
         occurrences = scan_occurrences(log, contract)
 
@@ -154,8 +151,7 @@ def build_memory(run_dir: Path) -> None:
             (node, Literal(json.dumps(section), datatype=RDF.JSON))
             for node, (_key, section) in config_poses(model, platform_config(model)).items()
         ]
-        used_before = len(list(bundle.objects(run, PROV.used)))
-        for index, (quantity, value) in enumerate(in_effect, start=used_before):
+        for index, (quantity, value) in enumerate(in_effect):
             node = of_run[f"value-{index}"]
             add_entity(bundle, node)
             bundle.add((node, DCTERMS.isPartOf, run))
@@ -197,9 +193,7 @@ def scan_occurrences(log: Path, contract) -> dict:
                 goal_was, monitor_was = {}, {}
             phase = len(phases) - 1
             firings += [
-                {"event": trigger.idx, "phase": phase, "t": trigger.t}
-                for trigger in frame.triggers
-                if trigger.kind == TRIGGER_EVENT
+                {"event": trigger.idx, "phase": phase, "t": trigger.t} for trigger in frame.triggers
             ]
             # the tick a state is entered still samples the motion it leaves
             if frame.active_motion < 0 or frame.active_motion != runs_in.get(frame.fsm_state):

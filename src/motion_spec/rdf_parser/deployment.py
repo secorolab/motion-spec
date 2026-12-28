@@ -254,12 +254,12 @@ def agent_home_positions(platform: dict, serial_chains, config: dict) -> dict:
         ConstraintViolation: a simulated platform declares no config, or the config states no home
             for an agent the model drives.
     """
-    if not platform.get("simulated"):
+    if not platform["simulated"]:
         return {}
     owners = [solver for solver in serial_chains if solver.runtime.owner]
     if not owners:
         return {}
-    if not platform.get("config"):
+    if not platform["config"]:
         raise ConstraintViolation(
             "platform",
             'A simulated platform must declare `config: "<file>.toml"` in its exec-context, '
@@ -330,7 +330,7 @@ def config_poses(model, config: dict) -> dict:
 ROS_JOINT_STATES_KEY = "ros.joint_states"
 
 
-def ros_joint_states(platform: dict, config: dict, serial_chains) -> dict | None:
+def ros_joint_states(config: dict, serial_chains) -> dict | None:
     """The joint-state publisher the deployment asked for: the config key its topic and rate are
     read from at runtime, and per joint the data values one message reports.
 
@@ -386,7 +386,7 @@ def ros_clock(platform: dict, config: dict) -> dict | None:
     """
     if "clock" not in (config.get("ros") or {}):
         return None
-    if not platform.get("simulated", False):
+    if not platform["simulated"]:
         raise ConstraintViolation(
             "platform",
             f"[{ROS_CLOCK_KEY}] publishes the simulation clock, and this platform is not a "
@@ -411,7 +411,7 @@ def frames_placed_by_camera(model, camera_frame: URIRef) -> list[URIRef]:
 
 
 def ros_tf(
-    model, platform: dict, config: dict, serial_chains, cameras, world_index: dict, ports: dict
+    model, config: dict, serial_chains, cameras, world_index: dict, ports: dict
 ) -> dict | None:
     """The tf publisher the deployment asked for: the config key its topic and rate are read
     from at run time, the anchor segment the forest hangs from, the segments the run observes

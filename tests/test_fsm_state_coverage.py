@@ -12,10 +12,8 @@ NS = "https://example.org/fsm/"
 
 SEEN_MONITOR = EdgeMonitor(
     id="mon",
-    monitor_type="EdgeTriggeredMonitor",
     error=None,
     event="e_seen",
-    event_idx=None,
     event_uri=f"{NS}E_SEEN",
     event_name="E_SEEN",
     fallback_motion="hold",

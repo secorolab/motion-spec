@@ -1,28 +1,14 @@
 # SPDX-License-Identifier: MPL-2.0
 # SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de)
-"""Evaluators, controllers and monitors.
-
-`StateField` lives here rather than in `rdf_parser/constraint_handler.py`: that module is the
-only one that *derives* a controller, and a derivation exports tables that `communication.py`
-renders. `StateField` is the row type of one such table (`CONTROLLER_STATE_FIELDS`, which stays
-in `constraint_handler.py`), not the table itself and not a derivation -- a future controller DSL
-replaces the table and the derivation, with no reason to redefine the row type.
-"""
+"""Evaluators, controllers and monitors."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import Enum
 
 from motion_spec.classes.constraints import Constraint
 from motion_spec.classes.dynamics import Saturation
 from motion_spec.classes.qudt import Quantity
-
-
-class EvaluatorType(str, Enum):
-    """The kind of a constraint evaluator: every evaluator computes its constraint's error."""
-
-    ErrorEvaluator = "ErrorEvaluator"
 
 
 @dataclass
@@ -30,7 +16,6 @@ class ConstraintEvaluator:
     """Evaluates a constraint into an error signal (or an elapsed-timing predicate)."""
 
     id: str
-    type_: EvaluatorType
     constraint: Constraint
     error: Quantity | None
     # unset falls back to the global tolerance
@@ -100,7 +85,6 @@ class Monitor:
     """What every monitor carries: the constraints it watches, its band, and what it publishes."""
 
     id: str
-    monitor_type: str
     error: Quantity | None
     tolerance: Quantity | None = None
     group_constraint_ids: list[str] = field(default_factory=list)
@@ -109,7 +93,6 @@ class Monitor:
     constraint_ids: list[str] = field(default_factory=list)
     constraint_uris: list[str] = field(default_factory=list)
     group_any: bool = field(default=False)
-    has_active: bool = False
     active_terms: list = field(default_factory=list)
     active_any: bool = False
     ros: RosPublication | None = None
@@ -134,7 +117,6 @@ class EdgeMonitor(Monitor):
     """A monitor that fires an FSM event on a rising edge of its constraint."""
 
     event: str | None
-    event_idx: int | None
     is_edge_triggered: bool = True
     is_until_aggregate: bool = field(default=False)
     is_when_aggregate: bool = field(default=False)
@@ -199,7 +181,6 @@ class RosGoalAnswer:
     from its clock and its scenario parameter.
     """
 
-    outcome: str
     method: str
     result_cpp_type: str
     fields: list[dict] = field(default_factory=list)
@@ -212,9 +193,9 @@ class RosGoalAnswer:
 class Perturbation:
     """A disturbance the simulator applies to one body while a state is active.
 
-    `wrench_id` is what the authored magnitude and direction compose to, stated in the frame the
-    direction is seen by; `applied_id` is that wrench rotated into the world frame the simulator's
-    applied-force slots are read in, and is what the frame log records. `active_id` says whether
+    `wrench_id` is what the authored magnitude and direction compose to, in the world frame the
+    simulator's applied-force slots are read in; `applied_id` is that wrench while the window is
+    open, and is what the frame log records. `active_id` says whether
     the window was open on the cycle the log recorded.
     """
 

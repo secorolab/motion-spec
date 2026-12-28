@@ -25,15 +25,15 @@ TABLE_EDGE_REACH = (
 )
 
 
-@pytest.fixture
-def interaction_ir(tmp_path: Path) -> dict:
+@pytest.fixture(scope="module")
+def interaction_ir() -> dict:
     """The force-interaction model: admittance, arc re-entry, until groups."""
     loaded = load_model(ARC)
     return generate_ir(loaded.model, loaded.fsm)[0]
 
 
-@pytest.fixture
-def geometric_operators_ir(tmp_path: Path) -> dict:
+@pytest.fixture(scope="module")
+def geometric_operators_ir() -> dict:
     """A table-edge reach over Table II of Borghesan et al., "Introducing Geometric Constraint
     Expressions Into Robot Constrained Motion Specification and Control", IEEE RA-L 1(2), 2016."""
     loaded = load_model(TABLE_EDGE_REACH)

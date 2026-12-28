@@ -1,9 +1,6 @@
 __pycache__/
 
 build/
-.stst/
-generated/
-/runs/
 docs/_build/
 docs/sphinx/source/_static/dsl-paths/
 

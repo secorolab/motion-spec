@@ -19,7 +19,6 @@ robot_header(configuration, resources, composition, computation, coordination, c
 #include "robot_config.hpp"
 
 #include \<cstdint\>
-#include \<limits\>
 #include \<memory\>
 <if(communication.ros)>
 <ros-includes(communication.ros)>
@@ -29,12 +28,11 @@ robot_header(configuration, resources, composition, computation, coordination, c
 #include \<kdl/chain.hpp\>
 #include \<kdl/jacobian.hpp\>
 #include \<kdl/jntarray.hpp\>
-#include \<kdl/chainfksolverpos_recursive.hpp\>
-#include \<kdl/chainfksolvervel_recursive.hpp\>
 <if(computation.uses.("SolverACHD"))>
 #include \<kdl/chainhdsolver_vereshchagin.hpp\>
 <endif>
 <if(computation.uses.("SolverIPK"))>
+#include \<kdl/chainfksolverpos_recursive.hpp\>
 #include \<kdl/chainiksolverpos_lma.hpp\>
 #include \<kdl/chaindynparam.hpp\>
 <endif>
@@ -43,8 +41,10 @@ robot_header(configuration, resources, composition, computation, coordination, c
 #include \<kdl/chainiksolvervel_pinv_nso.hpp\>
 #include \<kdl/chainiksolvervel_wdls.hpp\>
 <endif>
+#include \<kdl/chainidsolver_recursive_newton_euler.hpp\>
+#include \<kdl/chainexternalwrenchestimator.hpp\>
 #include \<kdl/chainjnttojacsolver.hpp\>
-<solver-rnea-include()>
+#include \<kdl/chainjnttojacdotsolver.hpp\>
 <endif>
 <if(resources.world_model)>
 <resources.world_trees:{tree |#include "headers/<tree.header>"}; separator="\n">
@@ -64,19 +64,27 @@ robot_header(configuration, resources, composition, computation, coordination, c
 <endif>
 <if(resources.by_kind.serial_chain)>
 
-<robot-state-struct(first(resources.by_kind.serial_chain))>
-
-<robot-manipulator-struct(first(resources.by_kind.serial_chain))>
+struct manipulator_robot {
+<robot-manipulator-members()>
+    KDL::Chain *chain = nullptr;
+    // Where this chain's endpoints sit in the one world model. Per instance, though the struct
+    // type is shared: two arms sliced from one tree end at different segments.
+    int world_root = -1;
+    int world_tip = -1;
+    // This chain's root, inverted, for the cycle the world was last updated for. Held here
+    // rather than in a motion's state: it is a fact about the world, and the loop computes it
+    // whether or not a motion that reads it is running.
+    KDL::Frame world_to_root = KDL::Frame::Identity();
+};
 
 <resources.by_kind.serial_chain:{solver | <solver-state-struct(solver)>}; separator="\n\n">
 
 // One connector per physical variable of a chain joint, bound once at startup to the address its
-// resource owner already reads or writes. `seq` is the provider's write count where it keeps one.
+// resource owner already reads or writes.
 struct world_ports {
     const double *position = nullptr;
     const double *velocity = nullptr;
     const double *effort = nullptr;
-    const std::uint64_t *seq = nullptr;
     double *effort_cmd = nullptr;
     double *position_cmd = nullptr;
 };
@@ -211,6 +219,7 @@ inline void wait_world([[maybe_unused]] const robot_io &robot, timespec &next_ti
 
 // What a backend with no devices of its own leaves empty.
 backend-functions(resources, configuration, scene, ros) ::= ""
+robot-manipulator-members() ::= ""
 
 // Every distinct scene tree, built once, into the one world model. A tree several robots share
 // is still one tree, and a tree no serial-chain solver commands is still part of the world.

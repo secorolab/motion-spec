@@ -41,7 +41,7 @@ solver-init-extra-ACHD(solver) ::= <<
 >>
 
 solver-run-finalize(solver, motion_driver) ::= <<
-<if(motion_driver.has_cartesian_force)>
+<if(motion_driver.cartesian_force)>
     KDL::SetToZero(robot.<solver.id>_state.tau_fext);
     for (int i = 0; i \< robot.<solver.id>_state.num_segments; ++i) {
         if (KDL::Equal(robot.<solver.id>_state.f_ext[i], KDL::Wrench::Zero())) {
@@ -63,56 +63,18 @@ solver-run-finalize(solver, motion_driver) ::= <<
 estimator-tau(solver) ::= "-*robot.ports_<solver.runtime.id>[i].effort"
 joint-effort(solver, index) ::= "-*robot.ports_<solver.runtime.id>[<index>].effort"
 
-robot-driver-include(solver, resources) ::= <<
-<({robot-driver-include-<solver.hardware.model>})(solver, resources)>
->>
-robot-state-struct(solver) ::= <<
-<({robot-state-struct-<solver.hardware.model>})(solver)>
->>
-robot-manipulator-struct(solver) ::= <<
-<({robot-manipulator-struct-<solver.hardware.model>})(solver)>
->>
-robot-state-init(solver) ::= <<
-<({robot-state-init-<solver.hardware.model>})(solver)>
->>
-robot-chain(solver) ::= <<
-<({robot-chain-<solver.hardware.model>})(solver)>
->>
-robot-assign(solver) ::= <<
-<({robot-assign-<solver.hardware.model>})(solver)>
->>
-robot-io-members(solver) ::= <<
-<({robot-io-members-<solver.hardware.model>})(solver)>
->>
-
 // What each driven chain's runtime holds for the run: its devices.
 backend-io-members(resources, scene, ros) ::= <<
 <resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><robot-io-members(solver)><endif>}; separator="">
 >>
 
-robot-driver-include-KinovaGen3(solver, resources) ::= <<
+robot-driver-include(solver, resources) ::= <<
 <resources.devices:{device | #include "<device.header>"}; separator="\n">
 >>
 
-robot-io-members-KinovaGen3(solver) ::= <<
+robot-io-members(solver) ::= <<
     KDL::Chain chain_<solver.runtime.id>{};
 <solver.devices:{device | <device-members(solver, device)><\n>}; separator="">
->>
-
-robot-state-struct-KinovaGen3(solver) ::= <<>>
-
-robot-manipulator-struct-KinovaGen3(solver) ::= <<
-struct manipulator_robot {
-    KDL::Chain *chain = nullptr;
-    // Where this chain's endpoints sit in the one world model. Per instance, though the struct
-    // type is shared: two arms sliced from one tree end at different segments.
-    int world_root = -1;
-    int world_tip = -1;
-    // This chain's root, inverted, for the cycle the world was last updated for. Held here
-    // rather than in a motion's state: it is a fact about the world, and the loop computes it
-    // whether or not a motion that reads it is running.
-    KDL::Frame world_to_root = KDL::Frame::Identity();
-};
 >>
 
 world-chain-port-address(solver, index) ::= <<
@@ -139,7 +101,6 @@ wrench-raw(solver, out) ::= <<
 // A runtime only read has no mode and is held in position.
 kinova-ctrl-mode ::= [
     "torque": "ROBIF2B_CTRL_MODE_FORCE",
-    "position": "ROBIF2B_CTRL_MODE_POSITION",
     default: "ROBIF2B_CTRL_MODE_POSITION"
 ]
 
@@ -148,7 +109,7 @@ runtime-ctrl-mode-type() ::= "enum robif2b_ctrl_mode"
 runtime-ctrl-mode-address(solver) ::= "&robot.kinova_<solver.runtime.id>.ctrl_mode"
 runtime-ctrl-mode(mode) ::= "<kinova-ctrl-mode.(mode)>"
 
-robot-state-init-KinovaGen3(solver) ::= <<
+robot-state-init(solver) ::= <<
 <if(solver.runtime.owner)>    robot.kinova_<solver.runtime.id>.ctrl_mode = <kinova-ctrl-mode.(solver.runtime.command_mode)>;
 <endif>
 >>
@@ -182,7 +143,7 @@ device-io-assign-RobotiqFT300s(solver, device) ::= <<
     robot.ft_<device.drives>_bias_max_drift = motion_spec::config::bias_max_drift(robot.config, "<device.config_key>");
 >>
 
-robot-chain-KinovaGen3(solver) ::= <<
+robot-chain(solver) ::= <<
 <if(solver.runtime.owner)>    if (!<solver.chain.namespace>::make_chain_<solver.chain.name>(world_tree_<solver.chain.tree>, &robot.chain_<solver.runtime.id>)) {
         std::cerr \<\< "make_chain_<solver.chain.name>() failed for runtime <solver.runtime.id>\n";
         return false;
@@ -190,7 +151,7 @@ robot-chain-KinovaGen3(solver) ::= <<
 <endif>
 >>
 
-robot-assign-KinovaGen3(solver) ::= <<
+robot-assign(solver) ::= <<
     robot.<solver.id> = manipulator_robot{
         .chain = &robot.chain_<solver.runtime.id>,
     };
@@ -198,16 +159,7 @@ robot-assign-KinovaGen3(solver) ::= <<
 
 app-chain-includes(has_serial_chain, resources, ros, cameras) ::= <<
 <if(has_serial_chain)>
-#include \<iostream\>
-#include "robot_config.hpp"<endif>
->>
-
-app-args-check() ::= <<
-    if (argc > 1) {
-        std::cerr \<\< "[run] '" \<\< argv[1] \<\< "' is not an option here -- this program drives "
-                  \<\< "hardware and takes none\n";
-        return 1;
-    }
+#include \<iostream\><endif>
 >>
 
 world-configure(resources, scene, config_path, ros) ::= <<

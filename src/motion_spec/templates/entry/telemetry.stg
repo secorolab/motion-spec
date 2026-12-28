@@ -22,9 +22,6 @@ inline constexpr std::size_t kNumTwists = <communication.telemetry_artifacts.fra
 inline constexpr std::size_t kNumWrenches = <communication.telemetry_artifacts.frame_layout.pools.wrenches>;
 inline constexpr std::size_t kFrameSizeBytes = <communication.telemetry_artifacts.frame_layout.frame_size_bytes>;
 inline constexpr const char *kSchemaHash = "<communication.telemetry_artifacts.frame_layout.schema_hash>";
-inline constexpr const char *kFrameLayoutHash = "<communication.telemetry_artifacts.frame_layout.frame_layout_hash>";
-inline constexpr std::int64_t kEndState = <communication.telemetry_artifacts.frame_layout.end_state>;
-inline constexpr std::int64_t kNominalPeriodNs = <communication.telemetry_artifacts.frame_layout.nominal_period_ns>;
 
 // The frame log's first record, serialized at generation time: the message descriptor, every
 // slot's id and IRI, the per-motion gate, the FSM tables and the init-cadence constants. Built
@@ -117,10 +114,6 @@ struct Frame {
     std::int64_t fsm_state;
     std::int64_t active_motion;
     std::int64_t last_event;
-    double state_since_t;
-    std::int64_t state_since_wall_ns;
-    double event_t;
-    std::int64_t event_wall_ns;
     std::int64_t wall_ns;
     std::int64_t period_ns;
     std::int64_t compute_ns;
@@ -284,15 +277,10 @@ private:
 <endif>
 class FrameLogger {
 public:
-    FrameLogger(
-        const std::string &path,
-        const log::FrameLogRecord *sampling = nullptr,
-        std::size_t ring_capacity = 8192)
-        : mask_(ring_capacity - 1) {
+    explicit FrameLogger(const std::string &path, const log::FrameLogRecord *sampling = nullptr) {
         // An empty path is the operator saying "no recording": no ring, no log, no thread.
         if (path.empty()) return;
-        if (ring_capacity == 0 || (ring_capacity & (ring_capacity - 1)) != 0) return;
-        ring_.resize(ring_capacity);
+        ring_.resize(kRingCapacity);
         log_ = std::fopen(path.c_str(), "wb");
         if (!log_) return;
         write_header();
@@ -321,11 +309,11 @@ public:
         if (!running_.load(std::memory_order_relaxed)) return;
         const std::uint64_t head = head_.load(std::memory_order_relaxed);
         const std::uint64_t tail = tail_.load(std::memory_order_acquire);
-        if (head - tail \>= ring_.size()) {
+        if (head - tail \>= kRingCapacity) {
             dropped_.fetch_add(1, std::memory_order_relaxed);
             return;
         \}
-        ring_[head & mask_] = frame;
+        ring_[head % kRingCapacity] = frame;
         head_.store(head + 1, std::memory_order_release);
         accepted_.fetch_add(1, std::memory_order_relaxed);
     \}
@@ -343,7 +331,7 @@ private:
         std::uint64_t tail = tail_.load(std::memory_order_relaxed);
         if (tail == head) return false;
         while (tail != head) {
-            const Frame &frame = ring_[tail & mask_];
+            const Frame &frame = ring_[tail % kRingCapacity];
             write_frame(frame);
             ++tail;
         \}
@@ -387,10 +375,6 @@ private:
         m->set_fsm_state(frame.fsm_state);
         m->set_active_motion(frame.active_motion);
         m->set_last_event(frame.last_event);
-        m->set_state_since_t(frame.state_since_t);
-        m->set_state_since_wall_ns(frame.state_since_wall_ns);
-        m->set_event_t(frame.event_t);
-        m->set_event_wall_ns(frame.event_wall_ns);
         m->set_wall_ns(frame.wall_ns);
         m->set_period_ns(frame.period_ns);
         m->set_compute_ns(frame.compute_ns);
@@ -417,7 +401,7 @@ private:
             auto *s = m->add_devices();
             s->set_seq(frame.devices[i].seq); s->set_success(frame.devices[i].success);
         \}
-        for (std::size_t i = 0; i != kNumTriggers && static_cast\<std::int64_t\>(i) \< frame.trigger_count; ++i) {
+        for (std::int64_t i = 0; i \< frame.trigger_count; ++i) {
             const auto &x = frame.triggers[i];
             auto *s = m->add_triggers();
             s->set_kind(x.kind); s->set_idx(x.idx); s->set_fsm_state(x.fsm_state); s->set_t(x.t); s->set_wall_ns(x.wall_ns);
@@ -462,8 +446,8 @@ private:
         write_record(record_);
     \}
 
+    static constexpr std::size_t kRingCapacity = 8192;
     std::vector\<Frame\> ring_;
-    std::uint64_t mask_ = 0;
     std::FILE *log_ = nullptr;
     log::FrameLogRecord record_;
     std::string payload_;
@@ -522,11 +506,8 @@ public:
         \}
     \}
 
-    // The slot index is declared by the generator, not counted as calls arrive: a constraint's
-    // identity is schema["by_motion"][m]["controllers"][index], which must not depend on how many
-    // samples happened to be emitted before it.
+    // The slot index is the generator's, not a count of calls.
     void constraint_sample(std::size_t index, double error, double output, double measured, double setpoint, bool satisfied) {
-        if (index \>= kNumConstraints) return;
         ControllerSample &slot = scratch_.constraints[index];
         slot.active = 1;
         slot.error = error;
@@ -542,7 +523,6 @@ public:
     \}
 
     void monitor_sample(std::size_t index, double value, bool satisfied) {
-        if (index \>= kNumMonitors) return;
         MonitorSample &slot = scratch_.monitors[index];
         slot.active = 1;
         slot.value = value;
@@ -553,38 +533,33 @@ public:
     \}
 
     void quantity_sample(std::size_t index, double value) {
-        if (index \>= kNumQuantities) return;
         scratch_.quantities[index] = value;
     \}
 
     void device_sample(std::size_t index, std::uint64_t seq, bool success) {
-        if (index \>= kNumDevices) return;
         scratch_.devices[index] = DeviceSlot{seq, success ? 1 : 0};
     \}
 
     void pose_sample(std::size_t index, double px, double py, double pz, double qx, double qy, double qz, double qw) {
-        if (index \>= kNumPoses) return;
         PoseSlot &s = scratch_.poses[index];
         s.active = 1;
         s.px = px; s.py = py; s.pz = pz; s.qx = qx; s.qy = qy; s.qz = qz; s.qw = qw;
     \}
 
     void twist_sample(std::size_t index, double lx, double ly, double lz, double ax, double ay, double az) {
-        if (index \>= kNumTwists) return;
         TwistSlot &s = scratch_.twists[index];
         s.active = 1;
         s.lx = lx; s.ly = ly; s.lz = lz; s.ax = ax; s.ay = ay; s.az = az;
     \}
 
     void wrench_sample(std::size_t index, double fx, double fy, double fz, double tx, double ty, double tz) {
-        if (index \>= kNumWrenches) return;
         WrenchSlot &s = scratch_.wrenches[index];
         s.active = 1;
         s.fx = fx; s.fy = fy; s.fz = fz; s.tx = tx; s.ty = ty; s.tz = tz;
     \}
 
     void event_occurrences(std::int64_t event_count, const int *events, std::size_t capacity) {
-        if (capacity == 0 || event_count \<= last_event_count_) return;
+        if (event_count \<= last_event_count_) return;
         std::int64_t start = last_event_count_;
         const std::int64_t oldest = event_count - static_cast\<std::int64_t\>(capacity);
         if (start \< oldest) start = oldest;
@@ -595,17 +570,13 @@ public:
     \}
 
     void append_event(std::int64_t event_idx) {
-        if (event_idx \< 0 || kNumTriggers == 0) return;
-        const std::int64_t idx = scratch_.trigger_count % static_cast\<std::int64_t\>(kNumTriggers);
         scratch_.last_event = event_idx;
-        scratch_.event_t = scratch_.t;
-        scratch_.event_wall_ns = wall_time_ns();
-        Trigger &trigger = scratch_.triggers[idx];
+        Trigger &trigger = scratch_.triggers[scratch_.trigger_count];
         trigger.kind = 1;
         trigger.idx = event_idx;
         trigger.fsm_state = scratch_.fsm_state;
         trigger.t = scratch_.t;
-        trigger.wall_ns = scratch_.event_wall_ns;
+        trigger.wall_ns = wall_time_ns();
         ++scratch_.trigger_count;
     \}
 
@@ -666,15 +637,14 @@ data-sig(id) ::= <<
 <if(id)>data.<id><else>0.0<endif>
 >>
 
-// The URI rides as a comment, not as an argument: the wire carries the slot index and the schema
-// carries the identity, so a dead runtime parameter would only invite it being trusted.
+// The URI rides as a comment, not as an argument: the wire carries the slot index only.
 telemetry-controller-sample(slot, views) ::= <<
         pub.constraint_sample(<slot.index>, <ctrl-sig(slot.error_signal, views)>, <data-sig(slot.output_signal)>, <ctrl-sig(slot.measured_signal, views)>, <ctrl-sig(slot.setpoint_signal, views)>, motion_spec::runtime::constraint_satisfied(<ctrl-sig(slot.error_signal, views)>, <data-sig(slot.tolerance_signal)>));  // <slot.uri_comment>
 >>
 
 telemetry-monitor-sample(slot) ::= <<
-<if(slot.has_active)>        {
-            const bool active = <if(slot.active_terms)><bool-condition(slot.active_terms, slot.active_any)><else>false<endif>;
+<if(slot.active_terms)>        {
+            const bool active = <bool-condition(slot.active_terms, slot.active_any)>;
             pub.monitor_sample(<slot.index>, active, active);  // <slot.uri_comment>
         \}<else>        pub.monitor_sample(<slot.index>, <if(slot.composite_error)>motion_spec::runtime::constraint_error_value(<data-sig(slot.value_signal)>)<else><data-sig(slot.value_signal)><endif>, motion_spec::runtime::constraint_satisfied(<data-sig(slot.value_signal)>, <data-sig(slot.tolerance_signal)>));  // <slot.uri_comment><endif>
 >>
@@ -719,8 +689,7 @@ telemetry_model_header(communication, computation, composition) ::= <<
 #include \<cstdint\>
 
 namespace motion_spec::telemetry {
-// `state_index` is coordinator context recorded in the frame; `active_motion` is what selects the
-// slots, because a motion is what computes them.
+// `active_motion` selects the slots, because a motion is what computes them.
 inline void sample_model(RunPublisher &pub, int active_motion, algorithm_data &data) {
     static_cast\<void\>(data);
 <communication.telemetry_artifacts.model.quantities:{slot | <telemetry-quantity-sample(slot, computation.views)>}; separator="\n">

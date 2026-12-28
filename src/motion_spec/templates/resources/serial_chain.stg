@@ -6,13 +6,6 @@
 import "../computation/values.stg"
 import "../computation/functions.stg"
 
-solver-rnea-include() ::= <<
-#include \<kdl/chainidsolver_recursive_newton_euler.hpp\>
-#include \<kdl/chainexternalwrenchestimator.hpp\>
-#include \<kdl/chainjnttojacsolver.hpp\>
-#include \<kdl/chainjnttojacdotsolver.hpp\>
->>
-
 solver-state-struct(solver) ::= <<
 struct <solver.id>_solver_state {
     int num_spatial_directions = 0;
@@ -28,10 +21,6 @@ struct <solver.id>_solver_state {
     KDL::Jacobian spatial_directions;
     // The velocity solver's input, filled in place each cycle rather than rebuilt.
     KDL::JntArrayVel q_qd;
-    // This chain's root, as of this cycle's world update: every pose it reports is composed onto
-    // this, so the chain-relative reading is unchanged by where the arm stands in the scene. It
-    // is a member because positional outputs run in `update_motion_*` while alpha directions are
-    // consumed later, in `control_motion_*` of the same dispatch.
 <({<solver-state-algorithm-fields.(solver.algorithm_name)>})(solver)>
 <({<solver-state-extra.(solver.algorithm_name)>})(solver)>
 };
@@ -249,6 +238,7 @@ velocity-ik-init-wdls(solver, ik) ::= <<
 
 // Levenberg-Marquardt: the scene states no joint limits, so no solver can respect them.
 solver-init-algorithm-IPK(solver) ::= <<
+    robot.<solver.id>_state.f_ext = KDL::Wrenches(robot.<solver.id>_state.num_segments);
     robot.<solver.id>_state.q_des = KDL::JntArray(robot.<solver.id>_state.num_joints);
     robot.<solver.id>_state.q_solved = KDL::JntArray(robot.<solver.id>_state.num_joints);
     robot.<solver.id>_state.gravity_torque = KDL::JntArray(robot.<solver.id>_state.num_joints);
@@ -356,10 +346,7 @@ data.<out.id> = (robot.world->pose(robot.world_<chain_solver.runtime.owner_id>_<
 
 // world->twist is in world axes; world_to_root.M states it in the chain root's
 solver-output-VelocityTwist(solver, chain_solver, out) ::= <<
-<if(out.seen_by_root)>data.<out.id> = robot.<solver.id>.world_to_root.M * robot.world->twist(robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.of.uri)>, robot.control_cycle);<else>// Seen by a frame that moves with the arm: the same twist about the same point, turned into
-// that frame's axes, so a rotation the arm carries along reads as a constant.
-data.<out.id> = (<world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.as_seen_by.uri)>})>).M.Inverse()
-    * (robot.<solver.id>.world_to_root.M * robot.world->twist(robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.of.uri)>, robot.control_cycle));<endif>
+data.<out.id> = robot.<solver.id>.world_to_root.M * robot.world->twist(robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(out.of.uri)>, robot.control_cycle);
 >>
 
 // an off-chain joint (gripper mimic, object hinge) reads the world port its provider wrote
@@ -552,7 +539,7 @@ solver-run(solver, chain_solver, motion_driver) ::= <<
     KDL::SetToZero(robot.<solver.id>_state.tau_ff);
 <motion_driver.joint_force:{jf | <if(!jf.controller)>    robot.<solver.id>_state.tau_ff(<jf.joint_index>) += data.<jf.force_id>;  // <jf.joint_name><endif>}; separator="\n">
 <solver-clear-external-forces(solver, chain_solver, motion_driver)>
-<if(motion_driver.has_cartesian_force)>
+<if(motion_driver.cartesian_force)>
 <motion_driver.cartesian_force:{f |     <solver-assign-f-ext-modular(solver, chain_solver, f)>}; separator="\n">
 <endif>
 <({solver-execute-algorithm-<chain_solver.algorithm_name>})(solver, motion_driver)>
@@ -587,7 +574,7 @@ solver-clear-external-forces(solver, chain_solver, motion_driver) ::= <<
 >>
 
 solver-clear-external-forces-ACHD(solver, motion_driver) ::= <<
-<if(motion_driver.has_cartesian_force)>    for (int i = 0; i \< robot.<solver.id>_state.num_segments; ++i) {
+<if(motion_driver.cartesian_force)>    for (int i = 0; i \< robot.<solver.id>_state.num_segments; ++i) {
         KDL::SetToZero(robot.<solver.id>_state.f_ext[i]);
     }<endif>
 >>
@@ -657,7 +644,7 @@ solver-execute-algorithm-ACHD(solver, motion_driver) ::= <<
         robot.<solver.id>_state.qdd,
         robot.<solver.id>_state.spatial_directions,
         robot.<solver.id>_state.acceleration_energy,
-        <if(motion_driver.has_cartesian_force)>robot.<solver.id>_state.f_ext<else>robot.<solver.id>_state.f_ext_zero<endif>,
+        <if(motion_driver.cartesian_force)>robot.<solver.id>_state.f_ext<else>robot.<solver.id>_state.f_ext_zero<endif>,
         robot.<solver.id>_state.tau_ff,
         robot.<solver.id>_state.tau_ctrl_acc);
 <solver-run-finalize(solver, motion_driver)>
@@ -766,38 +753,19 @@ ipk-joint-impedance(solver, jf) ::= <<
     }
 >>
 
-// the model's wrench is arm-generated, in root orientation about the segment's origin
+// the model's wrench is arm-generated, about the segment's origin
 solver-assign-f-ext-modular(solver, chain_solver, force) ::= <<
-<({solver-assign-f-ext-<chain_solver.algorithm_name>})(solver, chain_solver, force)>
+<({solver-assign-f-ext-<chain_solver.algorithm_name>})(solver, force)>
 >>
 
-// From the wrench's own as-seen-by frame and reference point to root orientation at the segment.
-f-ext-on-segment(solver, chain_solver, force) ::= <<
-    const KDL::Frame f_ext_seen_<force.force.id> =
-        <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(force.force.as_seen_by.uri)>})>;
-    const KDL::Frame f_ext_ref_<force.force.id> =
-        <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(force.force.reference_point.uri)>})>;
-    const KDL::Frame f_ext_frame_<force.force.id> =
-        <world-pose(solver, {robot.world_<chain_solver.runtime.owner_id>_<chain_solver.world_index_names.(force.attached_to.uri)>})>;
-    const KDL::Wrench f_ext_root_<force.force.id> = (f_ext_seen_<force.force.id>.M * data.<force.force.id>)
-        .RefPoint(f_ext_frame_<force.force.id>.p - f_ext_ref_<force.force.id>.p);
+// Vereshchagin takes the root's axes and the model's sign
+solver-assign-f-ext-ACHD(solver, force) ::= <<
+robot.<solver.id>_state.f_ext[<force.attached_to.segment> - 1] += data.<force.force.id>;
 >>
 
-// Vereshchagin rotates f_ext onto the segment and takes the model's sign: in as authored
-solver-assign-f-ext-ACHD(solver, chain_solver, force) ::= <<
-{
-<f-ext-on-segment(solver, chain_solver, force)>
-    robot.<solver.id>_state.f_ext[<force.attached_to.segment> - 1] += f_ext_root_<force.force.id>;
-}
->>
-
-// RNEA reads f_ext[i] in segment i's frame as the environment's wrench (-J_i^T f_ext): rotate, negate
-solver-assign-f-ext-RNE(solver, chain_solver, force) ::= <<
-{
-<f-ext-on-segment(solver, chain_solver, force)>
-    robot.<solver.id>_state.f_ext[<force.attached_to.segment> - 1] -=
-        f_ext_frame_<force.force.id>.M.Inverse() * f_ext_root_<force.force.id>;
-}
+// RNEA reads f_ext[i] in segment i's frame as the environment's wrench (-J_i^T f_ext)
+solver-assign-f-ext-RNE(solver, force) ::= <<
+robot.<solver.id>_state.f_ext[<force.attached_to.segment> - 1] -= data.<force.force.id>;
 >>
 
 solver-stage-output(solver, chain_solver) ::= <<
@@ -869,18 +837,14 @@ inline int constraint_row(Subspace subspace, Axis axis) {
 // the solver initializes, so the control cycle only writes into it.
 struct CartesianAccelerationWorkspace {
     Eigen::MatrixXd task_jac;
-    Eigen::VectorXd rhs;
     Eigen::MatrixXd gram;
     Eigen::VectorXd lambda;
-    Eigen::VectorXd qdd;
     Eigen::LDLT\<Eigen::MatrixXd\> factorization;
 
     void resize(int constraints, int joints) {
         task_jac.resize(constraints, joints);
-        rhs.resize(constraints);
         gram.resize(constraints, constraints);
         lambda.resize(constraints);
-        qdd.resize(joints);
         factorization = Eigen::LDLT\<Eigen::MatrixXd\>(constraints);
     }
 };
@@ -898,26 +862,17 @@ inline void resolve_cartesian_acceleration(
         CartesianAccelerationWorkspace &work,
         KDL::JntArray &qdd_out) {
     KDL::SetToZero(qdd_out);
-    const int m = cartesian_acceleration.rows();
-    if (m == 0) return;
+    if (cartesian_acceleration.rows() == 0) return;
     work.task_jac.noalias() = directions.data.transpose() * jac.data;
-    for (int i = 0; i \< m; ++i) {
-        work.rhs(i) = cartesian_acceleration(i);
-    }
-    if (bias != nullptr && bias->size() == m) {
-        work.rhs -= *bias;
-    }
+    work.lambda = cartesian_acceleration.data;
+    if (bias != nullptr) work.lambda -= *bias;
     work.gram.noalias() = work.task_jac * work.task_jac.transpose();
     work.gram.diagonal().array() +=
         kCartesianAccelerationDamping * kCartesianAccelerationDamping;
     // Factor and solve the damped normal equations in place, without a temporary per cycle.
     work.factorization.compute(work.gram);
-    work.lambda = work.rhs;
     work.factorization.solveInPlace(work.lambda);
-    work.qdd.noalias() = work.task_jac.transpose() * work.lambda;
-    for (int i = 0; i \< static_cast\<int\>(qdd_out.rows()); ++i) {
-        qdd_out(i) = work.qdd(i);
-    }
+    qdd_out.data.noalias() = work.task_jac.transpose() * work.lambda;
 }
 
 <endif>

@@ -4,7 +4,6 @@
 
 """Unified Click command-line interface for motion-spec."""
 
-import contextlib
 import json
 import logging
 import os
@@ -40,7 +39,6 @@ from motion_spec.setup import (
     BUILD_TYPE,
     BUILD_TYPE_VARIABLE,
     GENERATION_VARIABLE,
-    WORKSPACE_VARIABLE,
     SetupOptions,
     announce_setup,
     build_jobs,
@@ -163,9 +161,8 @@ ARTIFACTS
 
 \b
 ENVIRONMENT
-  {GENERATION_VARIABLE}  Where 'gen' and 'run' put a new generation when given no
-                   -o. Unset, they stop and say so. 'latest' there names the
-                   one 'rerun' takes.
+  {GENERATION_VARIABLE}  Where 'gen' and 'run' put a new generation. Unset, they stop
+                   and say so. 'latest' there names the one 'rerun' takes.
 
 \b
 EXAMPLES
@@ -214,8 +211,7 @@ def main(ctx: click.Context) -> None:
     motion-spec lowers motion-model JSON-LD to an intermediate representation, generates a C++
     controller, and records or inspects controller executions.
     """
-    # setup installs motion-spec-dsl, so runs without it
-    if ctx.invoked_subcommand != "setup":
+    if ctx.invoked_subcommand not in ("setup", "health"):
         from rdf_utils.resolver import install_resolver
 
         ctx.obj = install_resolver()
@@ -381,7 +377,10 @@ def dashboard(
         check_port(port, wait=5 if restart else 0)
     except RuntimeError as exc:
         raise click.ClickException(str(exc)) from exc
-    script = None if no_env else (env_script or find_environment(logs))
+    try:
+        script = None if no_env else (env_script or find_environment(logs))
+    except RuntimeError as exc:
+        raise click.ClickException(str(exc)) from exc
     if not background:
         if script:
             use_environment(str(script))
@@ -476,7 +475,10 @@ def setup(
     except RuntimeError as exc:
         raise click.UsageError(str(exc)) from exc
     if clean:
-        clean_workspace(root)
+        try:
+            clean_workspace(root)
+        except ValueError as exc:
+            raise click.ClickException(str(exc)) from exc
         return
     files = manifest_files(real)
     try:
@@ -502,9 +504,9 @@ def setup(
 def install_workspace(options: SetupOptions) -> None:
     """Run the install `setup` resolved, each library failure as the CLI error that fits it.
 
-    Kept apart from the command for the four mappings: a missing prerequisite is reported,
-    a failed build is ours and shows its stack, an unwritable environment file is a usage
-    error, and a skipped repository fails the command once everything else is done.
+    Kept apart from the command for the three mappings: a missing prerequisite is reported,
+    a failed build is ours and shows its stack, and a skipped repository fails the command
+    once everything else is done.
     """
     announce_setup(options)
     try:
@@ -515,10 +517,7 @@ def install_workspace(options: SetupOptions) -> None:
         python, skipped = install_repositories(options)
     except (OSError, RuntimeError, subprocess.CalledProcessError) as exc:
         raise traced_failure("setup failed", exc) from exc
-    try:
-        written = write_environment(options.root, options.ros, python)
-    except RuntimeError as exc:
-        raise click.UsageError(str(exc)) from exc
+    written = write_environment(options.root, options.ros, python)
     say("done", f"source {written} before generating, building or running")
     if skipped:
         say("error", f"not built: {', '.join(skipped)}")
@@ -543,14 +542,8 @@ def examples(into: Path | None) -> None:
 
     from motion_spec.setup import SOURCE_DIRECTORY, workspace
 
-    source = None
-    with contextlib.suppress(ImportError):
+    with requirements_reported():
         source = Path(str(files("motion_spec_dsl") / "models"))
-    if source is None or not source.is_dir():
-        raise click.ClickException(
-            "no example models in this motion_spec_dsl: it predates the ones that ship with "
-            "the package; reinstall it with `motion-spec setup --force motion-spec-dsl`"
-        )
     if into is None:
         try:
             into = workspace() / SOURCE_DIRECTORY / EXAMPLES_DIRECTORY
@@ -967,18 +960,9 @@ def rerun(ctx: click.Context, generation: Path | None, **options) -> None:
         if not link.is_dir():
             raise click.ClickException(
                 f"{link}: nothing generated here to rerun. `gen` and `run` point it at what they "
-                f"make, so generate once, or name a generation directory. Generations go under "
-                f"${GENERATION_VARIABLE} when it is set, else ${{{WORKSPACE_VARIABLE}}}/generations."
+                "make, so generate once, or name a generation directory."
             )
-        from motion_spec.runs.provenance import built_executable
-
-        generation = link.resolve()
-        executable = built_executable(generation / "generated")
-        if executable is None or not executable.is_file():
-            raise click.ClickException(
-                f"{generation}: the latest generation is not built. Build it with `motion-spec "
-                "build`, or name a generation directory."
-            )
+        generation = link
     generation = generation.resolve()
     say("info", f"generation {generation}")
     ctx.invoke(run, input=generation, prefixes=(), jobs=None, name=None, **options)

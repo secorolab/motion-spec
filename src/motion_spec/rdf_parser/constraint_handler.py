@@ -2,8 +2,8 @@
 # SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de)
 """The control law: authored controllers become per-axis control records.
 
-In order: the solver families and what each may be driven by, the derived ids, the derived ids and the
-IRIs they register, the controller records themselves, the functions and data they imply, and last
+In order: the solver families and what each may be driven by, the derived ids and the IRIs they
+register, the controller records themselves, the functions and data they imply, and last
 the tables that say what state and which gains a controller type carries.
 
 This is the seam a controller DSL replaces. Its inputs are the model, the functions and the data
@@ -20,6 +20,7 @@ from dataclasses import dataclass, field, replace
 from typing import NamedTuple
 
 from motion_spec_dsl.vocab import (
+    AGN,
     ALGO_EXT,
     APP,
     CSTR,
@@ -27,6 +28,7 @@ from motion_spec_dsl.vocab import (
     CSTR_HDL,
     CSTR_HDL_EXT,
     GEOM_COORD,
+    GEOM_ENT,
     GEOM_EXT,
     GEOM_OP,
     GEOM_OP_EXT,
@@ -37,19 +39,24 @@ from motion_spec_dsl.vocab import (
     MAP_EXT,
     MOT,
     QUDT_SCHEMA,
+    RBDYN_COORD,
+    RBDYN_ENT,
     RBDYN_OP,
     RBDYN_OP_EXT,
+    SIM,
     SLV,
     SLV_EXT,
 )
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.models.common import ModelBase, get_node_types
 from rdf_utils.models.geom_coord import get_coord_vectorxyz
+from rdf_utils.models.vocab import URI_GEOM_PRED_ORIGIN
 from rdf_utils.namespace import NS_MM_QUDT_QTY, NS_MM_QUDT_UNIT
 from rdflib import URIRef
 from rdflib.collection import Collection
 from rdflib.namespace import PROV, RDF
 from scene_dsl.rdf_parser.common import ensure_one_obj_uri, ensure_one_typed_subject_uri
+from scene_dsl.rdf_parser.kinematics import root_frame_of
 
 from motion_spec.classes.dynamics import Saturation
 from motion_spec.classes.geometry import Point, PoseDifference, Subspace, View
@@ -72,9 +79,10 @@ from motion_spec.classes.solvers import (
     SolverFamily,
     VelocityIk,
 )
-from motion_spec.rdf_parser import quantities
+from motion_spec.rdf_parser import operations, quantities
 from motion_spec.rdf_parser.model import Model, identifier, local_name, reader
 from motion_spec.rdf_parser.operations import OPS_GENERIC, bound_ids
+from motion_spec.rdf_parser.scene import scene_kinematics
 
 MOBILE_PLATFORM_FAMILY = SolverFamily()
 # the runtime's own damped least squares, or the KDL method the solver names
@@ -542,8 +550,8 @@ class ControllerDerivation:
     # error = gradient_norm * error along the driven direction
     gradient_norm: URIRef | None = None
     gradient_frame: URIRef | None = None
-    # target: the view's superobject, else the quantity
     command_type: str = ""
+    # target: the view's superobject, else the quantity
     target: URIRef | None = None
     commands_moment: bool = False
     # line of action and moment axis
@@ -583,7 +591,7 @@ class SolverDerivationContext:
         return self._derived[plan]
 
 
-def check_solver_axes(model, solver, family: SolverFamily, plans: list) -> None:
+def check_solver_axes(solver, family: SolverFamily, plans: list) -> None:
     """Reject controllers a solver's family cannot run.
 
     Raises:
@@ -684,10 +692,8 @@ def solver_derivation_context(model) -> SolverDerivationContext:
             if solver_algorithm(model, solver).name == "IPK":
                 joint_impedances[(handler, solver)] = controller
                 continue
-            directions = axes_by_controller.get(controller) or ControlDirections(
-                (), quantities.view_of(graph, quantity)
-            )
-            view = directions.view if isinstance(directions.view, URIRef) else None
+            directions = axes_by_controller[controller]
+            view = directions.view
             command_type = str(graph.value(controller, APP["command-type"]) or "")
             target = graph.value(view, MAP.superobject) if view is not None else quantity
             plan = ControllerDerivation(
@@ -721,7 +727,7 @@ def solver_derivation_context(model) -> SolverDerivationContext:
     algorithms = {solver: solver_algorithm(model, solver) for solver in solver_nodes}
 
     for solver, plans in by_solver.items():
-        check_solver_axes(model, solver, algorithms[solver], plans)
+        check_solver_axes(solver, algorithms[solver], plans)
 
     for handler, plans in by_handler.items():
         check_handler_domains(model, handler, plans, algorithms)
@@ -852,7 +858,7 @@ def saturation_bounds(model, node) -> list:
 def saturation_for_signal(model, node, signal) -> Saturation | None:
     if node is None:
         return None
-    return Saturation(model.id(node), signal, signal, *saturation_bounds(model, node))
+    return Saturation(model.id(node), signal, *saturation_bounds(model, node))
 
 
 def whole_controller_signal(model, context, plan, types):
@@ -961,12 +967,7 @@ def derived_controller(model, context, plan, axis: quantities.SpatialAxis | None
         )
     # a bound on several signals is a norm, and bounds on several axes of one subspace share a
     # scale: the solver's driver applies both to all their signals at once
-    member_subspace = {
-        bounded: graph.value(member, SLV.subspace)
-        for payload in CONSTRAINT_PAYLOADS
-        for member, bounded in graph.subject_objects(payload)
-        if bounded in control_signals
-    }
+    member_subspace = subspace_by_signal(graph)
     single = {
         node: bounded[0]
         for node in limits - integral_limits
@@ -1011,7 +1012,6 @@ def derived_controller(model, context, plan, axis: quantities.SpatialAxis | None
             gradient_norm=gradient_norm,
             constraint=model.id(plan.constraint),
             constraint_uri=str(plan.constraint),
-            type="ProportionalIntegralDerivative",
         )
     if CSTR_HDL.ImpedanceController in types:
         return ImpedanceController(
@@ -1028,7 +1028,6 @@ def derived_controller(model, context, plan, axis: quantities.SpatialAxis | None
             gradient_norm=gradient_norm,
             constraint=model.id(plan.constraint),
             constraint_uri=str(plan.constraint),
-            type="ImpedanceController",
         )
     reference_node = graph.value(plan.controller, CSTR_HDL_EXT["reference-signal"])
 
@@ -1042,7 +1041,6 @@ def derived_controller(model, context, plan, axis: quantities.SpatialAxis | None
         tolerance_id=tolerance_id,
         constraint=model.id(plan.constraint),
         constraint_uri=str(plan.constraint),
-        type="FeedForwardController",
     )
 
 
@@ -1053,6 +1051,15 @@ SUBSPACE_BY_CONSTRAINT_TERM = {
     MAP["angular-velocity"]: Subspace.Angular,
 }
 CONSTRAINT_PAYLOADS = (SLV["acceleration-energy"], SLV.velocity)
+
+
+def subspace_by_signal(graph) -> dict:
+    """The subspace each control signal drives, from the constraint member that carries it."""
+    return {
+        signal: graph.value(member, SLV.subspace)
+        for payload in CONSTRAINT_PAYLOADS
+        for member, signal in graph.subject_objects(payload)
+    }
 
 
 def driver_constraint(model, controller: URIRef, axis: quantities.SpatialAxis) -> tuple[str, str]:
@@ -1150,11 +1157,7 @@ def motion_drivers(model, context, solver: URIRef, chain) -> list:
         if len(signals := list(model.graph.objects(limit, ALGO_EXT["in"]))) > 1
     }
     # bounds of one controller on several axes of one subspace, each its own: one shared scale
-    member_subspace = {
-        signal: model.graph.value(member, SLV.subspace)
-        for payload in CONSTRAINT_PAYLOADS
-        for member, signal in model.graph.subject_objects(payload)
-    }
+    member_subspace = subspace_by_signal(model.graph)
     axis_groups: dict[tuple, dict] = {}
     for plan in plans:
         for limit in model.graph.objects(plan.controller, ALGO_EXT.limits):
@@ -1184,7 +1187,6 @@ def motion_drivers(model, context, solver: URIRef, chain) -> list:
                 for force in model.graph.objects(node, SLV["cartesian-force"])
             ],
             joint_force=joint_forces(model, context, solver, node, chain),
-            has_cartesian_force=(node, SLV["cartesian-force"], None) in model.graph,
             handler=model.id(model.graph.value(node, PROV.wasDerivedFrom)),
             pose_target=(
                 pose_target(model, context, solver, node, chain) if family.name == "IPK" else None
@@ -1652,16 +1654,10 @@ def saturation(model, node) -> Saturation:
     Raises:
         ConstraintViolation: the node is not a Saturation.
     """
-    graph = model.graph
-    maximum, lower, upper = saturation_bounds(model, node)
-
     return Saturation(
         model.id(node),
-        quantities.quantity(model, graph.value(node, ALGO_EXT["in"])),
-        quantities.quantity(model, graph.value(node, ALGO_EXT.out)),
-        maximum,
-        lower,
-        upper,
+        quantities.quantity(model, model.graph.value(node, ALGO_EXT.out)),
+        *saturation_bounds(model, node),
     )
 
 
@@ -1675,13 +1671,14 @@ def joint_forces(model, context, solver: URIRef, driver: URIRef, chain) -> list:
     """
     graph = model.graph
     impedance = context.joint_impedance_by_handler.get((graph.value(driver, PROV.wasDerivedFrom), solver))
-    gains = {
-        predicate: {
-            graph.value(node, KC_STAT["of-joint"]): float(graph.value(node, QUDT_SCHEMA.value))
-            for node in graph.objects(impedance, predicate)
+    if impedance is not None:
+        gains = {
+            predicate: {
+                graph.value(node, KC_STAT["of-joint"]): float(graph.value(node, QUDT_SCHEMA.value))
+                for node in graph.objects(impedance, predicate)
+            }
+            for predicate in (CSTR_HDL.stiffness, CSTR_HDL.damping)
         }
-        for predicate in (CSTR_HDL.stiffness, CSTR_HDL.damping)
-    }
     forces = []
     for node in graph.objects(driver, SLV["joint-force"]):
         signal = graph.value(node, SLV.force)
@@ -1708,7 +1705,7 @@ def joint_forces(model, context, solver: URIRef, driver: URIRef, chain) -> list:
             JointForceSpecification(
                 model.id(node),
                 model.id(signal) if signal is not None else "",
-                graph.compute_qname(joint)[2] if joint is not None else "",
+                local_name(joint) if joint is not None else "",
                 joint_iri=str(joint) if joint is not None else "",
                 controller=controller,
             )
@@ -1726,6 +1723,117 @@ def joint_forces(model, context, solver: URIRef, driver: URIRef, chain) -> list:
             f"{[joint.name for joint in chain.joints]}, each commanded once with its own stiffness",
         )
     return forces
+
+
+def materialize_wrench_conversions(model, setups) -> list[URIRef]:
+    """Re-express each applied wrench in the axes, and about the point, its consumer reads it in.
+
+    An arm's external force goes to the attached segment's origin, in the chain root's axes for
+    ACHD and the segment's own for RNE. A platform force only turns into the platform's axes: it
+    is meant to act through the platform, not to pick up a moment arm. A perturbation turns into
+    the world's axes.
+
+    Parameters:
+        setups: the assembly of each agent that drives a chain, by agent node
+
+    Returns:
+        the poses the conversions read, each relative and answered by the world model
+    """
+    graph = model.graph
+    poses: dict[tuple, URIRef] = {}
+
+    def convert(owner, name, operator, pose_of, wrench, point, axes) -> URIRef:
+        """State OPERATOR turning WRENCH by the pose of the frames POSE_OF, (of, wrt)."""
+        if pose_of not in poses:
+            poses[pose_of] = model.derived_node(owner, f"{name}-pose")
+            operations.emit_derived_pose(model, poses[pose_of], *pose_of)
+        converted = model.derived_node(owner, f"{name}-wrench")
+        operations.emit_derived_wrench(model, converted, point, axes)
+        operations.convert(
+            model, owner, name, RBDYN_OP, operator, poses[pose_of], wrench, converted
+        )
+        return converted
+
+    applied = [
+        (solver, spec)
+        for solver, driver in graph.subject_objects(SLV["motion-drivers"])
+        for spec in graph.objects(driver, SLV["cartesian-force"])
+    ]
+    for solver, spec in applied:
+        authored = wrench = graph.value(spec, SLV.force)
+        axes = graph.value(wrench, RBDYN_COORD["as-seen-by"])
+        point = graph.value(wrench, RBDYN_COORD["of-wrench"] / RBDYN_ENT["reference-point"])
+        platform_force = graph.value(solver, SLV.force)
+        if platform_force is not None:
+            target_axes = graph.value(platform_force, RBDYN_COORD["as-seen-by"])
+        else:
+            setup = setups.get(graph.value(solver, AGN["of-agent"]))
+            if setup is None:
+                continue
+            attached = graph.value(spec, SLV["attached-to"])
+            if (attached, RDF.type, GEOM_ENT.Frame) not in graph:
+                attached = root_frame_of(attached, graph).id
+            target_axes = (
+                attached if solver_algorithm(model, solver).name == "RNE" else setup.root_frame
+            )
+            segment_origin = graph.value(attached, URI_GEOM_PRED_ORIGIN)
+            if point != segment_origin:
+                at_point = (
+                    axes
+                    if graph.value(axes, URI_GEOM_PRED_ORIGIN) == point
+                    else ensure_one_typed_subject_uri(
+                        graph, point, URI_GEOM_PRED_ORIGIN, GEOM_ENT.Frame
+                    )
+                )
+                if axes != at_point:
+                    wrench = convert(
+                        spec,
+                        "axes-to-reference",
+                        RBDYN_OP.RotateWrenchToProximalWithPose,
+                        (axes, at_point),
+                        wrench,
+                        point,
+                        at_point,
+                    )
+                wrench = convert(
+                    spec,
+                    "reference-to-segment",
+                    RBDYN_OP.TransformWrenchToProximal,
+                    (at_point, attached),
+                    wrench,
+                    segment_origin,
+                    attached,
+                )
+                axes, point = attached, segment_origin
+        if axes != target_axes:
+            wrench = convert(
+                spec,
+                "axes-to-solver",
+                RBDYN_OP.RotateWrenchToProximalWithPose,
+                (axes, target_axes),
+                wrench,
+                point,
+                target_axes,
+            )
+        if wrench != authored:
+            graph.remove((spec, SLV.force, authored))
+            model.derived.add((spec, SLV.force, wrench))
+
+    world = scene_kinematics(model).anchor.id
+    for node in list(graph.subjects(RDF.type, SIM.Perturbation)):
+        wrench = graph.value(node, SLV.force)
+        axes = graph.value(wrench, RBDYN_COORD["as-seen-by"])
+        if axes is not None and axes != world:
+            convert(
+                node,
+                "axes-to-world",
+                RBDYN_OP.RotateWrenchToDistalWithPose,
+                (world, axes),
+                wrench,
+                graph.value(wrench, RBDYN_COORD["of-wrench"] / RBDYN_ENT["reference-point"]),
+                world,
+            )
+    return list(poses.values())
 
 
 def cartesian_force_specification(model, node) -> CartesianForceSpecification:

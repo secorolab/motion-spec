@@ -38,8 +38,6 @@ class Point:
 
     id: str
     uri: str = field(default="")
-    segment: int | None = None
-    offset: dict | None = None
     type: str = field(default="Point")
 
 
@@ -49,8 +47,6 @@ class Frame:
 
     id: str
     uri: str = field(default="")
-    segment: int | None = None
-    offset: dict | None = None
     type: str = field(default="Frame")
 
 
@@ -149,8 +145,6 @@ class VelocityTwist(SpatialCoordinate):
 
     of: SimplicialComplex
     with_respect_to: SimplicialComplex
-    # chain FK answers in the root frame; elsewhere it is rotated
-    seen_by_root: bool = True
     type: str = field(default="VelocityTwist")
 
 

@@ -72,11 +72,7 @@ def test_a_monitor_rate_becomes_the_cycles_between_messages(rate, divider):
     ros = ros_publication(Model(graph=graph), MONITOR)["ros"]
     motion = SimpleNamespace(
         when_monitors=[],
-        while_monitors=[
-            LevelMonitor(
-                id="mon-x", monitor_type="LevelTriggeredMonitor", error=None, flag=None, ros=ros
-            )
-        ],
+        while_monitors=[LevelMonitor(id="mon-x", error=None, flag=None, ros=ros)],
         until_monitors=[],
     )
     annotate_publish_rates([motion], 1_000_000)
@@ -130,7 +126,7 @@ ex:wrist-ft.e0 rdf:value ex:ext-force .
     (publish,) = ros_standing(Model(graph=graph), [wrench], 1_000_000, {seen_by.uri: seen_by.id})
     assert publish["divider"] == 10
     (entry,) = publish["entries"]
-    assert (entry["value_id"], entry["value_type"]) == ("ext_force", "Wrench")
+    assert entry["value_id"] == "ext_force"
     assert entry["payload_path"] == "wrench."
     assert publish["auto_time"] == ["header.stamp"]
     assert (publish["frame_path"], publish["frame_id"]) == ("header.frame_id", "base_link")
@@ -203,7 +199,7 @@ ex:wrist-ft.e0 rdf:value ex:pose-ee .
         },
     )
     (entry,) = publish["entries"]
-    assert (entry["value_type"], entry["carrier"]) == ("Pose", "Transform")
+    assert entry["carrier"] == "Transform"
     assert entry["payload_path"] == "transforms[0].transform."
     assert (entry["id_path"], entry["id_value"]) == (
         "transforms[0].child_frame_id",
@@ -233,7 +229,7 @@ def test_a_joint_the_chain_does_not_articulate_is_still_published(reporter: str)
         output=driver if reporter == "output" else [],
         devices=[SimpleNamespace(joint_outputs=driver if reporter == "device_output" else [])],
     )
-    section = ros_joint_states({"config": "robot.toml"}, {"ros": {"joint_states": {}}}, [chain])
+    section = ros_joint_states({"ros": {"joint_states": {}}}, [chain])
     assert [joint["name"] for joint in section["joints"]] == ["r1_j1", "r1_g_left_driver_joint"]
     gripper = section["joints"][1]
     assert gripper["position"] == "gripper_pos"

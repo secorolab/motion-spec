@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MPL-2.0
-// Monitors: conditions, edges, flags.
+// Monitors: conditions and edges.
 
 import "values.stg"
 
@@ -40,30 +40,18 @@ cond-term-message(t) ::= <<
 data.<t.slot_id>
 >>
 
-cond-term-flag(t) ::= <<
-<t.motion_id>_state_instance.<t.flag>
->>
-
-cond-term-event(t) ::= <<
-<t.motion_id>_state_instance.<t.monitor_id>_event_triggered
->>
-
 // Precondition: terms is non-empty (callers render the empty-default literal themselves).
 
 bool-condition(terms, any) ::= <<
 <if(rest(terms))>(<if(any)><terms:{t | <cond-term(t)>}; separator=" || "><else><terms:{t | <cond-term(t)>}; separator=" && "><endif>)<else><cond-term(first(terms))><endif>
 >>
 
-// Generated-function signature + call-args, built from capability booleans (state/data/
-// robot). Multiline params match the historical layout: leading "\n    ", ",\n    " joins,
-// trailing "\n"; empty when no context is needed.
-
 // Whether the monitored condition holds this cycle: the aggregate's boolean terms, or the
 // error of the one constraint it watches against its band. The publish tick reads the same
 // answer from outside the motion, so both sides can never disagree.
 
 monitor-satisfied-expr(monitor) ::= <<
-<if(monitor.has_active)><if(monitor.active_terms)><bool-condition(monitor.active_terms, monitor.active_any)><else>false<endif><else>motion_spec::runtime::constraint_satisfied(data.<monitor.error.id>, <band(monitor.tolerance.id)>)<endif>
+<if(monitor.active_terms)><bool-condition(monitor.active_terms, monitor.active_any)><else>motion_spec::runtime::constraint_satisfied(data.<monitor.error.id>, <band(monitor.tolerance.id)>)<endif>
 >>
 
 update-monitor(monitor) ::= <<
@@ -74,31 +62,23 @@ update-monitor(monitor) ::= <<
             active,
             data.dt_measured_s,
             data.<monitor.debounce_id>)<else>motion_spec::runtime::rising_edge(state.<monitor.id>_previous, active)<endif>;
-<if(monitor.fsm_namespace)>
         // coord2b is the sequencer: fire the FSM event on the rising edge while in this state.
         // The produce is the record: the loop sweeps currentEvents after the swap, so every
         // produced event -- this one included -- reaches the log from that one point.
-        if (detected && robot.fsm_events) {
+        if (detected) {
             produce_event(robot.fsm_events, <monitor.fsm_namespace>::<monitor.event_name>);
             std::cerr \<\< "[fsm] event   " \<\< <monitor.fsm_namespace>::EVENT_URIS[<monitor.fsm_namespace>::<monitor.event_name>] \<\< std::endl;
         \}
 <if(monitor.opens_gate)>        if (detected) state.when_gate_open = true;
-<endif><else>
-        if (state.active && detected) {
-            events.record(<monitor.event_idx>);
-            state.<monitor.id>_event_triggered = true;
-            motion_spec::runtime::warn_produce_event_not_implemented("<monitor.event>");
-        \}
-<endif>
-    }<elseif(monitor.flag)>    motion_spec::runtime::set_flag(state.<monitor.flag>, <monitor-satisfied-expr(monitor)>);<endif>
+<endif>    }<endif>
 >>
 
 monitor-block(monitors) ::= <<
 <monitors:{monitor | <update-monitor(monitor)>}; separator="\n\n">
 >>
 
-// The runtime helpers monitors and their samples call: the band test always, the edges and the
-// flag only when a monitor of that kind runs.
+// The runtime helpers monitors and their samples call: the band test always, an edge only when a
+// monitor of that kind runs.
 monitor-runtime(uses) ::= <<
 // The band comes from the model, per constraint kind: an equality's says how close to its
 // target counts as reached, a gate's how close to its threshold counts as arrived. A gate
@@ -140,13 +120,5 @@ inline bool sustained_edge(double &held_s, bool active, double dt_s, double hold
     const double before = held_s;
     held_s += dt_s;
     return before \< hold_s && held_s >= hold_s;
-}<endif><if(uses.("Flag"))>
-
-inline void set_flag(bool &flag, bool active) {
-    flag = active;
-}<endif><if(uses.("ProduceEvent"))>
-
-inline void warn_produce_event_not_implemented(std::string_view event_id) {
-    std::cerr \<\< "produce_event(" \<\< event_id \<\< ") not implemented yet\\n";
 }<endif>
 >>

@@ -26,6 +26,7 @@ DEVICES = [
 <resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><solver.devices:{device | <checked-device(device)>}; separator="\n"><endif>}; separator="\n">
 <if(resources.by_kind.mobile_base)>
 <checked-device(resources.by_kind.mobile_base.device)>
+    ("platform", "mobile base", ("wheel_diameter",)),
 <endif>
 ]
 POSES = [<configuration.config_poses:{pose | "<pose.config_key>"}; separator=", ">]

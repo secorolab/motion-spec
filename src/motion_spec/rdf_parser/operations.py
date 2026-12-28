@@ -29,6 +29,8 @@ from motion_spec_dsl.vocab import (
     KC_STAT,
     MAP,
     QUDT_SCHEMA,
+    RBDYN_COORD,
+    RBDYN_ENT,
     RBDYN_OP,
     RBDYN_OP_EXT,
     SLV,
@@ -61,6 +63,7 @@ from rdf_utils.models.vocab import (
     URI_QUDT_UNIT_M,
     URI_QUDT_UNIT_RAD,
 )
+from rdf_utils.namespace import NS_MM_QUDT_QTY, NS_MM_QUDT_UNIT
 from rdflib import URIRef
 from rdflib.namespace import PROV, RDF, SOSA
 from scene_dsl.rdf_parser.common import ensure_one_typed_subject_uri
@@ -179,6 +182,28 @@ def emit_derived_pose(model, node: URIRef, of_frame: URIRef, wrt_frame: URIRef) 
     model.derived.add((node, QUDT_SCHEMA.unit, URI_QUDT_UNIT_RAD))
 
 
+def emit_derived_wrench(model, node: URIRef, reference_point: URIRef, seen_by: URIRef) -> None:
+    """Materialize one runtime-derived wrench in comp-rob2b relation/coordinate form."""
+    relation = URIRef(f"{node}-wrench-rel")
+    model.derived.add((relation, RDF.type, QUDT_SCHEMA.Quantity))
+    model.derived.add((relation, RDF.type, RBDYN_ENT.Wrench))
+    model.derived.add((relation, RBDYN_ENT["reference-point"], reference_point))
+    for kind in ("Torque", "Force"):
+        model.derived.add((relation, QUDT_SCHEMA.hasQuantityKind, NS_MM_QUDT_QTY[kind]))
+
+    for coordinate_type in (
+        QUDT_SCHEMA.Quantity,
+        RBDYN_COORD.WrenchReference,
+        RBDYN_COORD.WrenchCoordinate,
+        URI_GEOM_TYPE_VECTOR_XYZ,
+    ):
+        model.derived.add((node, RDF.type, coordinate_type))
+    model.derived.add((node, RBDYN_COORD["of-wrench"], relation))
+    model.derived.add((node, RBDYN_COORD["as-seen-by"], seen_by))
+    for unit in ("N-M", "N"):
+        model.derived.add((node, QUDT_SCHEMA.unit, NS_MM_QUDT_UNIT[unit]))
+
+
 def compose(model, owner: URIRef, suffix: str, in1: URIRef, in2: URIRef, out: URIRef) -> None:
     operation = model.derived_node(owner, suffix)
     model.derived.add((operation, RDF.type, GEOM_OP.ComposePose))
@@ -192,6 +217,18 @@ def invert(model, owner: URIRef, suffix: str, pose: URIRef, out: URIRef) -> None
     model.derived.add((operation, RDF.type, GEOM_OP.InvertPose))
     model.derived.add((operation, GEOM_OP.pose, pose))
     model.derived.add((operation, GEOM_OP.out, out))
+
+
+def convert(
+    model, owner: URIRef, suffix: str, terms, type_, pose: URIRef, source: URIRef, out: URIRef
+) -> None:
+    """Emit the TYPE_ operation, its arguments in the TERMS namespace, that takes SOURCE through
+    POSE into OUT."""
+    operation = model.derived_node(owner, suffix)
+    model.derived.add((operation, RDF.type, type_))
+    model.derived.add((operation, terms["pose"], pose))
+    model.derived.add((operation, terms["from"], source))
+    model.derived.add((operation, terms["to"], out))
 
 
 def compose_path(model, owner: URIRef, start: URIRef, path):
@@ -354,9 +391,6 @@ def materialize_pose_reference_transforms(model) -> None:
 
         graph.remove((constraint, CSTR["reference-value"], reference))
         model.derived.add((constraint, CSTR["reference-value"], reference_in_target))
-
-
-# every operator implements all three steps, so `Schedule` never probes
 
 
 def fill_argument(graph, function, ids_by_field: dict, subject, argument, to_id) -> None:
@@ -708,7 +742,6 @@ OPS_GENERIC = [
     Operator(
         GEOM_OP["PlanarAngleFromDirections"], [GEOM_OP["from-directions"]], [GEOM_OP["angle"]]
     ),
-    Operator(GEOM_OP["InvertAngle"], [GEOM_OP["in"]], [GEOM_OP["out"]]),
     Operator(
         GEOM_OP_EXT["RotationVectorFromDirections"],
         [GEOM_OP["in1"], GEOM_OP["in2"]],
@@ -843,8 +876,6 @@ OPS_HANDLER = [ErrorEvaluator()]
 
 OPS_SOLVER = [
     Specification(SLV["CartesianForceSpecification"], [SLV["force"]], []),
-    Specification(SLV["JointForceSpecification"], [SLV["force"]], []),
-    Specification(SLV["ForceDistributionSolver"], [SLV["force"]], []),
 ]
 
 

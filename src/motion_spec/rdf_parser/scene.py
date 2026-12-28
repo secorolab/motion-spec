@@ -81,17 +81,17 @@ def read_scene(model) -> Scene:
     objects = []
     for obj, models in instance.object_models.items():
         mapped = [
-            (asset_id, mapping.target_id, mapping.entity or "")
+            (asset_id, mapping.target_id)
             for asset_id, asset in models.items()
             for mapping in get_model_mappings(asset, URI_GEOM_TYPE_RIGID_BODY)
         ]
         if not mapped:
             continue
-        # the body the others hang from is spawned; the rest are named, not spawned again
-        mapped_bodies = {mapped_body for _asset, mapped_body, _entity in mapped}
+        # the body the others hang from is spawned; the rest move with it
+        mapped_bodies = {mapped_body for _asset, mapped_body in mapped}
         roots = [
             (asset_id, mapped_body)
-            for asset_id, mapped_body, _entity in mapped
+            for asset_id, mapped_body in mapped
             if mapped_body not in kgraph.tree_of
             or kgraph.tree_of[mapped_body].parent.get(mapped_body) not in mapped_bodies
         ]
@@ -105,7 +105,6 @@ def read_scene(model) -> Scene:
         if asset not in instance.located:
             raise ConstraintViolation("scene", f"asset '{asset}' states no file")
         mount = kgraph.mount(body)
-        hosted = quantities.mount_host(model, mount, kgraph) if mount else None
         placement = quantities.placement_of(model, body, mount, kgraph)
         placed = placement if isinstance(placement, RigidTransform) else None
         sampled = placement if isinstance(placement, PoseCoordModel) else None
@@ -133,7 +132,6 @@ def read_scene(model) -> Scene:
                 body_iri=str(body),
                 asset_iri=str(asset),
                 fixed=mount is not None,
-                parent_iri=str(hosted[0] if hosted else mount.parent_body) if mount else None,
                 pos=placed.translation.tolist() if placed is not None else None,
                 quat=placed.rotation.as_quat().tolist() if placed is not None else None,
                 draw=model.id(sampled.position_coord.id) if sampled else None,
@@ -143,11 +141,6 @@ def read_scene(model) -> Scene:
                 draw_base_quat=(
                     sampled_wrt_in_anchor.rotation.as_quat().tolist() if sampled else None
                 ),
-                secondary_entities={
-                    str(secondary_body): entity
-                    for _asset, secondary_body, entity in mapped
-                    if secondary_body != body and entity
-                },
             )
         )
 

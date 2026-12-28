@@ -102,14 +102,10 @@ STST = find_stst()
 
 
 @pytest.fixture
-def source(tmp_path: Path) -> Path:
-    """A generation's generated/ tree; each case renders the check its devices bind."""
-    (tmp_path / "generated").mkdir()
-    return tmp_path / "generated"
-
-
-@pytest.mark.skipif(STST is None, reason="no stst; run `motion-spec setup`")
-def test_robot_config_must_cover_every_bound_device(tmp_path: Path, source: Path) -> None:
+def source(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
+    """The generated/ tree of a real-hardware generation that binds the devices and reads the
+    config poses the test's parameter names, its config check rendered."""
+    devices, poses = request.param
     payload = tmp_path / "payload.json"
     payload.write_text(
         json.dumps(
@@ -117,18 +113,23 @@ def test_robot_config_must_cover_every_bound_device(tmp_path: Path, source: Path
                 "configuration": {
                     **CONFIGURATION,
                     "platform": {"simulated": False, "config": str(tmp_path / "robot.toml")},
-                    "config_poses": [],
+                    "config_poses": poses,
                 },
                 "resources": {
                     "device_kinds": DEVICE_KINDS,
-                    "by_kind": {
-                        "serial_chain": [{**ARM_ROBOT, "devices": [ARM_DEVICE, FT_DEVICE]}]
-                    },
+                    "by_kind": {"serial_chain": [{**ARM_ROBOT, "devices": devices}]},
                 },
             }
         )
     )
-    render_template(STST, ROBIF2B, "config_check", payload, source / "code" / CONFIG_CHECK)
+    generated = tmp_path / "generated"
+    render_template(STST, ROBIF2B, "config_check", payload, generated / "code" / CONFIG_CHECK)
+    return generated
+
+
+@pytest.mark.skipif(STST is None, reason="no stst; run `motion-spec setup`")
+@pytest.mark.parametrize("source", [([ARM_DEVICE, FT_DEVICE], [])], indirect=True)
+def test_robot_config_must_cover_every_bound_device(tmp_path: Path, source: Path) -> None:
     config = tmp_path / "robot.toml"
 
     with pytest.raises(RunnerError, match="robot config not found"):
@@ -152,26 +153,12 @@ def test_robot_config_must_cover_every_bound_device(tmp_path: Path, source: Path
 
 
 @pytest.mark.skipif(STST is None, reason="no stst; run `motion-spec setup`")
+@pytest.mark.parametrize(
+    "source", [([ARM_DEVICE], [{"id": "home", "config_key": "poses.home"}])], indirect=True
+)
 def test_a_pose_the_model_reads_binds_its_section(tmp_path: Path, source: Path) -> None:
     """`config_poses` refuses to generate a model whose pose section is absent, so the run must
     not refuse it for being present -- between them, no real-world model could run at all."""
-    payload = tmp_path / "payload.json"
-    payload.write_text(
-        json.dumps(
-            {
-                "configuration": {
-                    **CONFIGURATION,
-                    "platform": {"simulated": False, "config": str(tmp_path / "robot.toml")},
-                    "config_poses": [{"id": "home", "config_key": "poses.home"}],
-                },
-                "resources": {
-                    "device_kinds": DEVICE_KINDS,
-                    "by_kind": {"serial_chain": [{**ARM_ROBOT, "devices": [ARM_DEVICE]}]},
-                },
-            }
-        )
-    )
-    render_template(STST, ROBIF2B, "config_check", payload, source / "code" / CONFIG_CHECK)
     config = tmp_path / "robot.toml"
     pose = "[poses.home]\nposition = [0.1, 0.2, 0.3]\norientation = [0.0, 0.0, 0.0]\n"
 
@@ -191,25 +178,9 @@ def test_a_pose_the_model_reads_binds_its_section(tmp_path: Path, source: Path) 
 
 
 @pytest.mark.skipif(STST is None, reason="no stst; run `motion-spec setup`")
+@pytest.mark.parametrize("source", [([ARM_DEVICE], [])], indirect=True)
 def test_a_home_is_rejected_on_a_real_device(tmp_path: Path, source: Path) -> None:
     """A home stated for a real run is a number the deployment believes in and nothing acts on."""
-    payload = tmp_path / "payload.json"
-    payload.write_text(
-        json.dumps(
-            {
-                "configuration": {
-                    **CONFIGURATION,
-                    "platform": {"simulated": False, "config": str(tmp_path / "robot.toml")},
-                    "config_poses": [],
-                },
-                "resources": {
-                    "device_kinds": DEVICE_KINDS,
-                    "by_kind": {"serial_chain": [{**ARM_ROBOT, "devices": [ARM_DEVICE]}]},
-                },
-            }
-        )
-    )
-    render_template(STST, ROBIF2B, "config_check", payload, source / "code" / CONFIG_CHECK)
     config = tmp_path / "robot.toml"
 
     config.write_text(ARM_SECTION + "home = [0.0, 0.6, 3.14, -2.0, 0.0, 1.1, 1.57]\n")
@@ -221,40 +192,36 @@ def test_a_home_is_rejected_on_a_real_device(tmp_path: Path, source: Path) -> No
 
 
 @pytest.mark.parametrize(
-    ("devices", "missing"),
+    ("source", "missing"),
     [
-        ([{"kind": "KinovaGen3-2F85", "config_key": "agents.arm1", "drives": ""}, FT_DEVICE], None),
         (
-            [
-                ARM_DEVICE,
-                {"kind": "Robotiq2F85", "config_key": "agents.gripper1", "drives": ""},
-                FT_DEVICE,
-            ],
+            (
+                [{"kind": "KinovaGen3-2F85", "config_key": "agents.arm1", "drives": ""}, FT_DEVICE],
+                [],
+            ),
+            None,
+        ),
+        (
+            (
+                [
+                    ARM_DEVICE,
+                    {"kind": "Robotiq2F85", "config_key": "agents.gripper1", "drives": ""},
+                    FT_DEVICE,
+                ],
+                [],
+            ),
             r"no \[agents.gripper1\] section",
         ),
     ],
+    indirect=["source"],
     ids=["interconnect", "separate"],
 )
 @pytest.mark.skipif(STST is None, reason="no stst; run `motion-spec setup`")
 def test_the_authored_device_decides_which_sections_the_config_needs(
-    tmp_path: Path, source: Path, devices: list, missing: str | None
+    tmp_path: Path, source: Path, missing: str | None
 ) -> None:
     """The gripper's route is authored, not inferred: one section under the arm's device, two
     under separate ones."""
-    payload = tmp_path / "payload.json"
-    payload.write_text(
-        json.dumps(
-            {
-                "configuration": {
-                    **CONFIGURATION,
-                    "platform": {"simulated": False, "config": str(tmp_path / "robot.toml")},
-                    "config_poses": [],
-                },
-                "resources": {"by_kind": {"serial_chain": [{**ARM_ROBOT, "devices": devices}]}},
-            }
-        )
-    )
-    render_template(STST, ROBIF2B, "config_check", payload, source / "code" / CONFIG_CHECK)
     config = tmp_path / "robot.toml"
     config.write_text(ARM_SECTION + FT_SECTION)
     if missing:

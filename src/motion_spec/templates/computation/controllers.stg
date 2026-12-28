@@ -80,8 +80,8 @@ class AdmittanceFilter {
 // A feed-forward controller keeps state only for the admittance filter producing its reference.
 struct FeedForwardControl {
 <if(computation.uses.("Admittance"))>    AdmittanceFilter adm_filter;
-    void reset(bool = false) { adm_filter = AdmittanceFilter{}; }
-<else>    void reset(bool = false) {}
+    void reset() { adm_filter = AdmittanceFilter{}; }
+<else>    void reset() {}
 <endif>    void clear_error_history() {}
 };<if(computation.uses.("ProportionalIntegralDerivative"))>
 
@@ -99,8 +99,6 @@ struct PIDGains {
 
 class PIDControl {
   public:
-    PIDControl() = default;
-
     // dt is the time the loop measured for this tick, not the nominal period.
     double control(double error, double dt, const PIDGains &gains) {
         return control_impl(error, 0.0, false, dt, gains);
@@ -138,15 +136,9 @@ class PIDControl {
     }
 
     // Re-arm on motion entry. The stored error belongs to whenever this motion last ran, so
-    // differencing across that gap would yield a huge one-step derivative.
-    //
-    // retain_integral says the setpoint cannot move between entries, so the accumulated effort
-    // still describes the same standing disturbance. Dropping it there re-opens the offset on
-    // every entry, which a motion re-entered faster than the integral rebuilds never closes.
-    void reset(bool retain_integral = false) {
-        if (!retain_integral) {
-            err_integ = 0.0;
-        }
+    // differencing across that gap would yield a huge one-step derivative. The integral stays: a
+    // motion re-entered faster than it rebuilds would never close a standing offset.
+    void reset() {
         err_last = 0.0;
         first_sample = true;
 <if(computation.uses.("VelocityProfile"))>
@@ -187,8 +179,6 @@ struct ImpedanceGains {
 
 class ImpedanceControl {
   public:
-    ImpedanceControl() = default;
-
     // dt is the time the loop measured for this tick, not the nominal period.
     double control(double error, double dt, const ImpedanceGains &gains) {
         const double err_diff = first_sample ? 0.0 : ((error - err_last) / dt);
@@ -205,10 +195,7 @@ class ImpedanceControl {
     bool is_first_sample() const { return first_sample; }
 
     // See PIDControl::reset().
-    void reset(bool retain_integral = false) {
-        if (!retain_integral) {
-            err_int = 0.0;
-        }
+    void reset() {
         err_last = 0.0;
         first_sample = true;
     }
@@ -233,7 +220,7 @@ controller-member-ImpedanceController(controller) ::= <<
 >>
 
 // The tuning a controller's step applies, read off the algorithm data at the call site. Field order
-// is the gains struct's in runtime.stg.
+// is the gains struct's.
 control-gains(function) ::= <<
 <({control-gains-<function.controller_type>})(function)>
 >>
@@ -256,21 +243,6 @@ integral-bound-upper(saturation) ::= <<
 
 controller-member-FeedForwardController(controller) ::= <<
     motion_spec::runtime::FeedForwardControl <controller.id>;
->>
-
-// Re-arm a controller when its motion is entered. FeedForward carries state only for a filter.
-controller-reset(motion_id, controller) ::= <<
-<if(controller.type)><({controller-reset-<controller.type>})(motion_id, controller)><endif>
->>
-
-controller-reset-ProportionalIntegralDerivative(motion_id, controller) ::= <<
-<motion_id>_state_instance.<controller.id>.reset(true);
->>
-
-controller-reset-ImpedanceController ::= controller-reset-ProportionalIntegralDerivative
-
-controller-reset-FeedForwardController(motion_id, controller) ::= <<
-<motion_id>_state_instance.<controller.id>.reset();
 >>
 
 emit-call-Admittance(function, views) ::= <<

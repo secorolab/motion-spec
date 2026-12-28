@@ -71,7 +71,7 @@ jobs:
           path: docs/_build/html
           retention-days: 1
 
-  # Build on every branch and PR so failures surface early; publish from main, dev or a
+  # A PR to main or dev only builds, so failures surface early; publish from main, dev or a
   # release tag.
   deploy:
     name: Deploy documentation

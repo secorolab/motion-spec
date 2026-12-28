@@ -20,7 +20,14 @@ from rdflib.namespace import PROV, RDF, RDFS, SOSA
 from scene_dsl.rdf_parser.vocab import NS_MM_ROS
 
 from motion_spec.classes.base import unique_by_id
-from motion_spec.classes.geometry import Direction, Orientation, Pose, Position, SpatialCoordinate
+from motion_spec.classes.geometry import (
+    Direction,
+    Orientation,
+    Pose,
+    Position,
+    SpatialCoordinate,
+    Subspace,
+)
 from motion_spec.classes.motion import DataValue
 from motion_spec.rdf_parser import quantities, ros_messages
 from motion_spec.rdf_parser.data_access import PORT_WRITERS
@@ -39,13 +46,6 @@ def member_descriptor(member: str):
 
 
 # key order inside each descriptor is load-bearing for the frame layout
-POSE_AXIS_DESCRIPTORS = (
-    ("position", lambda quantity_id, axis: {"kind": "pose_pos", "id": quantity_id, "axis": axis}),
-    (
-        "orientation",
-        lambda quantity_id, axis: {"kind": "pose_orient", "id": quantity_id, "axis": axis},
-    ),
-)
 TWIST_AXIS_DESCRIPTORS = (
     ("angular", member_descriptor("rot")),
     ("linear", member_descriptor("vel")),
@@ -60,11 +60,13 @@ AXIS_DESCRIPTORS_BY_TYPE = {
     "Orientation": (
         ("", lambda quantity_id, axis: {"kind": "orientation", "id": quantity_id, "axis": axis}),
     ),
-    "Pose": POSE_AXIS_DESCRIPTORS,
-    "VelocityTwist": TWIST_AXIS_DESCRIPTORS,
     "AccelerationTwist": TWIST_AXIS_DESCRIPTORS,
     "PoseDifference": TWIST_AXIS_DESCRIPTORS,
-    "Wrench": (("torque", member_descriptor("torque")), ("force", member_descriptor("force"))),
+}
+MEMBER_BY_SUBSPACE = {
+    "VelocityTwist": {Subspace.Linear: "vel", Subspace.Angular: "rot"},
+    "AccelerationTwist": {Subspace.Linear: "vel", Subspace.Angular: "rot"},
+    "Wrench": {Subspace.Linear: "force", Subspace.Angular: "torque"},
 }
 COMPOSITE_SUPEROBJECTS = {
     "Pose",
@@ -76,17 +78,14 @@ COMPOSITE_SUPEROBJECTS = {
 }
 
 
-def scalar_descriptor(quantity: dict, quantity_id: str, data_ids, spatial_ids, indexed_views):
-    """How a scalar quantity is sampled: as a literal, through a view, or off its own field."""
+def scalar_descriptor(quantity_id: str, spatial_ids, indexed_views):
+    """How a scalar quantity is sampled: through a view, or off its own field."""
     if quantity_id not in indexed_views:
-        if quantity.get("value") is not None and quantity_id not in data_ids:
-            return {"kind": "literal", "value": str(quantity["value"])}
-
-        return {"kind": "data", "id": quantity_id} if quantity_id in data_ids else None
+        return {"kind": "data", "id": quantity_id}
     views = indexed_views[quantity_id]
     if not all(view.axis is not None for view in views):
         # a directionless view would repeat its logged superobject slot
-        if quantity_id in data_ids and not any(
+        if not any(
             view.direction is None and view.superobject.id in spatial_ids for view in views
         ):
             return {"kind": "data", "id": quantity_id}
@@ -96,6 +95,10 @@ def scalar_descriptor(quantity: dict, quantity_id: str, data_ids, spatial_ids, i
         raise ConstraintViolation(
             "telemetry", f"quantity sampling: '{quantity_id}' belongs to incompatible MAP views"
         )
+    superobject, subspace, axis = views[0].superobject, views[0].subspace, views[0].axis
+    if isinstance(superobject, SpatialCoordinate) and superobject.members:
+        member = MEMBER_BY_SUBSPACE[superobject.type][subspace]
+        return member_descriptor(member)(superobject.id, "XYZ".index(axis.value.upper()))
     if next(iter(types)) in COMPOSITE_SUPEROBJECTS:
         return {"kind": "access", "ref": quantity_id}
 
@@ -172,7 +175,7 @@ def ros_standing(model, data_structures, control_period_ns: int, segment_by_iri:
             continue
         records = standing_records(model, node, by_id)
         rate_hz = ros_messages.publish_rate(model, rate_node, f"'{model.id(node)}'")
-        pub_id = f"{model.id(node)}_pub".replace("-", "_")
+        pub_id = f"{model.id(node)}_pub"
         channel, type_name = ros_messages.ros_channels(model).get(node, (None, ""))
         shape = ros_messages.standing_shape(type_name, records[0][1].type)
         entry_shape = shape["entry"]
@@ -188,7 +191,7 @@ def ros_standing(model, data_structures, control_period_ns: int, segment_by_iri:
         )
         publish = {
             "pub_id": pub_id,
-            "channel": channel or "",
+            "channel": channel,
             # at or above the loop rate, every cycle
             "divider": max(1, round(1.0 / (rate_hz * period_s))),
             "entries": entries,
@@ -198,14 +201,7 @@ def ros_standing(model, data_structures, control_period_ns: int, segment_by_iri:
             "pkg": shape["package"],
             **{
                 key: shape[key]
-                for key in (
-                    "type_name",
-                    "cpp_type",
-                    "include",
-                    "frame_path",
-                    "auto_time",
-                    "auto_context_id",
-                )
+                for key in ("cpp_type", "include", "frame_path", "auto_time", "auto_context_id")
             },
         }
         standing.append(
@@ -277,7 +273,6 @@ def standing_payloads(
         entry = {
             "pub_id": pub_id,
             "value_id": record.id,
-            "value_type": record.type,
             "carrier": shape["carrier"],
         }
         if entry_shape is None:
@@ -352,6 +347,26 @@ def stated_against(record, segment_by_iri: dict, where: str) -> str | None:
     return quantities.world_segment(segment_by_iri, record.as_seen_by.uri, f"topic '{where}'")
 
 
+def goal_status_slot(model, act):
+    """The node holding an action's goal status.
+
+    Raises:
+        ConstraintViolation: the action declares no goal-status slot, or several.
+    """
+    slots = [
+        node
+        for node in model.graph.subjects(PROV.wasDerivedFrom, act)
+        if quantities.goal_status_act(model, node) == act
+    ]
+    if len(slots) != 1:
+        raise ConstraintViolation(
+            "communication",
+            f"action '{model.id(act)}' declares {len(slots) or 'no'} goal-status slots -- "
+            "it declares one",
+        )
+    return slots[0]
+
+
 def ros_action_clients(model, server) -> list:
     """The ROS action clients the detect acts ask for, one per act.
 
@@ -382,18 +397,7 @@ def ros_action_clients(model, server) -> list:
         detect = ros_messages.detect_shape(
             type_name, str(graph.value(act, NS_MM_ROS["field-path"]) or "")
         )
-        slots = [
-            node
-            for node in graph.subjects(PROV.wasDerivedFrom, act)
-            if quantities.goal_status_act(model, node) == act
-        ]
-        if len(slots) != 1:
-            raise ConstraintViolation(
-                "communication",
-                f"action '{model.id(act)}' declares {len(slots) or 'no'} goal-status slots -- "
-                "it declares one",
-            )
-        status_slot = slots[0]
+        status_slot = goal_status_slot(model, act)
         rows = written[str(act)]
         watching = set(graph.subjects(CSTR["quantity"], status_slot))
         watching |= {
@@ -419,15 +423,14 @@ def ros_action_clients(model, server) -> list:
             {
                 "act_id": model.id(act),
                 "client_id": f"{model.id(act)}_client",
-                "channel": channel or "",
-                "type_name": type_name,
+                "channel": channel,
                 "cpp_type": shape["cpp_type"],
                 "include": shape["include"],
                 "pkg": shape["package"],
                 "status_id": model.id(status_slot),
                 "motion": motion_id,
                 "target_iris": list({row["target_iri"] for row in rows}),
-                "written_poses": [dict(row) for row in rows],
+                "written_poses": rows,
                 **detect,
             }
         )
@@ -461,7 +464,7 @@ def ros_subscriptions(model, motions) -> list:
                 shapes[message.topic_id] = ros_messages.shape_of(root, type_name, package, include)
                 by_topic[message.topic_id] = {
                     "sub_id": message.topic_id,
-                    "channel": channel or "",
+                    "channel": channel,
                     "cpp_type": cpp_type,
                     "include": include,
                     "pkg": package,
@@ -483,9 +486,7 @@ def ros_subscriptions(model, motions) -> list:
     return list(by_topic.values())
 
 
-
-
-def add_goal_status_values(model, algorithm_data: list, action_clients, server) -> None:
+def add_goal_status_values(algorithm_data: list, action_clients, server) -> None:
     """Give each act's goal status a D-block the client writes and the until reads, and the
     served action's one the server writes and its goal monitor reads.
 
@@ -497,16 +498,12 @@ def add_goal_status_values(model, algorithm_data: list, action_clients, server) 
     if server is not None:
         status_ids.append(server["status_id"])
     for status_id in status_ids:
-        parent = model.iri_of(status_id)
-        if parent is None:
-            raise RuntimeError(f"goal status: '{status_id}' has no IRI to derive from")
         if status_id not in present:
             present.add(status_id)
             algorithm_data.append(DataValue(id=status_id, type="IntCounter"))
-        model.register_derived(status_id, parent, "status", PROV.wasDerivedFrom)
 
 
-def action_server(model, fsm) -> dict | None:
+def action_server(model) -> dict | None:
     """The action server the model declares, or None when it declares none.
 
     Everything the generated server needs comes off the action the model named: the C++ type it
@@ -517,8 +514,8 @@ def action_server(model, fsm) -> dict | None:
     reaches that point.
 
     Raises:
-        ConstraintViolation: the model serves goals without importing an FSM, or no monitor
-            watches the served action's goal status -- either way nothing could start
+        ConstraintViolation: no monitor watches the served action's goal status, so nothing
+            could start
     """
     graph = model.graph
     served = [
@@ -535,25 +532,8 @@ def action_server(model, fsm) -> dict | None:
     if not served:
         return None
     node = served[0]
-    if not fsm:
-        raise ConstraintViolation(
-            "communication",
-            f"'{model.id(node)}' serves goals, but the model imports no FSM, so an "
-            "accepted goal has nothing to start",
-        )
 
-    slots = [
-        slot
-        for slot in graph.subjects(PROV.wasDerivedFrom, node)
-        if quantities.goal_status_act(model, slot) == node
-    ]
-    if len(slots) != 1:
-        raise ConstraintViolation(
-            "communication",
-            f"served action '{model.id(node)}' declares {len(slots) or 'no'} goal-status slots "
-            "-- it declares one",
-        )
-    status_slot = slots[0]
+    status_slot = goal_status_slot(model, node)
     if not any(
         (None, CSTR_HDL["constraint"], condition) in graph
         for condition in graph.subjects(CSTR["quantity"], status_slot)
@@ -573,8 +553,7 @@ def action_server(model, fsm) -> dict | None:
         )
 
     return {
-        "action_name": str(action_name),
-        "type_name": type_name,
+        "action_name": action_name,
         "cpp_type": shape["cpp_type"],
         "result_cpp_type": result["cpp_type"],
         "include": shape["include"],
@@ -663,7 +642,6 @@ def quantity_parts(rows, computation, algorithm_data) -> list[tuple]:
     """What the frame samples of the quantity rows, as `(source row, component, sample
     descriptor)`: one part per axis of a spatial quantity, one per sampled scalar.
     """
-    data_ids = {item.id for item in algorithm_data if item.id}
     spatial_ids = {
         item.id for item in algorithm_data if item.type in SPATIAL_POOL_BY_TYPE and item.id
     }
@@ -674,20 +652,19 @@ def quantity_parts(rows, computation, algorithm_data) -> list[tuple]:
         if not quantity_id or quantity_id in spatial_ids:
             continue
         if quantity.get("type") != "Quantity":
-            if quantity_id in data_ids:
-                parts.extend(
-                    (
-                        quantity,
-                        f"{prefix}.{name}" if prefix else name,
-                        make_descriptor(quantity_id, index),
-                    )
-                    for prefix, make_descriptor in AXIS_DESCRIPTORS_BY_TYPE.get(
-                        quantity.get("type"), ()
-                    )
-                    for index, name in enumerate("xyz")
+            parts.extend(
+                (
+                    quantity,
+                    f"{prefix}.{name}" if prefix else name,
+                    make_descriptor(quantity_id, index),
                 )
+                for prefix, make_descriptor in AXIS_DESCRIPTORS_BY_TYPE.get(
+                    quantity.get("type"), ()
+                )
+                for index, name in enumerate("xyz")
+            )
             continue
-        descriptor = scalar_descriptor(quantity, quantity_id, data_ids, spatial_ids, indexed_views)
+        descriptor = scalar_descriptor(quantity_id, spatial_ids, indexed_views)
         if descriptor is not None:
             parts.append((quantity, "", descriptor))
 

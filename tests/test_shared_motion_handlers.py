@@ -20,7 +20,7 @@ MODEL = Path(__file__).parent / "fixtures" / "shared_motion" / "shared_motion.ro
 
 
 @pytest.fixture(scope="module")
-def shared_units(tmp_path_factory: pytest.TempPathFactory) -> dict[str, list]:
+def shared_units() -> dict[str, list]:
     """The motion units of a model whose S_FIRST and S_SECOND states realize the same hold,
     grouped by the specification they realize, keeping only the shared ones.
 

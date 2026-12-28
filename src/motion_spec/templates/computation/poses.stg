@@ -8,14 +8,9 @@ component-value(comp, views) ::= <<
 >>
 
 rotation-template ::= [
-    "quaternion": "pose-rotation-quaternion",
     "euler": "pose-rotation-euler",
     "relative": "pose-rotation-relative",
     default: "pose-rotation-quaternion"
-]
-
-delta-rotation-template ::= [
-    default: "delta-rotation-quaternion"
 ]
 
 delta-component(c) ::= <%
@@ -27,7 +22,7 @@ KDL::Rotation::Quaternion(<op.delta:{c | <delta-component(c)>}; separator=", ">)
 %>
 
 relative-operand(op) ::= <%
-<if(op.pose)>data.<op.pose>.M<else><(delta-rotation-template.(op.representation))(op)><endif>
+<if(op.pose)>data.<op.pose>.M<else><delta-rotation-quaternion(op)><endif>
 %>
 
 pose-rotation-relative(pose, views) ::= <%

@@ -170,9 +170,6 @@ def control_run(run_dir: Path, action: str, value: float | None = None) -> dict:
             "alive": acknowledged(channel),
             "paused": channel.paused,
             "speed": channel.speed,
-            "seq": channel.seq,
-            "applied": channel.applied,
-            "speed_range": [SPEED_MIN, SPEED_MAX],
         }
     finally:
         channel.close()

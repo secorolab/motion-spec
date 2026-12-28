@@ -14,7 +14,7 @@ from rdflib import Dataset, Literal, URIRef
 from rdflib.namespace import RDF, XSD
 
 from motion_spec.classes.constraints import Constraint
-from motion_spec.classes.handlers import ConstraintEvaluator, EvaluatorType, LevelMonitor
+from motion_spec.classes.handlers import ConstraintEvaluator, LevelMonitor
 from motion_spec.classes.motion import MotionUnit
 from motion_spec.rdf_parser.coordination import constraint_evaluator, set_motion_conditions
 from motion_spec.rdf_parser.model import Model
@@ -24,9 +24,7 @@ NS = "https://example.test/"
 
 def test_a_monitor_watching_nothing_evaluable_is_rejected() -> None:
     # It would render as a constant false: the event never fires and the FSM never leaves.
-    watcher = LevelMonitor(
-        id="mon_held", monitor_type="LevelMonitor", error=None, flag="held", is_until_aggregate=True
-    )
+    watcher = LevelMonitor(id="mon_held", error=None, flag="held", is_until_aggregate=True)
     unit = MotionUnit(
         id="motion_probe",
         motion_id="",
@@ -37,7 +35,6 @@ def test_a_monitor_watching_nothing_evaluable_is_rejected() -> None:
         until_evaluators=[
             ConstraintEvaluator(
                 id="eval_c_held",
-                type_=EvaluatorType.ErrorEvaluator,
                 constraint=Constraint(id="c_held", quantity=None, parameter=None),
                 error=None,
             )

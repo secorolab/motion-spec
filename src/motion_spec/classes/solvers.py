@@ -36,9 +36,9 @@ from motion_spec.classes.qudt import Quantity, QuantityKind, Unit
 class AccelerationConstraint:
     """An acceleration constraint (axis- or direction-aligned) on a solver.
 
-    One driver record for every driven family: `acceleration_energy` and `saturation` are set
-    only by ACHD, `acceleration` only by RNE, `velocity` only by IVK. Absent means another family
-    built this record -- no sentinel, the family that built it is the fact.
+    One driver record for every driven family: `acceleration_energy` is set only by ACHD,
+    `acceleration` only by RNE, `velocity` only by IVK. Absent means another family built this
+    record -- no sentinel, the family that built it is the fact.
     """
 
     id: str
@@ -51,7 +51,6 @@ class AccelerationConstraint:
     base_aligned: bool = True
     direction: Direction | None = None
     moment_direction: Direction | None = None
-    saturation: Saturation | None = None
     type: str = field(default="AccelerationConstraint")
 
 
@@ -178,7 +177,6 @@ class MotionDrivers:
     cartesian_velocity: list[AccelerationConstraint] = field(default_factory=list)
     pose_target: PoseTarget | None = None
     joint_force: list[JointForceSpecification] = field(default_factory=list)
-    has_cartesian_force: bool = False
     norm_saturations: list[NormSaturation] = field(default_factory=list)
     axis_saturations: list[AxisSaturation] = field(default_factory=list)
     type: str = field(default="MotionDrivers")
@@ -226,7 +224,6 @@ class VelocityCompositionSolver:
     """A base velocity-composition solver."""
 
     id: str
-    configuration: str
     velocity: VelocityTwist
     agent_iri: str
     kind: str = field(default="mobile_base")
@@ -243,6 +240,5 @@ class ForceDistributionSolver:
     agent_iri: str
     forces: tuple = field(default=())
     handlers: tuple = field(default=())
-    world_index_names: dict = field(default_factory=dict)
     kind: str = field(default="mobile_base")
     type: str = field(default="ForceDistributionSolver")

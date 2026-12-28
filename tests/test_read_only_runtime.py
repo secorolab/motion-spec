@@ -82,4 +82,4 @@ def test_a_read_only_slice_on_a_torque_commanded_runtime_is_rejected(read_agent,
         if rejection
         else contextlib.nullcontext()
     ):
-        annotate_runtime(chain, motions)
+        annotate_runtime(chain, motions, {}, {})

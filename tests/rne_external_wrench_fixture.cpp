@@ -3,11 +3,11 @@
 //
 // What an RNE solver does with a modelled external wrench, run against KDL itself.
 //
-// The generated code states the wrench the way the model authors it: in the chain root's
-// orientation, about the attached segment's origin, and as a force the arm generates there.
-// Vereshchagin takes that as written; RNEA reads f_ext[i] in segment i's own frame and enters it
-// as `-J_i^T f_ext`. This runs the exact sequence `solver-assign-f-ext-RNE` emits and checks the
-// torque it produces is `+J_i^T F`, and that handing RNEA the wrench as authored is not.
+// The model authors the wrench in a frame's axes, about a point, and as a force the arm generates
+// there. Vereshchagin takes it in the chain root's orientation about the attached segment's
+// origin; RNEA reads f_ext[i] in segment i's own frame and enters it as `-J_i^T f_ext`. This runs
+// the derived wrench steps and `solver-assign-f-ext-RNE` as rendered, and checks the torque it
+// produces is `+J_i^T F`, and that handing RNEA the wrench unrotated and unnegated is not.
 
 #include <cmath>
 #include <cstdio>
@@ -72,6 +72,21 @@ void report(const char *label, const KDL::JntArray &tau) {
     }
 }
 
+// What the rendered sequence reads and writes, named as the generated program names it.
+struct Robot {
+    struct {
+        KDL::Wrenches f_ext;
+    } arm_state;
+};
+
+struct Data {
+    KDL::Wrench push;
+    KDL::Frame tool_in_contact;
+    KDL::Frame contact_in_link;
+    KDL::Wrench push_in_contact;
+    KDL::Wrench push_on_link;
+};
+
 }  // namespace
 
 int main() {
@@ -94,23 +109,27 @@ int main() {
     KDL::ChainIdSolver_RNE rnea(chain, KDL::Vector(0.0, 0.0, -9.81));
     KDL::ChainFkSolverPos_recursive fk_pos(chain);
 
-    // A pure +Z push in the chain root's orientation -- an elbow support, in the shape the model
-    // writes one.
-    const KDL::Wrench wrench(KDL::Vector(0.0, 0.0, 40.0), KDL::Vector::Zero());
+    // The poses in the chain root's axes.
+    KDL::Frame link;
+    fk_pos.JntToCart(q, link, kForcedSegment);
+    const KDL::Frame tool(KDL::Rotation::RotY(0.7), KDL::Vector(0.1, 0.0, 0.2));
+    const KDL::Frame contact(KDL::Rotation::RotY(-0.4), KDL::Vector(0.3, 0.0, 0.5));
+    Robot robot{{KDL::Wrenches(ns)}};
 
-    KDL::Wrenches f_ext(ns);
+    // A push as the model writes one: in the tool's axes, about the contact point.
+    Data data{KDL::Wrench(KDL::Vector(5.0, 0.0, 40.0), KDL::Vector(0.0, 3.0, 0.0)),
+              contact.Inverse() * tool, link.Inverse() * contact, {}, {}};
+    const KDL::Vector force = tool.M * data.push.force;
+    const KDL::Wrench wrench(force, tool.M * data.push.torque + (contact.p - link.p) * force);
+
     KDL::JntArray tau_free(nj);
-    rnea.CartToJnt(q, qd, qdd, f_ext, tau_free);
+    rnea.CartToJnt(q, qd, qdd, robot.arm_state.f_ext, tau_free);
 
-    // The frame and sign `solver-assign-f-ext-RNE` emits. The generated code takes that frame
-    // off the world pass; chain FK stands in for it here, which is the same pose.
-    KDL::Frame f_ext_frame;
-    fk_pos.JntToCart(q, f_ext_frame, kForcedSegment);
-    f_ext[kForcedSegment - 1] -= f_ext_frame.M.Inverse() * wrench;
+#include "assign_f_ext.inc"
     KDL::JntArray tau_fixed(nj);
-    rnea.CartToJnt(q, qd, qdd, f_ext, tau_fixed);
+    rnea.CartToJnt(q, qd, qdd, robot.arm_state.f_ext, tau_fixed);
 
-    // The wrench handed over as authored, which is what Vereshchagin wants and RNEA does not.
+    // The wrench as Vereshchagin wants it and RNEA does not.
     KDL::Wrenches f_ext_authored(ns);
     f_ext_authored[kForcedSegment - 1] += wrench;
     KDL::JntArray tau_authored(nj);

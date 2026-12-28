@@ -11,20 +11,16 @@ than split into a C++ case per accessor.
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
+from support import REQUIRES_KDL_PROGRAM, STST, run_kdl_fixture
 
 from motion_spec.generation.codegen import render_template
-from motion_spec.setup import find_stst
 
-TESTS = Path(__file__).resolve().parent
-FIXTURE = TESTS / "world_model_fixture.cpp"
-KDL = TESTS.parents[2] / "install" / "orocos_kdl"
-COMPILER = shutil.which("g++") or shutil.which("c++")
-STST = find_stst()
+pytestmark = REQUIRES_KDL_PROGRAM
+
+FIXTURE = Path(__file__).parent / "world_model_fixture.cpp"
 
 # The smallest payload that renders the shipped runtime header: the world model is rendered only
 # for a program that declares a scene tree, and the solver runtime only for one that drives a
@@ -38,15 +34,6 @@ PAYLOAD = {
     },
     "computation": {"uses": {"SolverRNE": True}},
 }
-
-pytestmark = [
-    pytest.mark.skipif(STST is None, reason="no stst; run `motion-spec setup`"),
-    pytest.mark.skipif(COMPILER is None, reason="no C++ compiler"),
-    pytest.mark.skipif(
-        not (KDL / "include" / "kdl" / "tree.hpp").is_file(),
-        reason="orocos_kdl is not built in this workspace",
-    ),
-]
 
 
 # verify: two arms in one tree plus a second tree, read through one object. Every required pose
@@ -65,25 +52,5 @@ def test_the_world_model_fixture_passes(tmp_path: Path, mode: str, flags: tuple)
     render_template(
         STST, "backend/mj_kdl/main", "runtime_header", payload, tmp_path / "runtime.hpp"
     )
-    binary = tmp_path / "world_model"
-    subprocess.run(
-        [
-            COMPILER,
-            "-std=c++20",
-            "-O3",
-            "-DNDEBUG",
-            *flags,
-            f"-I{tmp_path}",
-            f"-I{KDL / 'include'}",
-            "-I/usr/include/eigen3",
-            str(FIXTURE),
-            "-o",
-            str(binary),
-            f"-L{KDL / 'lib'}",
-            "-lorocos-kdl",
-            f"-Wl,-rpath,{KDL / 'lib'}",
-        ],
-        check=True,
-    )
-    done = subprocess.run([str(binary), mode], capture_output=True, text=True, check=False)
+    done = run_kdl_fixture(FIXTURE, tmp_path, mode, flags=("-O3", "-DNDEBUG", *flags))
     assert done.returncode == 0, done.stdout + done.stderr

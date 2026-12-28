@@ -113,10 +113,8 @@ def for_the_file():
     return readable
 
 
-def log_header(log: Path | None, command: str, facts: dict[str, object]) -> None:
+def log_header(log: Path, command: str, facts: dict[str, object]) -> None:
     """Open LOG with what produced it: after a crash the file is all that is left."""
-    if log is None:
-        return
     log.parent.mkdir(parents=True, exist_ok=True)
     width = max((len(key) for key in facts), default=0)
     lines = [
@@ -166,7 +164,7 @@ def show_warning(message, category, filename, lineno, file=None, line=None) -> N
 
 
 @contextmanager
-def mirrored_stderr(log: Path | None):
+def mirrored_stderr(log: Path):
     """Keep what motion-spec itself says in LOG, beside what its tools said.
 
     The warnings a model raises and the lines the CLI prints are this process's, so `tee` never
@@ -183,21 +181,13 @@ def mirrored_stderr(log: Path | None):
 
 
 def tee(
-    command: list,
-    *,
-    log: Path | None,
-    cwd: Path | None = None,
-    env: dict[str, str] | None = None,
-    check: bool = True,
-) -> int:
+    command: list, *, log: Path, cwd: Path | None = None, env: dict[str, str] | None = None
+) -> None:
     """Run COMMAND, showing its output as it happens and keeping a copy in LOG.
 
     Under a pty: a pipe would make git and cmake switch to their non-interactive output.
     """
     argv = [str(part) for part in command]
-    if log is None:
-        return subprocess.run(argv, cwd=cwd, env=env, check=check).returncode
-
     log.parent.mkdir(parents=True, exist_ok=True)
     controller, worker = pty.openpty()
     indent = indenter()
@@ -241,9 +231,8 @@ def tee(
         os.close(controller)
         if worker >= 0:
             os.close(worker)
-    if check and returncode:
+    if returncode:
         raise subprocess.CalledProcessError(returncode, argv)
-    return returncode
 
 
 def copy_output(controller: int, sink, indent, readable) -> None:

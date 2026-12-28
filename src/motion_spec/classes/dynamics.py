@@ -30,7 +30,6 @@ class Saturation:
     """Input/output saturation limits applied to a signal."""
 
     id: str
-    input_signal: Quantity
     output_signal: Quantity
     maximum: Quantity | None = None
     lower: Quantity | None = None

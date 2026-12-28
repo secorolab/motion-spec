@@ -117,6 +117,8 @@ def test_crashed_run_leaves_its_error_output(tmp_path: Path, source_tree: Path) 
     executable = tmp_path / "noisy-fail"
     executable.write_text(NOISY_EXECUTABLE.format(exit_code=3, source_log=""))
     executable.chmod(0o755)
+    now = datetime.now(UTC)
+    record_build(source_tree, source_tree / "code", executable, started=now, ended=now)
     run_dir = tmp_path / "runs" / "run-004"
 
     result = run_cataloged(run_dir, source_dir=source_tree, executable=executable)

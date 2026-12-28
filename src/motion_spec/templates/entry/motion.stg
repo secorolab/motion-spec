@@ -20,7 +20,6 @@ motion_header(motion, functions, views, solvers) ::= <<
 
 struct <motion.id>_state {
     bool active = false;
-    int active_steps = 0;
 <if(motion.active_elapsed_ids)>    double motion_start_time = -1.0;
 <endif>
 <if(motion.when_elapsed_ids)>    double when_start_time = -1.0;
@@ -50,7 +49,7 @@ inline void update_<motion.id>(
 }><if(motion.serial_chain_solvers)><chain-prepare-block(motion.serial_chain_solvers, solvers)><endif>
 <motion.snapshots:{snap | <emit-triggered-snapshot(snap, functions, views)>}; separator=""><motion.declared_pose_components:{pose | <materialize-pose-component(pose, views)><\n>}; separator="">}
 
-inline void monitor_when_<motion.id>(<sig-params(motion.id, motion.when_needs_state, motion.when_needs_data, motion.when_needs_robot, motion.when_needs_events)>) {
+inline void monitor_when_<motion.id>(<sig-params(motion.id, motion.when_needs_state, motion.when_needs_data, motion.when_needs_robot)>) {
 <if(motion.when_elapsed_ids)>    if (state.when_start_time \< 0.0) {
         state.when_start_time = data.clock_time_s;
     }
@@ -67,7 +66,7 @@ inline void monitor_when_<motion.id>(<sig-params(motion.id, motion.when_needs_st
 <endif>
 }
 
-inline void monitor_until_<motion.id>(<sig-params(motion.id, motion.until_needs_state, motion.until_needs_data, motion.until_needs_robot, motion.until_needs_events)>) {
+inline void monitor_until_<motion.id>(<sig-params(motion.id, motion.until_needs_state, motion.until_needs_data, motion.until_needs_robot)>) {
 <schedule-block(motion.until_schedule, functions, views)>
 <if(motion.until_monitors)>
 <if(motion.until_schedule)>
@@ -80,8 +79,7 @@ inline void monitor_until_<motion.id>(<sig-params(motion.id, motion.until_needs_
 inline void control_<motion.id>(
     <motion.id>_state &state,
     algorithm_data &data,
-    [[maybe_unused]] robot_io &robot<if(motion.control_needs_events)>,
-    motion_spec_event_buffer &events<endif>) {
+    [[maybe_unused]] robot_io &robot) {
 <schedule-block(motion.while_pre_schedule, functions, views)>
 <! Again here: a component the until or while_pre schedule computes is fresh only after them. !>
 <motion.declared_pose_components:{pose | <materialize-pose-component(pose, views)>}; separator="\n">
@@ -102,12 +100,7 @@ inline void apply_<motion.id>(<sig-params(motion.id, motion.apply_needs_state, m
 <chain-stage-block(motion.serial_chain_solvers, solvers)>
 <endif>
 <command-forwarding(motion)><if(motion.perturbations)><perturbation-apply-block(motion, views)><\n><endif>}
-<if(motion.serial_chain_solvers)>
-
-// Holds this motion's chains where they stand, for the coordinator states that select no motion.
-inline void hold_gravity_<motion.id>(robot_io &robot) {
-<chain-gravity-block(motion.serial_chain_solvers, solvers)>
-}<endif><if(motion.fsm_state || motion.is_when_gate_hold)>
+<if(motion.fsm_state || motion.is_when_gate_hold)>
 
 <fsm-step-function(motion, solvers)><endif>
 >>

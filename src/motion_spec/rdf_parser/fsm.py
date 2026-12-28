@@ -18,30 +18,10 @@ def apply_fsm_wiring(motions, fsm, solvers, tick) -> dict:
     TICK is the event the execution context's control cycle produces every step, or None.
 
     Raises:
-        ConstraintViolation: a motion declares no `until` and the model imports no FSM, so nothing
-            can end it; a snapshot triggers on an event the FSM does not declare; or a WHEN-gated
-            motion names no hold motion, or an unknown one.
+        ConstraintViolation: a snapshot or a monitor names an event the FSM does not declare; a
+            WHEN-gated motion names no hold motion, or an unknown one; two motions run in one
+            state; or an until monitor of the end-state motion fires no event.
     """
-    if not fsm:
-        stuck = [motion.id for motion in motions if not motion.has_until_condition]
-        if stuck:
-            raise ConstraintViolation(
-                "coordination",
-                f"motions {stuck} declare no 'until' condition and the model imports no "
-                "FSM, so nothing can end them; add an 'until' condition or coordinate the model "
-                "with an FSM",
-            )
-        resolve_occurrence_events(motions, {}, None)
-
-        return {
-            "cpp_namespace": None,
-            "header": None,
-            "start_state": None,
-            "step_event": None,
-            "step_transitions": [],
-            "start_holds": [],
-        }
-
     namespace = fsm["name"].lower()
     event_by_uri = {uri: token for token, uri in fsm["event_uris"].items()}
     step_event = event_by_uri.get(str(tick)) if tick is not None else None
@@ -52,9 +32,8 @@ def apply_fsm_wiring(motions, fsm, solvers, tick) -> dict:
         "start_state": fsm["start_state"],
         "step_event": step_event,
         "step_transitions": step_transitions,
-        "start_holds": start_holds(motions, solvers),
     }
-    bind_run_states(motions, fsm, namespace, meta)
+    bind_run_states(motions, fsm, meta)
     wire_retare_events(solvers, event_by_uri, namespace)
 
     units_by_motion: dict[str, list] = {}
@@ -62,6 +41,30 @@ def apply_fsm_wiring(motions, fsm, solvers, tick) -> dict:
         units_by_motion.setdefault(motion.motion_id, []).append(motion)
     for motion in motions:
         wire_motion_events(motion, event_by_uri, namespace, states_by_event, units_by_motion)
+
+    motion_by_state: dict[str, str] = {}
+    for motion in motions:
+        if not motion.fsm_state:
+            continue
+        other = motion_by_state.setdefault(motion.fsm_state, motion.id)
+        if other != motion.id:
+            raise ConstraintViolation(
+                "coordination",
+                f"motions '{other}' and '{motion.id}' both run in the state "
+                f"'{motion.fsm_state}' of the FSM '{namespace}' -- a state runs one motion",
+            )
+        if motion.runs_in_end_state:
+            silent = [mon.id for mon in motion.until_monitors if not mon.is_edge_triggered]
+            if silent:
+                raise ConstraintViolation(
+                    "coordination",
+                    f"motion '{motion.id}' runs in the end state '{motion.fsm_state}', where every "
+                    "until monitor must fire an event that ends the run; these fire none: "
+                    f"{', '.join(silent)}",
+                )
+    meta["start_holds"] = (
+        [] if fsm["start_state"] in motion_by_state else start_holds(motions, solvers)
+    )
 
     for motion in motions:
         motion.reentry_events = list(fired_by_state.get(motion.fsm_state, ()))
@@ -157,19 +160,24 @@ def event_source_state(states_by_event: dict, event_name: str, motion) -> str | 
     return next(iter(states), None)
 
 
-def bind_run_states(motions, fsm, namespace, meta: dict) -> None:
+def bind_run_states(motions, fsm, meta: dict) -> None:
     """Bind each motion that names a `runs-in` state to it, and record the end-state motion.
 
     Raises:
         ConstraintViolation: the state is not one the FSM declares, or a motion runs in the end
             state without a monitor on its until.
     """
-    state_by_uri = {uri: name for name, uri in fsm.get("state_uris", {}).items()}
+    state_by_uri = {uri: name for name, uri in fsm["state_uris"].items()}
     for motion in motions:
         if not motion.runs_in_state:
             continue
-        # textX resolves `runs-in` against the FSM's declared states
-        state = state_by_uri[motion.runs_in_state]
+        state = state_by_uri.get(motion.runs_in_state)
+        if state is None:
+            raise ConstraintViolation(
+                "coordination",
+                f"motion '{motion.id}' runs in '{motion.runs_in_state}', which the FSM "
+                f"'{fsm['name']}' does not declare.",
+            )
         motion.fsm_state = state
         if state != fsm["end_state"]:
             continue
@@ -216,8 +224,8 @@ def wire_motion_events(
     state its until/while events leave and its WHEN monitors to their hold motions.
 
     Raises:
-        ConstraintViolation: a snapshot triggers on an event the FSM does not declare, or a WHEN
-            monitor's hold is missing or ambiguous (see `gate_when_monitor`).
+        ConstraintViolation: a snapshot or a monitor names an event the FSM does not declare, or a
+            WHEN monitor's hold is missing or ambiguous (see `gate_when_monitor`).
     """
     for snapshot in motion.snapshots:
         trigger = event_by_uri.get(snapshot.trigger_event)
@@ -259,7 +267,8 @@ def gate_when_monitor(motion, monitor, state, units_by_motion: dict) -> None:
 
     Raises:
         ConstraintViolation: the monitor names no hold, an unknown one or one realized by several
-            handlers; or an in-state gate has no `runs-in` state, or a second, different hold.
+            handlers; the hold already runs in another state; or an in-state gate has no `runs-in`
+            state, or a second, different hold.
     """
     if not monitor.fallback_motion:
         raise ConstraintViolation(
@@ -287,8 +296,14 @@ def gate_when_monitor(motion, monitor, state, units_by_motion: dict) -> None:
         )
     fallback = candidates[0]
     if state is not None:
-        if not fallback.fsm_state:
-            fallback.fsm_state = state
+        if fallback.fsm_state and fallback.fsm_state != state:
+            raise ConstraintViolation(
+                "coordination",
+                f"WHEN monitor '{monitor.id}' on motion '{motion.id}' fires "
+                f"'{monitor.event_name}', which leaves '{state}', but its hold '{fallback.id}' "
+                f"runs in '{fallback.fsm_state}' -- a hold waits in the one state it runs in",
+            )
+        fallback.fsm_state = state
         if motion.id not in fallback.fsm_when_gate_motions:
             fallback.fsm_when_gate_motions.append(motion.id)
         return
@@ -313,14 +328,22 @@ def gate_when_monitor(motion, monitor, state, units_by_motion: dict) -> None:
 
 
 def wire_monitor_event(monitor, event_by_uri: dict, namespace) -> str | None:
-    """Name MONITOR's event as the FSM does; None when it raises no FSM event."""
-    # a monitor-owned event keeps its own stub
+    """Name MONITOR's event as the FSM does; None when it raises none.
+
+    Raises:
+        ConstraintViolation: the event is not one the FSM declares.
+    """
     if not monitor.is_edge_triggered:
         return None
     event_name = event_by_uri.get(monitor.event_uri)
-    if event_name is not None:
-        monitor.fsm_namespace = namespace
-        monitor.event_name = event_name
+    if event_name is None:
+        raise ConstraintViolation(
+            "coordination",
+            f"monitor '{monitor.id}' triggers '{monitor.event_uri}', which the FSM "
+            f"'{namespace}' does not declare.",
+        )
+    monitor.fsm_namespace = namespace
+    monitor.event_name = event_name
     return event_name
 
 
@@ -353,24 +376,18 @@ def resolve_occurrence_events(motions, token_by_uri: dict, namespace) -> None:
             ros.occurrence_namespace = namespace
 
 
-def apply_fsm_gate_calls(motions, namespace) -> None:
+def apply_fsm_gate_calls(motions) -> None:
     """Fold each hold motion's WHEN-evaluation gate calls.
 
     The gated motion's id plus its when-signature capability booleans, so the generated call is
     built from the same flags the function's own signature is.
     """
-    if namespace is None:
-        return
     by_id = {motion.id: motion for motion in motions}
     for motion in motions:
         if not motion.has_when_gate:
             continue
         hold = by_id[motion.when_gate_hold["id"]]
-        motion.when_gate_hold = {
-            "id": hold.id,
-            "index": hold.index,
-            "needs_events": hold.step_needs_events,
-        }
+        motion.when_gate_hold = {"id": hold.id, "index": hold.index}
     for fallback in motions:
         fallback.fsm_when_gate_calls = [
             {
@@ -378,7 +395,6 @@ def apply_fsm_gate_calls(motions, namespace) -> None:
                 "needs_state": gate.when_needs_state,
                 "needs_data": gate.when_needs_data,
                 "needs_robot": gate.when_needs_robot,
-                "needs_events": gate.when_needs_events,
             }
             for gate in map(by_id.__getitem__, fallback.fsm_when_gate_motions)
         ]

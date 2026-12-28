@@ -33,11 +33,15 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
 <endif>
 <if(resources.driven)>
 
-<app-args-check()>
+    if (argc > 1) {
+        std::cerr \<\< "[run] '" \<\< argv[1] \<\< "' is not an option here -- this program takes "
+                  \<\< "none; the robot config sets how it runs\n";
+        return 1;
+    }
 <endif>
 
     if (!setup_robot(robot, data<composition.sampling:{s |, sampling.<s.id>_draw}>)) return 1;
-<if(resources.by_kind.serial_chain)>
+<if(resources.driven)>
 <app-chain-post-setup(resources.by_kind.serial_chain, coordination.motions, configuration.agent_homes)>
 <endif>
     // A start that fails half way leaves devices running.
@@ -108,7 +112,7 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
         _prev_clock_s = data.clock_time_s;
         data.dt_measured_s = std::clamp(_dt_raw, motion_spec::runtime::kDtClampMin,
                                           motion_spec::runtime::kDtClampMax);
-<if(resources.by_kind.serial_chain)>
+<if(resources.driven)>
 <app-chain-loop-reset(resources.by_kind.serial_chain, coordination.fsm)>
 <endif>
         fsm_track_state(fsm, _fsm_prev_state, robot<motion-state-args(coordination.motions)>);
@@ -131,14 +135,14 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
 <if(coordination.perturbations)>
         clear_perturbations(data);
 <endif>
-        fsm_dispatch(fsm, data, robot, events<motion-state-args(coordination.motions)>);
+        fsm_dispatch(fsm, data, robot<motion-state-args(coordination.motions)>);
         write_robot(robot, data, _active_motion);
 <if(communication.ros)>
         ros_publish(robot, data, _step<motion-state-args(coordination.motions)>);
 <endif>
         advance_world(robot, data);
         step_fsm(fsm, events);
-<if(resources.by_kind.serial_chain)>
+<if(resources.driven)>
 <app-chain-camera-publish(composition.scene.cameras, communication.ros)>
 <endif>
         // The frame's t is the platform clock: simulation time in a simulator, so a log is the
@@ -185,9 +189,6 @@ int main([[maybe_unused]] int argc, [[maybe_unused]] char **argv) {
     return 0;
 }
 >>
-
-// What a backend that takes no program arguments it has to refuse leaves empty.
-app-args-check() ::= ""
 
 algorithm_data_header(configuration, resources, computation, coordination, communication) ::= <<
 #pragma once

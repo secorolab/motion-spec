@@ -36,7 +36,6 @@ shortened:
 
 ```json
 {"t": 10.847, "step": 10847, "fsm_state": 3, "active_motion": 2, "last_event": 3,
- "event_t": 10.847,
  "timing": {"wall_ns": 1795525124888880677, "period_ns": 1037614, "compute_ns": 870},
  "constraints": [{"active": 1, "error": -0.0025, "output": -0.0493, "satisfied": 1,
                   "sat_t": 6.814, "measured": 0.0376, "setpoint": 0.0351}],
@@ -59,9 +58,9 @@ shortened:
 `fsm_state`, `active_motion`
 : Index of the state and of the motion that ran. `-1` means no motion.
 
-`last_event`, `event_t`, `triggers`
-: The most recent event and when it fired; `triggers` lists the events fired in
-  this cycle.
+`last_event`, `triggers`
+: The most recent event; `triggers` lists the events fired in this cycle, each
+  with its time.
 
 `timing`
 : `period_ns` is the time since the previous frame. `compute_ns` is the time

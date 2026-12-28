@@ -1,10 +1,12 @@
 # SPDX-License-Identifier: MPL-2.0
 """Shared test data: the shipped examples, the inputs of a minimal and of a dashboard frame-log
-header, a stub PROV document, and the generation loader."""
+header, and a stub PROV document; and how a C++ fixture is built against KDL."""
 
 from __future__ import annotations
 
 import importlib.util
+import shutil
+import subprocess
 from importlib.resources import files
 from pathlib import Path
 
@@ -14,11 +16,25 @@ from rdf_utils.models.prov import get_py_pkg_info
 from rdf_utils.namespace import URL_MM_PROV_EXT_JSON, URL_MM_PROV_JSON
 from rdflib.namespace import SDO, SSN
 
+from motion_spec.setup import find_stst
+
 # A model that publishes or subscribes to a ROS topic resolves its messages through rosidl.
 REQUIRES_ROS = pytest.mark.skipif(
     importlib.util.find_spec("rosidl_runtime_py") is None,
     reason="no rosidl_runtime_py; source the ROS distribution",
 )
+
+KDL = Path(__file__).resolve().parents[3] / "install" / "orocos_kdl"
+COMPILER = shutil.which("g++") or shutil.which("c++")
+STST = find_stst()
+REQUIRES_KDL_PROGRAM = [
+    pytest.mark.skipif(STST is None, reason="no stst; run `motion-spec setup`"),
+    pytest.mark.skipif(COMPILER is None, reason="no C++ compiler"),
+    pytest.mark.skipif(
+        not (KDL / "include" / "kdl" / "tree.hpp").is_file(),
+        reason="orocos_kdl is not built in this workspace",
+    ),
+]
 
 # Where the installed DSL ships its example models, as `motion-spec examples` reads them.
 DSL_MODELS = Path(str(files("motion_spec_dsl") / "models"))
@@ -72,8 +88,6 @@ FRAME = {
     "fsm_state": 0,
     "active_motion": -1,
     "last_event": -1,
-    "state_since_t": 1.0,
-    "event_t": 0.0,
     "wall_ns": 100,
     "period_ns": 1_000_000,
     "compute_ns": 25_000,
@@ -161,3 +175,29 @@ PROVENANCE = {
         }
     ],
 }
+
+
+def run_kdl_fixture(
+    fixture: Path, rendered: Path, *arguments: str, flags: tuple[str, ...]
+) -> subprocess.CompletedProcess:
+    """Compile the C++ FIXTURE with FLAGS against KDL and what was RENDERED for it, in that
+    directory, and run it with ARGUMENTS."""
+    binary = rendered / fixture.stem
+    subprocess.run(
+        [
+            COMPILER,
+            "-std=c++20",
+            *flags,
+            f"-I{rendered}",
+            f"-I{KDL / 'include'}",
+            "-I/usr/include/eigen3",
+            str(fixture),
+            "-o",
+            str(binary),
+            f"-L{KDL / 'lib'}",
+            "-lorocos-kdl",
+            f"-Wl,-rpath,{KDL / 'lib'}",
+        ],
+        check=True,
+    )
+    return subprocess.run([str(binary), *arguments], capture_output=True, text=True, check=False)

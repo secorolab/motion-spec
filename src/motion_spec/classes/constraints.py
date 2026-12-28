@@ -65,39 +65,14 @@ class Constraint:
     type: str = field(default="Constraint")
 
 
-@dataclass(frozen=True)
-class ConstraintTransition:
-    """One condition a when or until phase can be met by.
-
-    A lone constraint stands for itself; an expression node is one transition over its members,
-    met when any of them holds or only when all do.
-    """
-
-    id: str
-    any: bool
-    constraints: tuple[Constraint, ...]
-
-
 @dataclass
 class GuardedMotion:
-    """A guarded motion: the transitions its when and until phases turn on, and what it holds
-    during.
-    """
+    """A guarded motion: the constraints it starts on, holds during and ends on."""
 
     id: str
-    when_transitions: list[ConstraintTransition]
+    when: list[Constraint]
     while_: list[Constraint]
-    until_transitions: list[ConstraintTransition]
+    until: list[Constraint]
     name: str = ""
     description: str | None = None
     type: str = field(default="GuardedMotion")
-
-    @property
-    def when(self) -> list[Constraint]:
-        """Every constraint the when phase names, in graph order."""
-        return [item for transition in self.when_transitions for item in transition.constraints]
-
-    @property
-    def until(self) -> list[Constraint]:
-        """Every constraint the until phase names, in graph order."""
-        return [item for transition in self.until_transitions for item in transition.constraints]

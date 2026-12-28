@@ -17,18 +17,15 @@ maintainers = [
     {name = "Vamsi Kalagaturu", email = "vamsikalagaturu@gmail.com"}
 ]
 license = { text = "MPL-2.0" }
-# 3.11 for tomllib: the workspace's motion-spec.config.toml is read with the stdlib.
 requires-python = ">=3.11"
 # PyPI only. rdf-utils, the DSL compilers and rec are on no index: `motion-spec setup`
 # installs them from motion_spec.repos.
 dependencies = [
     "click>=8.1",
-    # No multi-type scoped @context support; generated models use none.
     "rdflib>=7.6.0",
     "pyshacl>=0.25.0",
-    # frame_log_pb reads .pb logs via message_factory.GetMessageClass, added in 4.22.
-    "protobuf>=4.22",
-    # `motion-spec setup` reads the .repos manifests with it.
+    "protobuf>=5.28",
+    "packageurl-python",
     "PyYAML",
     "numpy",
     "scipy>=1.16",
@@ -36,7 +33,6 @@ dependencies = [
 
 [project.optional-dependencies]
 dashboard = ["pillow"]
-# The browser dashboard's notebook tab; its SPARQL console runs on the rdflib above.
 replay = ["jupyterlab>=4.0", "matplotlib"]
 all = ["pillow", "jupyterlab>=4.0", "matplotlib"]
 test = ["pytest"]

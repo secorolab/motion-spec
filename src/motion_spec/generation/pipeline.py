@@ -47,7 +47,7 @@ class LoadedModel:
 
     dataset: rdflib.Dataset
     model: Model
-    fsm: dict | None
+    fsm: dict
     # (source file, document, graph IRI) per imported scene or FSM
     imports: list[tuple[Path, Any, URIRef]]
     # package -> (bundle, package)
@@ -138,15 +138,15 @@ def load_model(model: Path) -> LoadedModel:
             )
             fsms.append((loaded_document, graph_id))
         imports.append((source, loaded_document, graph_id))
-    if len(fsms) > 1:
-        raise RuntimeError(f"{model.name} imports {len(fsms)} FSMs; the program runs one")
-    fsm = None
-    if fsms:
-        fsm_document, graph_id = fsms[0]
-        fsm = {
-            **gen_json(dataset.graph(graph_id), fsm_document.fsm.uri),
-            "namespace_uri": fsm_document.fsm.ns.uri,
-        }
+    if len(fsms) != 1:
+        raise RuntimeError(
+            f"{model.name} imports {len(fsms) or 'no'} FSMs; a model needs exactly one"
+        )
+    fsm_document, graph_id = fsms[0]
+    fsm = {
+        **gen_json(dataset.graph(graph_id), fsm_document.fsm.uri),
+        "namespace_uri": fsm_document.fsm.ns.uri,
+    }
     loaded = Model(
         graph=dataset,
         namespaces=tuple(namespace.uri for namespace in authored.namespaces),
@@ -235,7 +235,8 @@ def generate_model(
     _, _, _, dsl_bundle = next(dataset.quads((None, PROV.wasAttributedTo, dsl, None)))
     dsl_graph = next(dataset.graph(dsl_bundle).subjects(PROV.wasDerivedFrom))
     sources = {}
-    for graph_id in {dsl_graph, *(graph_id for _, _, graph_id in loaded.imports)}:
+    model_graphs = {dsl_graph, *(graph_id for _, _, graph_id in loaded.imports)}
+    for graph_id in model_graphs:
         for _, _, original, bundle_id in dataset.quads((graph_id, PROV.wasDerivedFrom, None, None)):
             bundle = dataset.graph(bundle_id)
             location = bundle.value(original, PROV.atLocation)
@@ -265,10 +266,9 @@ def generate_model(
         )
         log.debug("kept %s as %s", path, kept.relative_to(source_dir))
     originals = set(sources)
-    model_graphs = {dsl_graph, *(graph_id for _, _, graph_id in loaded.imports)}
     shapes = {str(o) for _, _, o, _ in dataset.quads((None, APP["constraints"], None, None))}
     log.info("checking %d SHACL shape files", len(shapes), extra=STEP)
-    for shape in sorted(shapes):
+    for shape in shapes:
         log.debug("shapes %s", shape)
     try:
         check_shacl_constraints(dataset, dict.fromkeys(shapes, "turtle"))
@@ -340,13 +340,12 @@ def generate_model(
             code_dir,
             generated / "contract",
             stst,
-            fsm,
             backend.world.template,
             renders,
             header_record,
         )
         devices = [DEVICES[kind] for kind in ir["resources"]["device_kinds"] or {}]
-        for header in sorted({h for d in devices for h in (d.header, *d.shared_headers)}):
+        for header in {h for d in devices for h in (d.header, *d.shared_headers)}:
             written_code.append(Path(shutil.copy(TEMPLATES / header, headers / header.name)))
         log.debug("wrote %s", header_file)
         for path in written_code:

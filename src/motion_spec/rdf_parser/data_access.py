@@ -15,7 +15,14 @@ from __future__ import annotations
 
 from dataclasses import dataclass, fields, is_dataclass
 
-from motion_spec.classes.geometry import Direction, Pose, Position, Wrench
+from motion_spec.classes.geometry import (
+    AccelerationTwist,
+    Direction,
+    Pose,
+    Position,
+    VelocityTwist,
+    Wrench,
+)
 from motion_spec.classes.handlers import EdgeMonitor
 from motion_spec.classes.motion import DataValue
 from motion_spec.classes.qudt import Quantity, Vector
@@ -76,14 +83,13 @@ def build_indexes(
             function_input.setdefault(out_id, set()).update(read)
     views_by_subobject: dict[str, list] = {}
     for view in views.values():
-        if view.subobject.id:
-            views_by_subobject.setdefault(view.subobject.id, []).append(view)
+        views_by_subobject.setdefault(view.subobject.id, []).append(view)
     indexes = ComputationIndexes(
         function_output=function_output,
         function_input=function_input,
         pose_components=pose_components,
         views_by_subobject=views_by_subobject,
-        data_by_id={item.id: item for item in data_structures if item.id},
+        data_by_id={item.id: item for item in data_structures},
     )
 
     return Computation(functions, accesses, data_structures, views, indexes)
@@ -152,6 +158,9 @@ AUTHORED_VALUE_FIELDS = {
     Quantity: "value",
     DataValue: "value",
     Vector: "vector",
+    VelocityTwist: "members",
+    AccelerationTwist: "members",
+    Wrench: "members",
 }
 STORAGE_BY_CADENCE = {"never": "absent", "init": "record", "tick": "log"}
 
@@ -232,12 +241,12 @@ def build_data_access(
     serial_chain_solvers,
     tare_companions: dict,
     block_ids: dict,
-    subscriptions=(),
-    config_poses=(),
-    platform_velocity_solvers=(),
-    platform_force_solvers=(),
-    world_poses=(),
-    server=None,
+    subscriptions,
+    config_poses,
+    platform_velocity_solvers,
+    platform_force_solvers,
+    world_poses,
+    server,
 ) -> dict:
     """The data access constraints: for every D-block, the block that writes it and the blocks
     that read it, each through a port.
@@ -249,11 +258,9 @@ def build_data_access(
     """
     solver_by_output, sensor_outputs = solver_writers(serial_chain_solvers, tare_companions)
     for solver in platform_velocity_solvers:
-        if solver.velocity.id:
-            solver_by_output.setdefault(solver.velocity.id, set()).add(solver.id)
+        solver_by_output.setdefault(solver.velocity.id, set()).add(solver.id)
     for solver in platform_force_solvers:
-        if solver.force.id:
-            solver_by_output.setdefault(solver.force.id, set()).add(solver.id)
+        solver_by_output.setdefault(solver.force.id, set()).add(solver.id)
     upstream = upstream_writers(motions, subscriptions, config_poses, world_poses, server)
 
     data_access: dict[str, dict] = {
@@ -268,7 +275,6 @@ def build_data_access(
             )
         }
         for item in algorithm_data
-        if item.id
     }
     add_view_writers(data_access, computation.indexes.views_by_subobject)
 
@@ -328,7 +334,7 @@ def add_view_writers(data_access: dict, views_by_subobject: dict) -> None:
             }
 
 
-def upstream_writers(motions, subscriptions, config_poses, world_poses=(), server=None) -> dict:
+def upstream_writers(motions, subscriptions, config_poses, world_poses, server) -> dict:
     """Who writes each value from outside the computation, keyed by the value's id.
 
     - An action client writes its goal status and the poses its result reports.
@@ -401,7 +407,7 @@ def value_writer(
     if isinstance(item, Quantity) and item.sampled:
         return {"kind": "sampled", "id": item.id}
     if any(
-        isinstance(item, cls) and getattr(item, field) is not None
+        isinstance(item, cls) and getattr(item, field) not in (None, {})
         for cls, field in AUTHORED_VALUE_FIELDS.items()
     ):
         return {"kind": "authored", "id": None}
@@ -449,11 +455,8 @@ def motion_reader_bindings(motion, errors_by_constraint: dict) -> list:
         reads.append((bound_id(monitor.error), "monitor", monitor.id, "error"))
         # else the band is a D-block nothing reads
         reads.append((bound_id(monitor.tolerance), "monitor", monitor.id, "tolerance"))
-        for _member, uri, band in zip(
-            monitor.group_constraint_ids,
-            monitor.group_constraint_uris,
-            monitor.group_constraint_tolerances,
-            strict=False,
+        for uri, band in zip(
+            monitor.group_constraint_uris, monitor.group_constraint_tolerances, strict=True
         ):
             reads.append((errors_by_constraint.get(uri), "monitor", monitor.id, "error"))
             reads.append((band or None, "monitor", monitor.id, "tolerance"))
@@ -491,7 +494,7 @@ def analyse_data_access(
         RuntimeError: a value is read but never written -- a broken binding that would feed its
             reader a zero forever.
     """
-    items = {item.id: item for item in algorithm_data if item.id}
+    items = {item.id: item for item in algorithm_data}
     analysis = {}
     for value_id, entry in data_access.items():
         kind = entry["write"]["kind"]

@@ -6,7 +6,6 @@ a list of records dedupes by id.
 
 from __future__ import annotations
 
-import json
 from dataclasses import fields, is_dataclass
 
 
@@ -19,15 +18,6 @@ def published(o):
     if isinstance(o, dict):
         return {k: published(v) for k, v in o.items()}
     return o
-
-
-class DataclassJSONEncoder(json.JSONEncoder):
-    """Encode IR dataclasses without importing the RDF parser."""
-
-    def default(self, o):
-        if is_dataclass(o) and not isinstance(o, type):
-            return published(o)
-        return super().default(o)
 
 
 def unique_by_id(items: list) -> list:

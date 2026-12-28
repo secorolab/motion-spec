@@ -48,22 +48,22 @@ def ros_channels(model) -> dict[URIRef, tuple[str | None, str]]:
     return channels
 
 
-def message_class(type_name: str):
-    """The rosidl-generated Python class for `type_name`, or the error that names the fix."""
+def message_class(type_name: str, kind: str = "message"):
+    """The rosidl-generated Python class for `type_name`, a `message` or an `action`, or the
+    error that names the fix."""
     try:
-        from rosidl_runtime_py.utilities import get_message
+        from rosidl_runtime_py.utilities import get_action, get_message
     except ImportError as error:
         raise ConstraintViolation(
             "communication",
-            "publishing a ROS topic needs rosidl_runtime_py; source the ROS distribution "
-            "before generating",
+            f"a ROS {kind} needs rosidl_runtime_py; source the ROS distribution before generating",
         ) from error
     try:
-        return get_message(type_name)
+        return get_action(type_name) if kind == "action" else get_message(type_name)
     except (ValueError, ModuleNotFoundError, AttributeError) as error:
         raise ConstraintViolation(
             "communication",
-            f"message type '{type_name}' does not resolve; build and source the workspace so "
+            f"{kind} type '{type_name}' does not resolve; build and source the workspace so "
             "its interface package is on AMENT_PREFIX_PATH",
         ) from error
 
@@ -80,7 +80,7 @@ def action_shape(type_name: str) -> dict:
         ConstraintViolation: the ROS distribution is not sourced, or the action package is not
             on AMENT_PREFIX_PATH.
     """
-    action = action_class(type_name)
+    action = message_class(type_name, "action")
     package, cpp_type, include = cpp_names(action)
 
     return {
@@ -96,10 +96,7 @@ def cpp_names(message) -> tuple[str, str, str]:
     """`(package, cpp type, include path)` read off the class rosidl generated, so the header
     name matches the generator's own case conversion by construction.
     """
-    try:
-        from rosidl_pycommon import convert_camel_case_to_lower_case_underscore
-    except ImportError:
-        from rosidl_cmake import convert_camel_case_to_lower_case_underscore
+    from rosidl_pycommon import convert_camel_case_to_lower_case_underscore
 
     package, subfolder, _module = message.__module__.split(".")
     stem = convert_camel_case_to_lower_case_underscore(message.__name__)
@@ -109,26 +106,6 @@ def cpp_names(message) -> tuple[str, str, str]:
         f"{package}::{subfolder}::{message.__name__}",
         f"{package}/{subfolder}/{stem}.hpp",
     )
-
-
-def action_class(type_name: str):
-    """The rosidl-generated Python class for an action type, or the error that names the fix."""
-    try:
-        from rosidl_runtime_py.utilities import get_action
-    except ImportError as error:
-        raise ConstraintViolation(
-            "communication",
-            "sending a ROS action goal needs rosidl_runtime_py; source the ROS distribution "
-            "before generating",
-        ) from error
-    try:
-        return get_action(type_name)
-    except (ValueError, ModuleNotFoundError, AttributeError) as error:
-        raise ConstraintViolation(
-            "communication",
-            f"action type '{type_name}' does not resolve; build and source the workspace so "
-            "its interface package is on AMENT_PREFIX_PATH",
-        ) from error
 
 
 def detect_shape(type_name: str, pose_path: str) -> dict:
@@ -144,7 +121,7 @@ def detect_shape(type_name: str, pose_path: str) -> dict:
         ConstraintViolation: the action does not offer exactly one of what a detect act needs,
             or the fields the model named are not a repeated field and a pose within it.
     """
-    action = action_class(type_name)
+    action = message_class(type_name, "action")
     goal_targets = [
         name
         for name, element, many, nested in fields(action.Goal)
@@ -408,7 +385,7 @@ def standing_shape(type_name: str, quantity_type: str) -> dict:
         payload_path = ""
         entry_path, entry_class = sole(arrays, "repeated message fields", type_name)
         entry_name = type_name_of(entry_class)
-        entry_package, entry_cpp_type, entry_include = cpp_names(entry_class)
+        entry_package, _cpp_type, entry_include = cpp_names(entry_class)
         entry_fields = shape_of(entry_class, entry_name, entry_package, entry_include)
         ids = [
             name
@@ -418,8 +395,6 @@ def standing_shape(type_name: str, quantity_type: str) -> dict:
         entry_descent = descend_to(entry_class, wanted, entry_name)
         entry = {
             "path": entry_path,
-            "type_name": entry_name,
-            "cpp_type": entry_cpp_type,
             "payload_path": f"{entry_descent}." if entry_descent else "",
             "id_path": sole(ids, "string fields", entry_name),
             "frame_path": frame_path(entry_class),
@@ -509,10 +484,10 @@ def publish_rate(model, rate_node, publisher: str) -> float:
     return rate_hz
 
 
-def goal_answer(model, node, answer_node, watched: set) -> RosGoalAnswer:
+def goal_answer(model, answer_node, watched: set) -> RosGoalAnswer:
     """How a monitor answers the goal the run serves: the outcome, whether it answers when the
     WATCHED constraint is satisfied, and the result fields it sets. The DSL writes only the
-    outcomes a run answers with (`STATUS_succeeded`, `STATUS_aborted`).
+    outcomes a run answers with (`STATUS_SUCCEEDED`, `STATUS_ABORTED`).
     """
     graph = model.graph
     result_shape = action_shape(ros_channels(model).get(answer_node, (None, ""))[1])[
@@ -529,7 +504,6 @@ def goal_answer(model, node, answer_node, watched: set) -> RosGoalAnswer:
             publish_field(result_shape, str(result_path), str(graph.value(member, RDF.value)))
         )
     return RosGoalAnswer(
-        outcome,
         ANSWER_METHOD_BY_STATUS[outcome],
         result_shape["cpp_type"],
         fields=result_fields,
@@ -559,7 +533,7 @@ def ros_publication(model, node) -> dict:
     watched = set(graph.objects(node, CSTR_HDL["constraint"]))
     answer = {}
     if answer_node is not None:
-        answer = {"answer": goal_answer(model, node, answer_node, watched)}
+        answer = {"answer": goal_answer(model, answer_node, watched)}
     channel, type_name = ros_channels(model).get(node, (None, ""))
     if channel is None:
         return answer
@@ -619,7 +593,7 @@ def ros_publication(model, node) -> dict:
             shape["package"],
             shape["include"],
             shape["cpp_type"],
-            f"{model.id(node)}_pub".replace("-", "_"),
+            f"{model.id(node)}_pub",
             on_satisfied=on_satisfied,
             on_violated=on_violated,
             auto_time=[path for path, kind in auto.items() if kind == "time"],

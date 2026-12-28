@@ -121,8 +121,6 @@ class CameraBinding:
     height: int
     rate_hz: float
     uri: str
-    # must be a ROS optical frame
-    frame_id: str = ""
     frame_uri: str = ""
     fovy_deg: float = 45.0
     # None without a channel; never guessed from the name

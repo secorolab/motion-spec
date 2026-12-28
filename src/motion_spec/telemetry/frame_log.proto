@@ -37,7 +37,8 @@ message Controller {
 // A motion's monitor: the event it fires, and what it watches -- one constraint, several, or
 // none (an elapsed time).
 message Monitor {
-  reserved 9, 10, 11, 14;
+  reserved 9, 10, 11, 13, 14;
+  reserved "constraint_iris";
   uint32 number = 1;
   string id = 2;
   string iri = 3;
@@ -49,7 +50,6 @@ message Monitor {
   string phase = 7;
   string error_id = 8;
   string tolerance_id = 12;
-  repeated string constraint_iris = 13;
   // Each watched constraint with the error it is judged by, so a conjunction reads member by member.
   repeated WatchedConstraint watched = 18;
   repeated string operand_ids = 15;
@@ -68,16 +68,6 @@ message WatchedConstraint {
 message SlotGain {
   string role = 1;
   double value = 2;
-}
-
-message Transition {
-  uint32 index = 1;
-  string id = 2;
-  string iri = 3;
-  int32 from_state = 4;
-  int32 to_state = 5;
-  int32 event_index = 6;
-  repeated uint32 event_indices = 7;
 }
 
 // Which slots a motion drives: a zero is not written, so absence on the wire cannot tell an
@@ -112,7 +102,8 @@ message ConstantReader {
 }
 
 message FrameLogHeader {
-  reserved 2, 3, 5, 12;
+  reserved 2, 3, 5, 10, 12, 15;
+  reserved "fsm_transitions", "end_state";
   // Which version of this file wrote the log.
   uint32 format_version = 23;
   string schema_hash = 1;
@@ -122,12 +113,10 @@ message FrameLogHeader {
   uint32 trigger_pool = 7;
   repeated Slot fsm_states = 8;
   repeated Slot fsm_events = 9;
-  repeated Transition fsm_transitions = 10;
   // Written once at init; repeating them per tick would say nothing new.
   repeated Constant constants = 11;
   string platform_name = 13;
   bool simulated = 14;
-  int32 end_state = 15;
   int64 nominal_period_ns = 16;
   string fsm_namespace = 17;
   // What each RuntimeFrame list index names, per list.
@@ -198,15 +187,13 @@ message WrenchSlot {
 }
 
 message RuntimeFrame {
+  reserved 6 to 9;
+  reserved "state_since_t", "state_since_wall_ns", "event_t", "event_wall_ns";
   double t = 1;
   uint64 step = 2;
   sfixed64 fsm_state = 3;
   sfixed64 active_motion = 4;
   sfixed64 last_event = 5;
-  double state_since_t = 6;
-  sfixed64 state_since_wall_ns = 7;
-  double event_t = 8;
-  sfixed64 event_wall_ns = 9;
   sfixed64 wall_ns = 10;
   sfixed64 period_ns = 11;
   sfixed64 compute_ns = 12;

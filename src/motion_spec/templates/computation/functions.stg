@@ -265,119 +265,58 @@ path-eval-Figure8-bernoulli(function, views) ::= <<
     };
 >>
 
-pose-axis-error-component(component) ::= <<
-data.<component.error> = _pose_axis_error_<component.subspace>_<component.axis>;
->>
-
 pose-axis-error-group(pose_group, views) ::= <<
     {
-<if(pose_group.is_pose)><pose-axis-error-group-pose(pose_group, views)><endif><\\>
-<if(pose_group.is_twist)><pose-axis-error-group-twist(pose_group, views)><endif><\\>
-<if(pose_group.is_wrench)><pose-axis-error-group-wrench(pose_group, views)><endif><\\>
-<pose_group.components:{component |         <pose-axis-error-component(component)>}; separator="\n">
+<({pose-axis-error-group-<pose-axis-error-kind.(pose_group.superobject_type)>})(pose_group, views)>
     }
 >>
 
+pose-axis-error-kind ::= [
+    "Pose": "pose",
+    "VelocityTwist": "twist",
+    "AccelerationTwist": "twist",
+    "Wrench": "wrench"
+]
+
+twist-half ::= ["linear": "vel", "angular": "rot"]
+
+wrench-half ::= ["linear": "force", "angular": "torque"]
+
+pose-axis-target-linear(g) ::= "_pose_axis_target_<g.id>.p"
+
+pose-axis-target-angular(g) ::= "_pose_axis_rotvec_<g.id>"
+
 pose-axis-error-group-pose(g, views) ::= <<
         KDL::Frame _pose_axis_target_<g.id> = data.<g.pose>;
-<if(g.linear_x)>        _pose_axis_target_<g.id>.p[0] = <access-expr(g.linear_x, views)>;
-<endif>
-<if(g.linear_y)>        _pose_axis_target_<g.id>.p[1] = <access-expr(g.linear_y, views)>;
-<endif>
-<if(g.linear_z)>        _pose_axis_target_<g.id>.p[2] = <access-expr(g.linear_z, views)>;
-<endif>
 <if(g.has_angular)>        // The stated axes are PoseToAngleAroundAxis values, rotation-vector components, so the
         // target is composed in that space; an axis the motion does not state keeps the arm's.
         KDL::Vector _pose_axis_rotvec_<g.id> = KDL::diff(KDL::Rotation::Identity(), data.<g.pose>.M);
-<if(g.angular_x)>        _pose_axis_rotvec_<g.id>[0] = <access-expr(g.angular_x, views)>;
 <endif>
-<if(g.angular_y)>        _pose_axis_rotvec_<g.id>[1] = <access-expr(g.angular_y, views)>;
-<endif>
-<if(g.angular_z)>        _pose_axis_rotvec_<g.id>[2] = <access-expr(g.angular_z, views)>;
-<endif>
-        _pose_axis_target_<g.id>.M = KDL::Rotation::Rot(_pose_axis_rotvec_<g.id>, _pose_axis_rotvec_<g.id>.Norm());
+<g.components:{c |         <({pose-axis-target-<c.subspace>})(g)>[<axis-to-index.(c.axis)>] = <access-expr(c.reference, views)>;}; separator="\n">
+<if(g.has_angular)>        _pose_axis_target_<g.id>.M = KDL::Rotation::Rot(_pose_axis_rotvec_<g.id>, _pose_axis_rotvec_<g.id>.Norm());
 <endif>
         const KDL::Twist _pose_axis_error_<g.id> = KDL::diff(data.<g.pose>, _pose_axis_target_<g.id>);
-<if(g.linear_x)>        const double _pose_axis_error_linear_X = _pose_axis_error_<g.id>.vel.x();
-<endif>
-<if(g.linear_y)>        const double _pose_axis_error_linear_Y = _pose_axis_error_<g.id>.vel.y();
-<endif>
-<if(g.linear_z)>        const double _pose_axis_error_linear_Z = _pose_axis_error_<g.id>.vel.z();
-<endif>
-<if(g.angular_x)>        const double _pose_axis_error_angular_X = _pose_axis_error_<g.id>.rot.x();
-<endif>
-<if(g.angular_y)>        const double _pose_axis_error_angular_Y = _pose_axis_error_<g.id>.rot.y();
-<endif>
-<if(g.angular_z)>        const double _pose_axis_error_angular_Z = _pose_axis_error_<g.id>.rot.z();
-<endif>
+<g.components:{c |         data.<c.error> = _pose_axis_error_<g.id>.<twist-half.(c.subspace)>[<axis-to-index.(c.axis)>];}; separator="\n">
 >>
 
 pose-axis-error-group-twist(g, views) ::= <<
         KDL::Twist _pose_axis_target_<g.id> = KDL::Twist::Zero();
-<if(g.linear_x)>        _pose_axis_target_<g.id>.vel[0] = <access-expr(g.linear_x, views)>;
-<endif>
-<if(g.linear_y)>        _pose_axis_target_<g.id>.vel[1] = <access-expr(g.linear_y, views)>;
-<endif>
-<if(g.linear_z)>        _pose_axis_target_<g.id>.vel[2] = <access-expr(g.linear_z, views)>;
-<endif>
-<if(g.angular_x)>        _pose_axis_target_<g.id>.rot[0] = <access-expr(g.angular_x, views)>;
-<endif>
-<if(g.angular_y)>        _pose_axis_target_<g.id>.rot[1] = <access-expr(g.angular_y, views)>;
-<endif>
-<if(g.angular_z)>        _pose_axis_target_<g.id>.rot[2] = <access-expr(g.angular_z, views)>;
-<endif>
+<g.components:{c |         _pose_axis_target_<g.id>.<twist-half.(c.subspace)>[<axis-to-index.(c.axis)>] = <access-expr(c.reference, views)>;}; separator="\n">
         const KDL::Twist _pose_axis_error_<g.id> = _pose_axis_target_<g.id> - data.<g.pose>;
-<if(g.linear_x)>        const double _pose_axis_error_linear_X = _pose_axis_error_<g.id>.vel.x();
-<endif>
-<if(g.linear_y)>        const double _pose_axis_error_linear_Y = _pose_axis_error_<g.id>.vel.y();
-<endif>
-<if(g.linear_z)>        const double _pose_axis_error_linear_Z = _pose_axis_error_<g.id>.vel.z();
-<endif>
-<if(g.angular_x)>        const double _pose_axis_error_angular_X = _pose_axis_error_<g.id>.rot.x();
-<endif>
-<if(g.angular_y)>        const double _pose_axis_error_angular_Y = _pose_axis_error_<g.id>.rot.y();
-<endif>
-<if(g.angular_z)>        const double _pose_axis_error_angular_Z = _pose_axis_error_<g.id>.rot.z();
-<endif>
+<g.components:{c |         data.<c.error> = _pose_axis_error_<g.id>.<twist-half.(c.subspace)>[<axis-to-index.(c.axis)>];}; separator="\n">
 >>
 
 pose-axis-error-group-wrench(g, views) ::= <<
         KDL::Wrench _pose_axis_target_<g.id> = KDL::Wrench::Zero();
-<if(g.linear_x)>        _pose_axis_target_<g.id>.force[0] = <access-expr(g.linear_x, views)>;
-<endif>
-<if(g.linear_y)>        _pose_axis_target_<g.id>.force[1] = <access-expr(g.linear_y, views)>;
-<endif>
-<if(g.linear_z)>        _pose_axis_target_<g.id>.force[2] = <access-expr(g.linear_z, views)>;
-<endif>
-<if(g.angular_x)>        _pose_axis_target_<g.id>.torque[0] = <access-expr(g.angular_x, views)>;
-<endif>
-<if(g.angular_y)>        _pose_axis_target_<g.id>.torque[1] = <access-expr(g.angular_y, views)>;
-<endif>
-<if(g.angular_z)>        _pose_axis_target_<g.id>.torque[2] = <access-expr(g.angular_z, views)>;
-<endif>
+<g.components:{c |         _pose_axis_target_<g.id>.<wrench-half.(c.subspace)>[<axis-to-index.(c.axis)>] = <access-expr(c.reference, views)>;}; separator="\n">
         const KDL::Wrench _pose_axis_error_<g.id> = _pose_axis_target_<g.id> - data.<g.pose>;
-<if(g.linear_x)>        const double _pose_axis_error_linear_X = _pose_axis_error_<g.id>.force.x();
-<endif>
-<if(g.linear_y)>        const double _pose_axis_error_linear_Y = _pose_axis_error_<g.id>.force.y();
-<endif>
-<if(g.linear_z)>        const double _pose_axis_error_linear_Z = _pose_axis_error_<g.id>.force.z();
-<endif>
-<if(g.angular_x)>        const double _pose_axis_error_angular_X = _pose_axis_error_<g.id>.torque.x();
-<endif>
-<if(g.angular_y)>        const double _pose_axis_error_angular_Y = _pose_axis_error_<g.id>.torque.y();
-<endif>
-<if(g.angular_z)>        const double _pose_axis_error_angular_Z = _pose_axis_error_<g.id>.torque.z();
-<endif>
+<g.components:{c |         data.<c.error> = _pose_axis_error_<g.id>.<wrench-half.(c.subspace)>[<axis-to-index.(c.axis)>];}; separator="\n">
 >>
 
 emit-call-PlanarAngleFromDirections(function, views) ::= <<
 data.<function.angle> = std::atan2(
     (<access-expr(first(function.from_directions), views)> * <access-expr(first(rest(function.from_directions)), views)>).Norm(),
     KDL::dot(<function.from_directions:{d | <access-expr(d, views)>}; separator=", ">));
->>
-
-emit-call-InvertAngle(function, views) ::= <<
-data.<function.out> = -<access-expr(function.in, views)>;
 >>
 
 emit-call-RotationVectorFromDirections(function, views) ::= <<
@@ -693,9 +632,24 @@ inline void path_frame(const Eval &eval, double s, KDL::Vector &tangent,
 <if(uses.("VelocityProfile"))>
 enum class VelocityProfileShape { Trapezoidal, SCurve };
 
+// SCurve is a cascaded jerk limiter, not a time-optimal phase planner.
+inline void velocity_step(double &v, double &a, double v_target, double vmax, double amax,
+                          double jmax, double dt, VelocityProfileShape shape) {
+    if (shape == VelocityProfileShape::Trapezoidal) {
+        const double dv = std::clamp(v_target - v, -amax * dt, amax * dt);
+        v += dv;
+        a = dv / dt;
+    } else {
+        jmax = std::max(jmax, 1e-9);
+        const double a_target = std::clamp((v_target - v) / dt, -amax, amax);
+        a += std::clamp(a_target - a, -jmax * dt, jmax * dt);
+        v += a * dt;
+    }
+    v = std::clamp(v, -vmax, vmax);
+}
+
 <endif>
 <if(uses.("TargetVelocityProfile"))>
-// SCurve is a cascaded jerk limiter, not a time-optimal phase planner.
 // Feed-forward online generator: the setpoint must LEAD the plant to drive a
 // position controller, so v is the profile's own integrated velocity, not the
 // measured one. (Resetting v to the measured velocity each step glues the
@@ -709,18 +663,7 @@ inline double velocity_profile_step(double x, double &v, double &a, double goal,
     const double dir = (goal >= x) ? 1.0 : -1.0;
     const double dist = std::abs(goal - x);
     const double v_brake = std::sqrt(2.0 * amax * dist);
-    const double v_target = dir * std::min(vmax, v_brake);
-    if (shape == VelocityProfileShape::Trapezoidal) {
-        const double dv = std::clamp(v_target - v, -amax * dt, amax * dt);
-        v += dv;
-        a = dv / dt;
-    } else {
-        jmax = std::max(jmax, 1e-9);
-        const double a_target = std::clamp((v_target - v) / dt, -amax, amax);
-        a += std::clamp(a_target - a, -jmax * dt, jmax * dt);
-        v += a * dt;
-    }
-    v = std::clamp(v, -vmax, vmax);
+    velocity_step(v, a, dir * std::min(vmax, v_brake), vmax, amax, jmax, dt, shape);
     double nx = x + v * dt;
     if ((goal - nx) * dir \< 0.0) {
         nx = goal;
@@ -762,22 +705,9 @@ inline double path_velocity_profile_step(double velocity, double &acceleration,
     const double cruise = std::min(std::abs(cruise_velocity), maximum_velocity);
     const double braking = std::sqrt(2.0 * maximum_acceleration
                                      * std::max(remaining_distance, 0.0));
-    const double target = direction * std::min(cruise, braking);
-    if (shape == VelocityProfileShape::Trapezoidal) {
-        const double delta = std::clamp(target - velocity,
-                                        -maximum_acceleration * dt,
-                                        maximum_acceleration * dt);
-        velocity += delta;
-        acceleration = delta / dt;
-    } else {
-        maximum_jerk = std::max(std::abs(maximum_jerk), 1e-9);
-        const double target_acceleration = std::clamp(
-            (target - velocity) / dt, -maximum_acceleration, maximum_acceleration);
-        acceleration += std::clamp(target_acceleration - acceleration,
-                                   -maximum_jerk * dt, maximum_jerk * dt);
-        velocity += acceleration * dt;
-    }
-    return std::clamp(velocity, -maximum_velocity, maximum_velocity);
+    velocity_step(velocity, acceleration, direction * std::min(cruise, braking), maximum_velocity,
+                  maximum_acceleration, std::abs(maximum_jerk), dt, shape);
+    return velocity;
 }
 
 <endif>
@@ -799,7 +729,7 @@ inline double evaluate_equality_constraint(double quantity, double reference) {
     return quantity - reference;
 }
 
-// Shortest signed angular distance, in (-pi, pi]: a continuous joint's error lives on the circle.
+// Shortest signed angular distance, in [-pi, pi]: a continuous joint's error lives on the circle.
 inline double wrap_angle(double angle) {
     return std::remainder(angle, 2.0 * M_PI);
 }

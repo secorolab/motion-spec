@@ -99,6 +99,7 @@ def run_cataloged(
         frame_log=frame_log if record_log else None,
     )
 
+    verdict = Verdict.FAILED
     try:
         topics, use_sim_time = bag_topics(model)
         with rosbag_recorder(run_dir, topics, use_sim_time):
@@ -107,38 +108,36 @@ def run_cataloged(
                 frame_log=frame_log,
                 run_id=run_id,
                 run=run,
+                schema_hash=schema_hash,
                 record=record,
                 record_log=record_log,
                 base_env=env,
-                schema_hash=schema_hash,
             )
-    except Exception:
-        finish_rec_run(run_dir, run, Verdict.FAILED)
-        raise
-    if record_log and frame_log.exists():
-        record_draws(run_dir, bundle_id, model.graph, read_sampling(frame_log))
-    # 130: stopped by SIGINT/SIGTERM with complete artifacts, not a failure
-    verdict = {0: Verdict.PASSED, 130: Verdict.ERROR}.get(returncode, Verdict.FAILED)
+        # 130: stopped by SIGINT/SIGTERM with complete artifacts, not a failure
+        verdict = {0: Verdict.PASSED, 130: Verdict.ERROR}.get(returncode, Verdict.FAILED)
+        if record_log and frame_log.exists():
+            record_draws(run_dir, bundle_id, model.graph, read_sampling(frame_log))
 
-    # died before its first frame: surface the executable's error, not a missing log
-    if returncode != 0 and record_log and not frame_log.exists():
-        # the log start_rec_run located was never written
-        with run_bundle(run_dir, bundle_id) as bundle:
-            log, _path = run_frame_log(bundle, run.node, source_dir.parent)
-            bundle.remove((log, None, None))
-            bundle.remove((None, None, log))
+        # died before its first frame: surface the executable's error, not a missing log
+        if returncode != 0 and record_log and not frame_log.exists():
+            # the log start_rec_run located was never written
+            with run_bundle(run_dir, bundle_id) as bundle:
+                log, _path = run_frame_log(bundle, run.node, source_dir.parent)
+                bundle.remove((log, None, None))
+                bundle.remove((None, None, log))
+        else:
+            record_outputs(run_dir, run, bundle_id, source_dir.parent, recorded=record_log)
+            if returncode == 0:
+                verify_run(run_dir)
+            # a failed run's occurrences are what a traceback starts from, so it gets one too
+            if record_log:
+                build_memory(run_dir)
+    except BaseException as error:
+        if not isinstance(error, Exception):
+            verdict = Verdict.ERROR
+        elif verdict is Verdict.PASSED:
+            verdict = Verdict.FAILED
         finish_rec_run(run_dir, run, verdict)
-        return returncode
-
-    try:
-        record_outputs(run_dir, run, bundle_id, source_dir.parent, recorded=record_log)
-        if returncode == 0:
-            verify_run(run_dir)
-        # a failed run's occurrences are what a traceback starts from, so it gets one too
-        if record_log:
-            build_memory(run_dir)
-    except Exception:
-        finish_rec_run(run_dir, run, Verdict.FAILED if returncode == 0 else verdict)
         raise
     finish_rec_run(run_dir, run, verdict)
     return returncode
@@ -156,8 +155,6 @@ def check_launchable(run_dir: Path, source_dir: Path, executable: Path) -> Path:
         RunnerError: naming the first of these that fails.
         RecordError: the generation's document records no frame-log header.
     """
-    if not source_dir.exists():
-        raise RunnerError(f"{source_dir}: source directory does not exist")
     document = source_dir / GENERATION_DOCUMENT
     if not document.exists():
         raise RunnerError(f"{document}: required generated artifact is missing")
@@ -246,29 +243,36 @@ def start_rec_run(
         run.start()
     except RuntimeError as exc:
         raise RunnerError(str(exc)) from exc
-    with run.store.edit(run.id) as dataset:
-        bundle_id = create_bundle(dataset, get_py_pkg_info("motion_spec").purl)
-        bundle = dataset.graph(bundle_id)
-        generation = source_dir.parent
-        roots = {generation.resolve(): add_directory_location(bundle, generation)}
-        kept = {}
-        if config is not None and config.is_file():
-            kept[config] = run_dir / "files" / config.name
-        if environment_script is not None and environment_script.is_file():
-            kept[environment_script] = run_dir / "files" / f"environment{environment_script.suffix}"
-        for path, target in kept.items():
-            original = capture_file_prov(bundle, path, roots=roots)
-            copy_file_prov(
-                dataset, bundle_id, bundle_id, original, target, roots=roots, activity=run.node
-            )
-            record_run_file(bundle, run.node, generation, target, generated=False)
-        record_execution(bundle, run.node, source_dir, executable, platform)
-        if frame_log is not None:
-            log = capture_file_prov(
-                bundle, frame_log, roots=roots, allow_missing=True, fmt=MediaType.PROTOBUF
-            )
-            bundle.add((log, PROV.wasGeneratedBy, run.node))
-    publish_lifecycle(run_dir, run.id, *run.lifecycle())
+    try:
+        with run.store.edit(run.id) as dataset:
+            bundle_id = create_bundle(dataset, get_py_pkg_info("motion_spec").purl)
+            bundle = dataset.graph(bundle_id)
+            generation = source_dir.parent
+            roots = {generation.resolve(): add_directory_location(bundle, generation)}
+            kept = {}
+            if config is not None and config.is_file():
+                kept[config] = run_dir / "files" / config.name
+            if environment_script is not None and environment_script.is_file():
+                kept[environment_script] = (
+                    run_dir / "files" / f"environment{environment_script.suffix}"
+                )
+            for path, target in kept.items():
+                original = capture_file_prov(bundle, path, roots=roots)
+                copy_file_prov(
+                    dataset, bundle_id, bundle_id, original, target, roots=roots, activity=run.node
+                )
+                record_run_file(bundle, run.node, generation, target, generated=False)
+            record_execution(bundle, run.node, source_dir, executable, platform)
+            if frame_log is not None:
+                log = capture_file_prov(
+                    bundle, frame_log, roots=roots, allow_missing=True, fmt=MediaType.PROTOBUF
+                )
+                bundle.add((log, PROV.wasGeneratedBy, run.node))
+        publish_lifecycle(run_dir, run.id, *run.lifecycle())
+    except BaseException as error:
+        verdict = Verdict.FAILED if isinstance(error, Exception) else Verdict.ERROR
+        finish_rec_run(run_dir, run, verdict)
+        raise
     return run, bundle_id
 
 
@@ -340,16 +344,15 @@ def run_executable(
     frame_log: Path,
     run_id: str,
     run,
+    schema_hash: str,
     record: list[str] | None = None,
     record_log: bool = True,
     base_env: dict[str, str] | None = None,
-    schema_hash: str | None = None,
 ) -> int:
     frame_log.parent.mkdir(parents=True, exist_ok=True)
     env = dict(base_env) if base_env is not None else os.environ.copy()
-    if schema_hash:
-        env.setdefault("MOTION_SPEC_SHM_NAME", shm_name_for(schema_hash, run_id))
-        env.setdefault("MOTION_SPEC_CTRL_SHM_NAME", ctrl_shm_name(schema_hash, run_id))
+    env.setdefault("MOTION_SPEC_SHM_NAME", shm_name_for(schema_hash, run_id))
+    env.setdefault("MOTION_SPEC_CTRL_SHM_NAME", ctrl_shm_name(schema_hash, run_id))
     # empty: record nothing
     env["MOTION_SPEC_FRAME_LOG"] = str(frame_log.resolve()) if record_log else ""
     if record:

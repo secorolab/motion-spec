@@ -22,10 +22,8 @@ from motion_spec.classes.bindings import JointSpaceChannel, WorldPort
 from motion_spec.classes.dynamics import JointQuantity
 from motion_spec.classes.geometry import (
     Frame,
-    Orientation,
     Point,
     Pose,
-    Position,
     SimplicialComplex,
     VelocityTwist,
     Wrench,
@@ -56,10 +54,8 @@ def runtime_data(model, serial_chains, control_period_ns: int, platform_uri) -> 
         the members, and the ids of the tare companions minted per wrench reading id
 
     Raises:
-        RuntimeError: the platform or a sensor output has no IRI to derive the value from.
+        RuntimeError: a sensor output has no IRI to derive the value from.
     """
-    if not platform_uri:
-        raise RuntimeError("measured dt: the execution platform has no IRI to derive a clock from")
     clock_iri = model.register_derived("clock", platform_uri, "clock", PROV.wasDerivedFrom)
     for name in ("clock_time_s", "dt_measured_s"):
         model.register_derived(name, clock_iri, name, PROV.wasDerivedFrom)
@@ -111,8 +107,6 @@ ESTIMATE_TARE_MEMBERS = (
     ("est_settle", "IntCounter"),
     ("est_tares", "IntCounter"),
 )
-
-
 
 
 def world_observations(serial_chains) -> list[dict]:
@@ -318,14 +312,12 @@ def joint_ports(serial_chains, segment_by_joint: dict) -> list[WorldPort]:
     return joints
 
 
-def annotate_runtime(
-    serial_chains, motions, world_index=None, root_by_segment=None, force_solvers=()
-) -> list[dict]:
+def annotate_runtime(serial_chains, motions, world_index, root_by_segment) -> list[dict]:
     """Fold onto each solver what running it implies, once every solver is known.
 
     Which runtime it shares, whether it owns that runtime, which of its joint outputs a gripper
-    device reports rather than the chain, where on its chain every frame it asks kinematics for
-    sits, and -- last, so it sees the runtime flags -- the gravity an RNE solver is built with.
+    device reports rather than the chain, and where on its chain every frame it asks kinematics
+    for sits.
     ROOT_BY_SEGMENT is the root of the world tree each segment is in, by segment name.
 
     Returns:
@@ -351,7 +343,7 @@ def annotate_runtime(
         solver.hardware.tool_body = solver.hardware.tool_body or None
         solver.hardware.tcp_frame = solver.hardware.tcp_frame or None
 
-    world_frames = solver_world_frames(serial_chains, world_index, root_by_segment, force_solvers)
+    world_frames = solver_world_frames(serial_chains, world_index, root_by_segment)
 
     modes = collections.defaultdict(set)
     mode_by_driver = {}
@@ -378,26 +370,21 @@ def annotate_runtime(
     ]
     for health_index, device in enumerate(ft_devices):
         device.health_index = health_index
-    fold_gravity(serial_chains)
 
     return world_frames
 
 
-def solver_world_frames(serial_chains, world_index, root_by_segment, force_solvers) -> list[dict]:
+def solver_world_frames(serial_chains, world_index, root_by_segment) -> list[dict]:
     """Every world-model read the solvers make, once per `(solver_id, frame_id)`.
 
     Raises:
-        ConstraintViolation: a force solver's frame is in no world tree, or one key is read as two
-            different frames.
+        ConstraintViolation: one key is read as two different frames.
     """
-    world_index = world_index or {}
-    root_by_segment = root_by_segment or {}
     reads = [
         frame
         for solver in serial_chains
         for frame in resolve_solver_kinematic_reads(solver, world_index, root_by_segment)
     ]
-    reads += force_solver_world_frames(force_solvers, world_index, root_by_segment)
 
     claimed: dict[tuple[str, str], dict] = {}
     for frame in reads:
@@ -412,16 +399,17 @@ def solver_world_frames(serial_chains, world_index, root_by_segment, force_solve
 
 def world_model_poses(
     serial_chains,
-    standing_publishes,
+    value_ids,
     algorithm_data,
     perceived_pose_ids,
     world_index,
     root_by_segment,
 ) -> tuple[list, list]:
-    """The poses a standing publish reports that no chain answers and nothing perceives, each
-    read off the world model every tick, and the world-model reads they make.
+    """The poses among VALUE_IDS that no chain answers and nothing perceives, each read off the
+    world model every tick, and the world-model reads they make.
 
     Parameters:
+        value_ids: the values a standing publish reports or a wrench conversion reads
         root_by_segment: the root of the world tree each segment is in, by segment name
 
     Raises:
@@ -432,68 +420,39 @@ def world_model_poses(
     by_id = {item.id: item for item in algorithm_data}
     poses: dict[str, dict] = {}
     reads: dict[str, dict] = {}
-    for publish in standing_publishes:
-        for entry in publish["entries"]:
-            pose = by_id.get(entry["value_id"])
-            if (
-                not isinstance(pose, Pose)
-                or pose.id in chain_written
-                or pose.id in perceived_pose_ids
-                or pose.id in poses
-            ):
-                continue
-            if pose.as_seen_by is not None and pose.as_seen_by.uri != pose.with_respect_to.uri:
-                raise ConstraintViolation(
-                    "geometry",
-                    f"pose '{pose.id}' is read off the world model, which states it in the frame "
-                    f"it is taken against; it is seen by '{pose.as_seen_by.id}' instead",
-                )
-            names = []
-            for frame in (pose.of, pose.with_respect_to):
-                segment = quantities.world_segment(world_index, frame.uri, f"pose '{pose.id}'")
-                name = get_valid_var_name(segment)
-                reads[name] = {
-                    "solver_id": WORLD_MODEL_OWNER,
-                    "frame_id": name,
-                    "segment_name": segment,
-                    "tree_root": root_by_segment.get(segment),
-                }
-                names.append(name)
-            poses[pose.id] = {
-                "id": pose.id,
-                "owner": WORLD_MODEL_OWNER,
-                "of": names[0],
-                "wrt": names[1],
+    for value_id in value_ids:
+        pose = by_id.get(value_id)
+        if (
+            not isinstance(pose, Pose)
+            or pose.id in chain_written
+            or pose.id in perceived_pose_ids
+            or pose.id in poses
+        ):
+            continue
+        if pose.as_seen_by is not None and pose.as_seen_by.uri != pose.with_respect_to.uri:
+            raise ConstraintViolation(
+                "geometry",
+                f"pose '{pose.id}' is read off the world model, which states it in the frame "
+                f"it is taken against; it is seen by '{pose.as_seen_by.id}' instead",
+            )
+        names = []
+        for frame in (pose.of, pose.with_respect_to):
+            segment = quantities.world_segment(world_index, frame.uri, f"pose '{pose.id}'")
+            name = get_valid_var_name(segment)
+            reads[name] = {
+                "solver_id": WORLD_MODEL_OWNER,
+                "frame_id": name,
+                "segment_name": segment,
+                "tree_root": root_by_segment.get(segment),
             }
+            names.append(name)
+        poses[pose.id] = {
+            "id": pose.id,
+            "owner": WORLD_MODEL_OWNER,
+            "of": names[0],
+            "wrt": names[1],
+        }
     return list(poses.values()), list(reads.values())
-
-
-def force_solver_world_frames(
-    force_solvers, world_index: dict, root_by_segment: dict
-) -> list[dict]:
-    """The world-model read of each frame a force solver states a force in, keying the solver's
-    `world_index_names` by it.
-
-    Raises:
-        ConstraintViolation: the frame is in no tree the world model holds.
-    """
-    reads = []
-    # keyed by segment: two arms carry the same frame name
-    for solver in force_solvers:
-        for frame in [solver.force.as_seen_by, *(spec.force.as_seen_by for spec in solver.forces)]:
-            segment = quantities.world_segment(
-                world_index, frame.uri, f"force solver '{solver.id}'"
-            )
-            solver.world_index_names[frame.uri] = f"{solver.id}_{get_valid_var_name(segment)}"
-            reads.append(
-                {
-                    "solver_id": solver.id,
-                    "frame_id": get_valid_var_name(segment),
-                    "segment_name": segment,
-                    "tree_root": root_by_segment.get(segment),
-                }
-            )
-    return reads
 
 
 def fold_solver_outputs(solver, found_modes: set) -> None:
@@ -597,26 +556,6 @@ def bind_motion_runtimes(motion, by_id: dict, mode_by_driver: dict, commanding: 
         command.robot_id = by_id[command.robot_id].runtime.id
 
 
-def fold_gravity(serial_chains) -> None:
-    """Check every wrench a chain reads has the gravity it is compensated with.
-
-    Raises:
-        ConstraintViolation: a wrench is estimated or sensed on a chain while the model states no
-            gravity.
-    """
-    for solver in serial_chains:
-        # without gravity the observer, and the F/T tare, report the load's weight as a push
-        if solver.gravity:
-            continue
-        for out in solver.world_output:
-            if isinstance(out, Wrench) and (out.estimator is not None or out.sensor_name):
-                raise ConstraintViolation(
-                    "solver",
-                    f"wrench '{out.id}' is read on '{solver.id}' while the model states no "
-                    "gravity; its compensation needs the field in the chain's axes",
-                )
-
-
 def annotate_device_dependencies(serial_chains, motions) -> None:
     """Fold each FT device's consuming motion indexes onto its runtime binding."""
     by_id = {solver.id: solver for solver in serial_chains}
@@ -695,7 +634,6 @@ def index_chain_joints(solver) -> None:
                 )
 
 
-
 JOINT_SPACE_CHANNELS = (
     JointSpaceChannel("q", "port", NS_MM_QUDT_QTY["Angle"], NS_MM_QUDT_UNIT["RAD"]),
     JointSpaceChannel(
@@ -730,7 +668,7 @@ def add_joint_space_mirrors(model, robots, motions, algorithm_data: list) -> Non
 
     by_runtime: dict[str, list] = {}
     for solver in robots.serial_chains:
-        by_runtime.setdefault(solver.runtime.id or solver.id, []).append(solver)
+        by_runtime.setdefault(solver.runtime.id, []).append(solver)
 
     present = {item.id for item in algorithm_data}
     for runtime_id, solvers in by_runtime.items():
@@ -839,15 +777,15 @@ def kinematic_reads(carrier) -> tuple[tuple[object, bool], ...]:
         )
     if isinstance(carrier, CartesianForceSpecification):
         # `f_ext` is indexed chain-relative
-        return ((carrier.attached_to, False), (carrier.attached_to, True))
+        return ((carrier.attached_to, False),)
     if isinstance(carrier, AccelerationConstraint):
         return ((carrier.as_seen_by, True),)
     if isinstance(carrier, VelocityTwist):
-        return ((carrier.of, True), (carrier.as_seen_by, True))
+        return ((carrier.of, True),)
     if isinstance(carrier, Pose) and carrier.relative_to_frame is not None:
         return ((carrier.of, True), (carrier.relative_to_frame, True))
-    if isinstance(carrier, (Position, Orientation, Pose)):
-        return ((carrier.of, isinstance(carrier, Pose)),)
+    if isinstance(carrier, Pose):
+        return ((carrier.of, True),)
     return ()
 
 
@@ -915,12 +853,6 @@ def resolve_solver_kinematic_reads(solver, world_index: dict, root_by_segment: d
         *(force for driver in solver.motion_drivers for force in driver.cartesian_force),
     ]
     reads = [read for carrier in carriers for read in kinematic_reads(carrier)]
-    reads += [
-        read
-        for driver in solver.motion_drivers
-        for force in driver.cartesian_force
-        for read in ((force.force.reference_point, True), (force.force.as_seen_by, True))
-    ]
     segment_by_frame: dict[str, str] = {}
     off_branch: set[str] = set()
     for item, world_fk in reads:

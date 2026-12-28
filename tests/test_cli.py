@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MPL-2.0
 # SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de)
 # Author: Vamsi Kalagaturu
-"""What the CLI and setup must never do: trash sources, run an unbounded build, read a malformed
-config, or write generations where nobody asked."""
+"""What the CLI and setup must never do: trash sources, run an unbounded build, write
+generations where nobody asked, or hide a failed tool."""
 
 import subprocess
 from unittest import mock
@@ -44,7 +44,14 @@ def test_a_build_job_count_is_never_unlimited_and_bounded_by_memory(monkeypatch,
     monkeypatch.setattr(stst_setup, "tee", tee)
     monkeypatch.setattr(stst_setup, "extension_options", mock.Mock(return_value=()))
 
-    stst_setup.install_package(package, state, tmp_path, tmp_path / "python")
+    stst_setup.install_package(
+        package,
+        state,
+        tmp_path,
+        tmp_path / "python",
+        log=tmp_path / "setup.log",
+        jobs=stst_setup.build_jobs(),
+    )
     build = next(call.args[0] for call in tee.call_args_list if "--build" in call.args[0])
     assert int(build[build.index("--parallel") + 1]) >= 1
 

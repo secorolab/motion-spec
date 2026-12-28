@@ -37,12 +37,11 @@ from rdflib.namespace import PROV, RDF, SDO
 from scene_dsl.rdf_parser.common import ensure_one_typed_subject_uri
 from scene_dsl.rdf_parser.vocab import NS_MM_ROS
 
-from motion_spec.classes.constraints import ConstraintTransition, GuardedMotion
-from motion_spec.classes.geometry import Wrench
+from motion_spec.classes.constraints import GuardedMotion
+from motion_spec.classes.geometry import VelocityTwist, Wrench
 from motion_spec.classes.handlers import (
     ConstraintEvaluator,
     EdgeMonitor,
-    EvaluatorType,
     LevelMonitor,
     MessageCondition,
     Monitor,
@@ -60,7 +59,7 @@ from motion_spec.rdf_parser.constraint_handler import (
     annotate_controller_signals,
 )
 from motion_spec.rdf_parser.fsm import apply_fsm_gate_calls, apply_fsm_wiring
-from motion_spec.rdf_parser.model import reader
+from motion_spec.rdf_parser.model import local_name, reader
 from motion_spec.rdf_parser.operations import (
     OPS_GENERIC,
     OPS_HANDLER,
@@ -85,29 +84,10 @@ from motion_spec.rdf_parser.views import (
 MOTION_PHASES = ("when", "while", "until")
 
 
-def constraint_transition(model, node) -> ConstraintTransition:
-    """One when/until object as a transition: an expression node over its members, or a lone
-    constraint standing for itself.
-    """
-    if not quantities.is_constraint_aggregate(model, node):
-        return ConstraintTransition(model.id(node), False, (quantities.constraint(model, node),))
-
-    return ConstraintTransition(
-        model.id(node),
-        CSTR_EXT.ConstraintDisjunction in get_node_types(model.graph, node),
-        tuple(
-            quantities.constraint(model, member)
-            for member in model.graph[node : CSTR_EXT["has-constraint"]]
-        ),
-    )
-
-
 @reader
 def guarded_motion(model, node) -> GuardedMotion:
-    """A GuardedMotion: the constraints it starts on, holds during and ends on.
-
-    Each when/until object is one transition, so a named group and a whole-section expression
-    keep their own logic rather than collapsing into one flag for the phase.
+    """A GuardedMotion: the constraints it starts on, holds during and ends on, a when/until
+    group replaced by its members.
 
     Raises:
         ConstraintViolation: the motion carries no `schema:name`, so nothing can name its step
@@ -118,12 +98,19 @@ def guarded_motion(model, node) -> GuardedMotion:
     if name is None:
         raise ConstraintViolation("coordination", f"GuardedMotion {node} has no schema:name triple")
     description = graph.value(node, SDO.description)
+    when, until = (
+        [
+            quantities.constraint(model, item)
+            for item in expanded_constraints(model, graph[node : MOT[phase]])
+        ]
+        for phase in ("when", "until")
+    )
 
     return GuardedMotion(
         model.id(node),
-        [constraint_transition(model, item) for item in graph[node : MOT["when"]]],
+        when,
         [quantities.constraint(model, item) for item in graph[node : MOT["while"]]],
-        [constraint_transition(model, item) for item in graph[node : MOT["until"]]],
+        until,
         name=str(name),
         description=str(description) if description is not None else None,
     )
@@ -150,7 +137,7 @@ def constraint_evaluator(model, node) -> ConstraintEvaluator:
         reference = graph.value(constraint_node, CSTR["reference-value"])
         goal_status = str(graph.value(reference, RDF.value))
 
-    types = get_node_types(graph, constraint_node) if constraint_node is not None else set()
+    types = get_node_types(graph, constraint_node)
     is_elapsed = CSTR_EXT["TimeConstraint"] in types
     operator, threshold, elapsed_tolerance, observed_at = None, None, None, None
     if is_elapsed:
@@ -192,7 +179,6 @@ def constraint_evaluator(model, node) -> ConstraintEvaluator:
 
     return ConstraintEvaluator(
         model.id(node),
-        EvaluatorType.ErrorEvaluator,
         quantities.constraint(model, constraint_node),
         quantities.quantity(model, error_node) if error_node is not None else None,
         tolerance=quantities.quantity(model, band) if band is not None else None,
@@ -291,7 +277,6 @@ def monitor_record(model, node, motion, served_status_id) -> Monitor:
         flag_node = graph.value(node, CSTR_HDL["flag"])
         return LevelMonitor(
             id=model.id(node),
-            monitor_type="LevelTriggeredMonitor",
             error=error,
             flag=model.id(flag_node) if flag_node is not None else None,
             **shared,
@@ -304,10 +289,8 @@ def monitor_record(model, node, motion, served_status_id) -> Monitor:
 
     return EdgeMonitor(
         id=model.id(node),
-        monitor_type="EdgeTriggeredMonitor",
         error=error,
         event=model.id(event_node),
-        event_idx=None,
         **shared,
         event_uri=str(event_node),
         fallback_motion=model.id(fallback) if fallback is not None else None,
@@ -541,14 +524,13 @@ def forwarded_commands(
             raise ConstraintViolation(
                 "coordination",
                 "command forwarding: joint "
-                f"'{model.graph.compute_qname(target)[2] if target is not None else target}' belongs to no "
-                "kinematic tree this handler's runtimes own",
+                f"'{local_name(target)}' belongs to no kinematic tree this handler's runtimes own",
             )
         commands.append(
             ForwardedCommandStep(
                 f"cmd-fwd-{model.id(plan.controller)}",
                 derivation.controllers_for(plan)[0].control_signal,
-                f"{runtime.runtime.prefix}{model.graph.compute_qname(target)[2]}",
+                f"{runtime.runtime.prefix}{local_name(target)}",
                 runtime.id,
                 target_uri=str(target),
             )
@@ -575,12 +557,8 @@ def build_motions(model, robots, computation, derivation, fsm, served_status_id)
     function_input = computation.indexes.function_input
     subobjects_by_superobject: dict[str, list[str]] = {}
     for view in computation.views.values():
-        if view.superobject.id and view.subobject.id:
-            subobjects_by_superobject.setdefault(view.superobject.id, []).append(
-                view.subobject.id
-            )
+        subobjects_by_superobject.setdefault(view.superobject.id, []).append(view.subobject.id)
     scene_trees = scene_kinematics(model).trees
-    event_index = 0
     for handler_node, plans in derivation.controllers_by_handler.items():
         handler_id = model.id(handler_node)
         motion = guarded_motion(model, motion_nodes[handler_node])
@@ -612,8 +590,18 @@ def build_motions(model, robots, computation, derivation, fsm, served_status_id)
             for kind in ("until", "while")
         }
 
+        # a controller, a log and a publish read these outside any schedule
+        until = [
+            step
+            for solver in chain_solvers
+            for out in solver.output
+            if isinstance(out, VelocityTwist)
+            for op in graph.subjects(GEOM_OP["from"], model.node_by_id[out.id])
+            if GEOM_OP.RotateVelocityTwistToProximalWithPose in get_node_types(graph, op)
+            and scope.claim(step := model.id(op))
+        ]
         # until first, or its monitor reads the previous tick's value
-        until = scope.of(live["until"], OPS_GENERIC + OPS_HANDLER)
+        until.extend(scope.of(live["until"], OPS_GENERIC + OPS_HANDLER))
         until.extend(model.id(node) for node in live["until"] if scope.claim(model.id(node)))
 
         grouped_ids = {component.eval_id for group in groups for component in group.components}
@@ -673,11 +661,13 @@ def build_motions(model, robots, computation, derivation, fsm, served_status_id)
                 active,
                 [model.id(evaluator) for evaluator in gate if scope.claim(model.id(evaluator))],
             )
-            # the ops writing its wrench: one per authored component, or the sum folding them
+            # the ops writing its wrench: one per authored component, or the sum folding them,
+            # and the one turning it into the world's axes
             wrench = perturbations.wrench_node(model, node)
             writers = {
                 *model.graph.subjects(RBDYN_OP["wrench"], wrench),
                 *model.graph.subjects(RBDYN_OP["out"], wrench),
+                *model.graph.subjects(RBDYN_OP["from"], wrench),
             }
             append_new(active, scope.of(writers, OPS_GENERIC))
         when_scope = Schedule(model)
@@ -702,11 +692,6 @@ def build_motions(model, robots, computation, derivation, fsm, served_status_id)
             ]
             for name in MOTION_PHASES
         }
-        for phase_monitors in monitors.values():
-            for monitor in phase_monitors:
-                if monitor.is_edge_triggered:
-                    monitor.event_idx = event_index
-                    event_index += 1
         runs_in = graph.value(handler_node, CSTR_HDL_EXT["runs-in-state"])
         unit = MotionUnit(
             id=handler_id,
@@ -727,8 +712,6 @@ def build_motions(model, robots, computation, derivation, fsm, served_status_id)
             when_schedule=when,
             while_schedule=active,
             until_schedule=until,
-            has_elapsed=bool(when_elapsed or active_elapsed or when_ages or active_ages),
-            has_until_condition=bool(evaluators["until"]),
             serial_chain_solvers=chain_solvers,
             pose_axis_error_groups=groups,
             while_pre_schedule=while_pre,
@@ -769,9 +752,6 @@ def build_motions(model, robots, computation, derivation, fsm, served_status_id)
 
     for motion in motions:
         set_motion_conditions(motion)
-        for group in motion.pose_axis_error_groups:
-            for flag, types in SUPEROBJECT_TYPES_BY_FLAG.items():
-                setattr(group, flag, group.superobject_type in types)
         annotate_controller_signals(
             motion.controllers, computation.functions, motion.while_evaluators
         )
@@ -790,9 +770,11 @@ def build_motions(model, robots, computation, derivation, fsm, served_status_id)
             or motion.when_monitors
         )
         motion.when_needs_robot = any(monitor.fsm_namespace for monitor in motion.when_monitors)
-        motion.until_needs_state = bool(motion.until_monitors)
-        motion.until_needs_data = bool(motion.until_schedule or motion.until_monitors)
-        motion.until_needs_robot = any(monitor.fsm_namespace for monitor in motion.until_monitors)
+        motion.until_needs_robot = any(
+            monitor.is_edge_triggered for monitor in motion.until_monitors
+        )
+        motion.until_needs_state = motion.until_needs_robot
+        motion.until_needs_data = bool(motion.until_schedule) or motion.until_needs_robot
         motion.apply_needs_state = bool(motion.serial_chain_solvers or motion.perturbations)
         # not on the joint-space samples: they do not exist yet
         motion.apply_needs_data = (
@@ -806,21 +788,9 @@ def build_motions(model, robots, computation, derivation, fsm, served_status_id)
         motion.apply_needs_robot = bool(
             motion.serial_chain_solvers or motion.forwarded_commands or motion.perturbations
         )
-        motion.when_needs_events, motion.until_needs_events, motion.control_needs_events = (
-            any(monitor.is_edge_triggered and not monitor.fsm_namespace for monitor in monitors)
-            for monitors in (motion.when_monitors, motion.until_monitors, motion.while_monitors)
-        )
-        motion.step_needs_events = motion.until_needs_events or motion.control_needs_events
-    apply_fsm_gate_calls(motions, meta["cpp_namespace"])
+    apply_fsm_gate_calls(motions)
 
     return motions, meta
-
-
-SUPEROBJECT_TYPES_BY_FLAG = {
-    "is_pose": ("Pose",),
-    "is_twist": ("VelocityTwist", "AccelerationTwist"),
-    "is_wrench": ("Wrench",),
-}
 
 
 def annotate_sensor_dependencies(motions, computation) -> None:
@@ -903,7 +873,6 @@ def stamp_terms(monitor, terms, any_flag, where: str) -> None:
         )
     monitor.active_terms = terms
     monitor.active_any = any_flag
-    monitor.has_active = True
 
 
 def set_motion_conditions(motion) -> None:
@@ -958,7 +927,7 @@ def set_motion_conditions(motion) -> None:
                     f"the '{phase}' group in motion '{motion.id}'",
                 )
                 continue
-            # a flat section in an archived graph means a conjunction
+            # a section without any/all is a conjunction
             is_aggregate = (
                 monitor.is_until_aggregate if phase == "until" else monitor.is_when_aggregate
             )

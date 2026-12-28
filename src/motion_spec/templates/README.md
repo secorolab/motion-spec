@@ -15,7 +15,7 @@ fragment is assembled in Python.
 **The view performs no operations.** StringTemplate is logic-less by design (Parr, WWW '04):
 a template may test the *presence or absence* of a value, iterate, and dispatch. It may not
 compute over data, compare data values, or assume types. A predicate over a collection is a
-**query**, and a query is solved in `ir_gen` — if a template wants `&&`, the IR is missing a
+**query**, and a query is solved in `rdf_parser` — if a template wants `&&`, the IR is missing a
 resolved collection.
 
 **Imports are acyclic.** A shared group imports only shared groups; a cyclic import makes `stst`

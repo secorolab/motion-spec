@@ -368,8 +368,12 @@ def record_execution(
     process EXECUTABLE ran as and with every robot that document models. The process acted, in this run, on behalf of motion-spec, which launched it, and of
     the runtime package its backend is: a qualified `prov:Delegation` each, as the generation's
     tools acted for motion-spec in the generation.
+
+    Raises:
+        RecordError: the generation's latest build generated another executable.
     """
     from motion_spec.backends import BACKENDS
+    from motion_spec.telemetry.frame_log_pb import RecordError
 
     generation_document = generated / GENERATION_DOCUMENT
     generation = read_generation_dataset(generation_document)
@@ -393,11 +397,13 @@ def record_execution(
         bundle.add((run, PROV.wasAssociatedWith, agent))
     # rdf-utils names one file entity per location
     built = built_entity(generation)
-    if (
-        built is not None
-        and generation_file(generation, built, generated.parent) != executable.resolve()
-    ):
-        built = None
+    if built is not None:
+        recorded = generation_file(generation, built, generated.parent)
+        if recorded != executable.resolve():
+            raise RecordError(
+                generation_document,
+                f"records the build of {recorded}, not of {executable}, which the run executes",
+            )
     # located, not hashed: later generation steps add to the record
     generation_dir = generated.resolve().parent
     record = add_file_entity(

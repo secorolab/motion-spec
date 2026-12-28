@@ -21,6 +21,7 @@ from motion_spec_dsl.vocab import (
     ALGO_EXT,
     EST,
     GEOM_COORD,
+    GEOM_OP,
     KC_STAT,
     QUDT_SCHEMA,
     RBDYN_COORD,
@@ -58,11 +59,11 @@ from motion_spec.classes.solvers import (
     SolverWithInputAndOutput,
     VelocityCompositionSolver,
 )
-from motion_spec.rdf_parser import constraint_handler, quantities, ros_messages
+from motion_spec.rdf_parser import constraint_handler, operations, quantities, ros_messages
 from motion_spec.rdf_parser.deployment import device_kinds, platform_facts
 from motion_spec.rdf_parser.devices import DEVICES
 from motion_spec.rdf_parser.model import local_name, reader
-from motion_spec.rdf_parser.scene import scene_kinematics, world_trees
+from motion_spec.rdf_parser.scene import gravity_field, scene_kinematics, world_trees
 
 SENSOR_KINDS = {SENSORS.ForceTorqueSensor: "ForceTorque"}
 
@@ -155,8 +156,6 @@ def cameras(model, hosted, runtime_prefix) -> list:
                 height=sensor.height,
                 rate_hz=sensor.update_rate,
                 uri=str(sensor.id),
-                # two arms' wrist cameras must not share a frame name
-                frame_id=f"{runtime_prefix}{local_name(sensor.id)}",
                 topic=topic,
                 message=message,
                 frame_uri=str(sensor.frame),
@@ -539,10 +538,7 @@ def observes_in_frame(model, node, type_, setup: AgentAssembly):
     if frame_node is None:
         return True, frame_node
     frame_body = body_of_frame(frame_node, graph)
-    if frame_body == setup.root_body:
-        return True, frame_node
-    on_this_chain = frame_body in owned_elements
-    if on_this_chain:
+    if frame_body in owned_elements:
         return True, frame_node
     endpoint = (
         quantities.pose(model, node).of
@@ -552,15 +548,69 @@ def observes_in_frame(model, node, type_, setup: AgentAssembly):
     return chain.placement(endpoint.uri) is not None, frame_node
 
 
-def runtime_output(model, output, type_, node, frame_node, setup: AgentAssembly):
+def materialize_twist_conversions(model, setups) -> list[URIRef]:
+    """Have a chain observe each twist in its root's axes, and turn it into the axes of the frame
+    the model has it seen by.
+
+    Returns:
+        the poses the conversions read, each relative and answered by the world model
+    """
+    graph = model.graph
+    type_ = GEOM_COORD.VelocityTwistCoordinate
+    poses = []
+    for node in list(graph.subjects(RDF.type, type_)):
+        if (node, RDF.type, SOSA.ObservableProperty) not in graph:
+            continue
+        observing = [
+            setup
+            for setup in setups.values()
+            if observes_in_frame(model, node, type_, setup)[0]
+        ]
+        if not observing:
+            continue
+        moved = quantities.velocity_twist(model, node).of
+        setup = next(
+            (setup for setup in observing if setup.chain.placement(moved.uri) is not None),
+            observing[0],
+        )
+        seen_by = graph.value(node, GEOM_COORD["as-seen-by"])
+        if seen_by is None or seen_by == setup.root_frame:
+            continue
+
+        observed = model.derived_node(node, "in-root")
+        for predicate, value in list(graph.predicate_objects(node)):
+            if predicate != GEOM_COORD["as-seen-by"]:
+                model.derived.add((observed, predicate, value))
+        model.derived.add((observed, GEOM_COORD["as-seen-by"], setup.root_frame))
+        graph.remove((node, RDF.type, SOSA.ObservableProperty))
+        for solver in list(graph.subjects(SLV["output"], node)):
+            graph.remove((solver, SLV["output"], node))
+            model.derived.add((solver, SLV["output"], observed))
+
+        pose = model.derived_node(node, "root-in-seen-by")
+        operations.emit_derived_pose(model, pose, setup.root_frame, seen_by)
+        poses.append(pose)
+        operations.convert(
+            model,
+            node,
+            "root-to-seen-by",
+            GEOM_OP,
+            GEOM_OP.RotateVelocityTwistToProximalWithPose,
+            pose,
+            observed,
+            node,
+        )
+    return poses
+
+
+def runtime_output(model, output, type_, frame_node, setup: AgentAssembly):
     """One observation with its frames and names rewritten the way the runtime knows them."""
     runtime = (setup.runtime.prefix, setup.owned_elements)
     if type_ in quantities.JOINT_QUANTITY_TYPES:
         return replace(output, joint_name=f"{setup.runtime.prefix}{output.joint_name}")
     root_frame = setup.root_frame
     if type_ == GEOM_COORD.VelocityTwistCoordinate:
-        seen_by = runtime_frame(model, frame_node, *runtime)
-        return replace(output, as_seen_by=seen_by, seen_by_root=frame_node == root_frame)
+        return replace(output, as_seen_by=runtime_frame(model, frame_node, *runtime))
     if type_ == GEOM_COORD.PoseCoordinate and frame_node is not None:
         seen_by = runtime_frame(model, frame_node, *runtime)
         if frame_node == root_frame:
@@ -584,10 +634,9 @@ def runtime_output(model, output, type_, node, frame_node, setup: AgentAssembly)
             )
         }
     else:
-        sensor_frame = URIRef(output.sensor_frame.uri) if output.sensor_frame else None
         renamed = {
             "sensor_name": f"{setup.runtime.prefix}{output.sensor_name}",
-            "sensor_frame": runtime_frame(model, sensor_frame, *runtime),
+            "sensor_frame": runtime_frame(model, URIRef(output.sensor_frame.uri), *runtime),
         }
 
     reference_node = URIRef(output.reference_point.uri)
@@ -640,9 +689,7 @@ def chain_observations(model, setup: AgentAssembly) -> list:
             in_frame, frame_node = observes_in_frame(model, observed_node, type_, setup)
             if not in_frame:
                 continue
-            output = runtime_output(
-                model, read(model, observed_node), type_, observed_node, frame_node, setup
-            )
+            output = runtime_output(model, read(model, observed_node), type_, frame_node, setup)
             frame = output.as_seen_by if isinstance(output, (Pose, SpatialCoordinate)) else None
             if frame_node is None and frame is not None and URIRef(frame.uri) != root_frame:
                 continue
@@ -676,8 +723,6 @@ def serial_chain_solver(
         ),
         None,
     )
-    from motion_spec.rdf_parser.scene import gravity_field
-
     # in the chain root's axes; Vereshchagin takes the root's acceleration, its opposite
     kgraph = scene_kinematics(model)
     root_in_anchor = kgraph.pose_between(setup.root_frame, kgraph.anchor.id)
@@ -706,8 +751,8 @@ def serial_chain_solver(
         gravity=gravity,
         derived_root_acceleration=[-component or 0.0 for component in gravity],
         gravity_source=model.id(field),
-        root_body_iri=str(setup.root_body) if setup.root_body is not None else "",
-        agent_iri=str(setup.agent) if setup.agent is not None else "",
+        root_body_iri=str(setup.root_body),
+        agent_iri=str(setup.agent),
         torque_saturation=(
             constraint_handler.saturation(model, torque_limit) if torque_limit is not None else None
         ),
@@ -720,7 +765,6 @@ def serial_chain_solver(
     )
     solver.motion_drivers = deepcopy(solver.motion_drivers)
     solver.devices = deepcopy(solver.devices)
-    root_axes = {setup.root_frame} if setup.root_frame else set()
     # a direction in a moving frame must be turned into the root's axes
     for driver in solver.motion_drivers:
         for constraint in (
@@ -729,7 +773,8 @@ def serial_chain_solver(
             *driver.cartesian_velocity,
         ):
             constraint.base_aligned = (
-                constraint.as_seen_by is None or URIRef(constraint.as_seen_by.uri) in root_axes
+                constraint.as_seen_by is None
+                or URIRef(constraint.as_seen_by.uri) == setup.root_frame
             )
     solver.constraint_rows = max(
         (
@@ -790,7 +835,6 @@ def build_robots(model, setups, derivation, backend: str, detect_pose_ids=()) ->
         platform_velocity.append(
             VelocityCompositionSolver(
                 model.id(node),
-                model.id(graph.value(node, SLV["configuration"])),
                 quantities.velocity_twist(model, graph.value(node, SLV["velocity"])),
                 str(graph.value(node, AGN["of-agent"])),
             )

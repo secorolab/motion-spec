@@ -125,8 +125,3 @@ def load_memory(run_dirs: list[Path]) -> Dataset:
         if (run_dir / ACCEPTANCE_DATASET).is_file():
             dataset.parse(run_dir / ACCEPTANCE_DATASET, format="json-ld")
     return dataset
-
-
-def answer(dataset: Dataset, question: Question) -> set[tuple]:
-    """The rows QUESTION's query returns over DATASET, as a set: an answer, order aside."""
-    return {tuple(row) for row in dataset.query(PREFIXES + question.sparql)}

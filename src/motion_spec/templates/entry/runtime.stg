@@ -17,18 +17,13 @@ runtime_header(resources, configuration, computation, composition) ::= <<
 #include \<random\>
 <endif>
 
-#include \<cassert\>
 #include \<algorithm\>
 #include \<cerrno\>
 #include \<chrono\>
 #include \<cmath\>
 #include \<csignal\>
 #include \<sys/prctl.h\>
-#include \<memory\>
-#include \<mutex\>
-#include \<thread\>
 #include \<cstdint\>
-#include \<cstdlib\>
 #include \<ctime\>
 #include \<iostream\>
 #include \<kdl/frames.hpp\>

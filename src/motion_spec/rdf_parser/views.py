@@ -63,7 +63,6 @@ VIEW_SUPEROBJECT_READERS = (
     (MAP_EXT["PoseCoordinateView"], pose),
     (MAP_EXT["VelocityTwistCoordinateView"], velocity_twist),
     (MAP_EXT["AccelerationTwistCoordinateView"], acceleration_twist),
-    (MAP_EXT["PoseDifferenceView"], pose_difference),
     (MAP_EXT["WrenchCoordinateView"], wrench),
 )
 # a 3-vector superobject's view has no coordinate-view type of its own
@@ -177,15 +176,10 @@ def views_for_access(
     direct_ids = {
         item.id
         for item in algorithm_data
-        if item.id
-        and (
-            isinstance(item, (Quantity, DataValue))
-            and item.value is not None
-            or isinstance(
-                item, (Quantity, Vector, Orientation, Pose, SpatialCoordinate)
-            )
-            and item.provenance.authored
-        )
+        if isinstance(item, (Quantity, DataValue))
+        and item.value is not None
+        or isinstance(item, (Quantity, Vector, Orientation, Pose, SpatialCoordinate))
+        and item.provenance.authored
     }
     direct_ids.update(snapshot.target_id for motion in motions for snapshot in motion.snapshots)
     direct_ids.update(function_output)
@@ -196,8 +190,7 @@ def views_for_access(
         indexed.setdefault(view.id, view)
         subobject_id = view.subobject.id
         if (
-            not subobject_id
-            or subobject_id in direct_ids
+            subobject_id in direct_ids
             or subobject_id == view.superobject.id
             or (view.superobject.id, subobject_id) in bound_into_pose
         ):
@@ -290,18 +283,16 @@ def pose_axis_error_groups_for_motion(model, evaluators_by_node: dict, indexes) 
             ),
         )
         group.has_angular = group.has_angular or is_angular
-        reference_id = evaluator.constraint.parameter.reference_value.id
         group.components.append(
             PoseErrorComponent(
                 quantity=quantity_record.id,
                 error=evaluator.error.id,
-                reference=reference_id,
+                reference=evaluator.constraint.parameter.reference_value.id,
                 subspace=half,
                 axis=view.axis.value,
                 eval_id=evaluator.id,
             )
         )
-        setattr(group, f"{half}_{view.axis.value.lower()}", reference_id)
 
     return [group for group in groups.values() if len(group.components) > 1]
 
@@ -387,11 +378,14 @@ def snapshot_capture(target_id: str, source_id: str, trigger, indexes) -> Snapsh
     Raises:
         ConstraintViolation: several functions write the captured source.
     """
-    writers = (
-        set()
-        if source_id in indexes.views_by_subobject
-        else indexes.function_output.get(source_id, set())
+    views = indexes.views_by_subobject.get(source_id)
+    # a twist is turned after the captures are taken, so a capture of its component turns it first
+    captured = (
+        {view.superobject.id for view in views if view.superobject.type == "VelocityTwist"}
+        if views
+        else {source_id}
     )
+    writers = {writer for id_ in captured for writer in indexes.function_output.get(id_, ())}
     if len(writers) > 1:
         raise ConstraintViolation(
             "coordination",
@@ -427,7 +421,12 @@ def collect_motion_references(motion, functions: dict) -> set[str]:
     """
     references: set[str] = set()
     collect_strings(asdict(motion), references)
-    for step in [*motion.when_schedule, *motion.while_schedule, *motion.until_schedule]:
+    for step in [
+        *motion.when_schedule,
+        *motion.while_pre_schedule,
+        *motion.while_schedule,
+        *motion.until_schedule,
+    ]:
         collect_strings(functions.get(step), references)
 
     return references
@@ -545,25 +544,17 @@ def check_pose_components(pose_id: str, parts: PoseComponents, pose_record) -> N
         raise ConstraintViolation(
             "geometry", f"Euler pose '{pose_id}' states no axes sequence to compose its angles by."
         )
-    sequence = euler_axes_sequence
     factors = [
         {"axis": name, "component": getattr(parts, f"orientation_{name}")}
-        for name in sequence
-        if getattr(parts, f"orientation_{name}") is not None
+        for name in euler_axes_sequence
     ]
-    if len(factors) != len(sequence):
-        raise ConstraintViolation(
-            "geometry", f"Euler pose '{pose_id}' has no component for every axis of '{sequence}'."
-        )
     # extrinsic: last rotation multiplies on the left; intrinsic reverses the order
-    parts.euler_factors = (
-        factors if is_pose and pose_record.euler_intrinsic else list(reversed(factors))
-    )
+    parts.euler_factors = factors if pose_record.euler_intrinsic else list(reversed(factors))
 
 
 def build_pose_components(model, views: dict, data: list) -> dict:
-    """Declared and inline poses as typed, fully-published `PoseComponents` (DECISION 10)."""
-    data_by_id = {item.id: item for item in data if item.id}
+    """Declared and inline poses as typed, fully-published `PoseComponents`."""
+    data_by_id = {item.id: item for item in data}
     pose_nodes = {
         model.id(node): node for node in model.graph.subjects(RDF.type, URI_GEOM_TYPE_POSE_COORD)
     }
@@ -587,7 +578,7 @@ def build_pose_components(model, views: dict, data: list) -> dict:
             continue
         component_axis = str(view.axis.value if view.axis else "").lower()
         subobject_id = view.subobject.id
-        if not subobject_id or component_axis not in {"x", "y", "z", "w"}:
+        if component_axis not in {"x", "y", "z", "w"}:
             continue
         representation = superobject.orientation_representation or "quaternion"
         entry = components.setdefault(superobject.id, PoseComponents(representation))
@@ -606,9 +597,7 @@ def build_pose_components(model, views: dict, data: list) -> dict:
     return components
 
 
-def declared_pose_component_entries(
-    model, indexes, referenced=None
-) -> list:
+def declared_pose_component_entries(model, indexes, referenced) -> list:
     """Authored declared-pose component entries, restricted to the ids a motion references."""
     data_by_id = indexes.data_by_id
     pose_components = indexes.pose_components
@@ -631,7 +620,7 @@ def declared_pose_component_entries(
         ordered.append(pose_id)
 
     for pose_id in pose_components:
-        if referenced is None or pose_id in referenced:
+        if pose_id in referenced:
             schedule(pose_id)
 
     return [

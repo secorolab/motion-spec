@@ -13,12 +13,7 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from motion_spec_dsl.vocab import GEOM_ENT
-from rdf_utils.constraints import ConstraintViolation
-from rdf_utils.models.common import get_node_types
 from rdflib import URIRef
-from scene_dsl.rdf_parser.kinematics import body_of_frame, root_frame_of
-from scene_dsl.rdf_parser.mapped_inertia import model_path
 from scipy.spatial.transform import RigidTransform
 
 from motion_spec.backends.world import World
@@ -34,27 +29,19 @@ class MjcfInstance:
 
     id: str
     path: str
+    pos: list[float]
+    quat: list[float]
     parent_instance: str | None = None
     parent_name: str | None = None
     parent_kind: str | None = None
     torque: bool = False
     # a free body: a freejoint on a root with no joint of its own
     free: bool = False
-    pos: list[float] | None = None
-    quat: list[float] | None = None
     # drawn each run: the sampled position, rotated and placed on the frame it is stated against
     draw: str | None = None
     draw_rotation: list[float] | None = None
     draw_base_pos: list[float] | None = None
     draw_base_quat: list[float] | None = None
-    pos_x: float = 0.0
-    pos_y: float = 0.0
-    pos_z: float = 0.0
-    quat_x: float = 0.0
-    quat_y: float = 0.0
-    quat_z: float = 0.0
-    quat_w: float = 1.0
-    type: str = field(default="MjcfInstance")
 
 
 @dataclass
@@ -69,17 +56,11 @@ class MjcfSceneFrame:
     body: str
     name: str
     uri: str = field(default="")
-    pos_x: float = 0.0
-    pos_y: float = 0.0
-    pos_z: float = 0.0
-    quat_x: float = 0.0
-    quat_y: float = 0.0
-    quat_z: float = 0.0
-    quat_w: float = 1.0
+    pos: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0])
+    quat: list[float] = field(default_factory=lambda: [0.0, 0.0, 0.0, 1.0])
     segment: str | None = None
     body_segment: str | None = None
     tree: str | None = None
-    type: str = field(default="MjcfSceneFrame")
 
 
 @dataclass
@@ -90,14 +71,8 @@ class MjcfSceneCamera:
     instance: str
     body: str
     fovy_deg: float
-    pos_x: float = 0.0
-    pos_y: float = 0.0
-    pos_z: float = 0.0
-    quat_x: float = 0.0
-    quat_y: float = 0.0
-    quat_z: float = 0.0
-    quat_w: float = 1.0
-    type: str = field(default="MjcfSceneCamera")
+    pos: list[float]
+    quat: list[float]
 
 
 @dataclass
@@ -113,7 +88,6 @@ class MjcfSceneSpec:
     cameras: list[CameraBinding] = field(default_factory=list)
     frames: list[MjcfSceneFrame] = field(default_factory=list)
     static_cameras: list[MjcfSceneCamera] = field(default_factory=list)
-    type: str = field(default="MjcfSceneSpec")
 
 
 def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
@@ -126,6 +100,10 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
         RuntimeError: an asset is in a ROS package and ROS is not on the path.
         MissingAssets: an asset's file is not on this machine.
     """
+    from rdf_utils.constraints import ConstraintViolation
+    from scene_dsl.rdf_parser.kinematics import body_of_frame, root_frame_of
+    from scene_dsl.rdf_parser.mapped_inertia import model_path
+
     # the readers' package imports the IR builder, which imports this module
     from motion_spec.rdf_parser import quantities
     from motion_spec.rdf_parser.agents import (
@@ -182,8 +160,8 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
                 parent_name=parent_name,
                 parent_kind=parent_kind,
                 free=not obj.fixed,
-                pos=obj.pos,
-                quat=obj.quat,
+                pos=obj.pos or [0.0, 0.0, 0.0],
+                quat=obj.quat or [0.0, 0.0, 0.0, 1.0],
                 draw=obj.draw,
                 draw_rotation=obj.draw_rotation,
                 draw_base_pos=obj.draw_base_pos,
@@ -205,8 +183,12 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
                 parent_name=parent_name,
                 parent_kind=parent_kind,
                 torque=tree in driven,
-                pos=placed.translation.tolist() if placed is not None else None,
-                quat=placed.rotation.as_quat().tolist() if placed is not None else None,
+                pos=placed.translation.tolist() if placed is not None else [0.0, 0.0, 0.0],
+                quat=(
+                    placed.rotation.as_quat().tolist()
+                    if placed is not None
+                    else [0.0, 0.0, 0.0, 1.0]
+                ),
             )
         )
 
@@ -234,9 +216,6 @@ def mjcf_scene(model, scene, trees=(), bodies=(), joints=()) -> MjcfSceneSpec:
     }
     mjcf.frames = scene_frames(model, static_bodies, trees, instance_of)
     mjcf.static_cameras = static_cameras(model, mjcf, static_bodies, kgraph)
-    for instance in mjcf.instances:
-        for name, components, default in PLACEMENT_VECTORS:
-            expand_vector(instance, name, components, default)
 
     # what the program looks up, by IRI: the instance holding it and its name in that model
     for body in bodies:
@@ -298,6 +277,10 @@ def scene_frames(
     """The marked frames of the static bodies, as the sites the runtime adds: placed on their
     body, or by the tree segment a sampled frame stands for.
     """
+    from motion_spec_dsl.vocab import GEOM_ENT
+    from rdf_utils.models.common import get_node_types
+    from scene_dsl.rdf_parser.kinematics import body_of_frame
+
     from motion_spec.rdf_parser.agents import model_name
     from motion_spec.rdf_parser.model import local_name
     from motion_spec.rdf_parser.scene import scene_kinematics
@@ -349,8 +332,8 @@ def scene_frames(
                 body=body_name,
                 name=site,
                 uri=str(frame),
-                **dict(zip(("pos_x", "pos_y", "pos_z"), transform.translation.tolist())),
-                **dict(zip(("quat_x", "quat_y", "quat_z", "quat_w"), transform.rotation.as_quat().tolist())),
+                pos=transform.translation.tolist(),
+                quat=transform.rotation.as_quat().tolist(),
             )
         )
 
@@ -361,6 +344,8 @@ def static_cameras(model, scene: MjcfSceneSpec, static_bodies: dict, kgraph) -> 
     """The cameras the scene mounts rather than a robot: on a marked frame's body, or in the world
     when the camera's frame is posed against the anchor.
     """
+    from scene_dsl.rdf_parser.kinematics import body_of_frame
+
     cameras = []
     frames_by_uri = {frame.uri: frame for frame in scene.frames}
     for camera in scene.cameras:
@@ -372,13 +357,8 @@ def static_cameras(model, scene: MjcfSceneSpec, static_bodies: dict, kgraph) -> 
                     instance=frame.instance,
                     body=frame.body,
                     fovy_deg=camera.fovy_deg,
-                    pos_x=frame.pos_x,
-                    pos_y=frame.pos_y,
-                    pos_z=frame.pos_z,
-                    quat_x=frame.quat_x,
-                    quat_y=frame.quat_y,
-                    quat_z=frame.quat_z,
-                    quat_w=frame.quat_w,
+                    pos=frame.pos,
+                    quat=frame.quat,
                 )
             )
             continue
@@ -395,41 +375,12 @@ def static_cameras(model, scene: MjcfSceneSpec, static_bodies: dict, kgraph) -> 
                 instance="",
                 body="",
                 fovy_deg=camera.fovy_deg,
-                **dict(zip(("pos_x", "pos_y", "pos_z"), camera_in_anchor.translation.tolist())),
-                **dict(
-                    zip(
-                        ("quat_x", "quat_y", "quat_z", "quat_w"),
-                        camera_in_anchor.rotation.as_quat().tolist(),
-                    )
-                ),
+                pos=camera_in_anchor.translation.tolist(),
+                quat=camera_in_anchor.rotation.as_quat().tolist(),
             )
         )
 
     return cameras
-
-
-PLACEMENT_VECTORS = (
-    ("pos", ("x", "y", "z"), None),
-    ("quat", ("x", "y", "z", "w"), [0.0, 0.0, 0.0, 1.0]),
-)
-
-
-def expand_vector(item, name: str, components, default) -> None:
-    """Expand a vector field into its `<name>_<component>` parts.
-
-    Raises:
-        ConstraintViolation: the value is present but does not have one number per component.
-    """
-    values = getattr(item, name)
-    if values is None:
-        values = list(default) if default is not None else [0.0] * len(components)
-    if not isinstance(values, list) or len(values) != len(components):
-        raise ConstraintViolation(
-            "scene",
-            f"Scene item '{item.id}' has invalid '{name}'; expected {len(components)} values.",
-        )
-    for component, value in zip(components, values):
-        setattr(item, f"{name}_{component}", float(value))
 
 
 def mj_kdl_build_checks(checks: list, env, on_progress) -> None:
@@ -458,7 +409,7 @@ def mj_kdl_build_checks(checks: list, env, on_progress) -> None:
             "build[mujoco]", "ffmpeg", "executable", path, path is not None, remedy("ffmpeg")
         )
     )
-    # the generated CMakeLists requires the pinned version
+    # the pinned version, though the generated CMakeLists accepts 0.6.0
     version = shipped_pin("mj_kdl_wrapper").version.lstrip("v")
     on_progress(len(checks), "mj_kdl_wrapper")
     path = cmake_package_path("mj_kdl_wrapper", version=version, env=env)
@@ -503,8 +454,8 @@ def mjk_scene_spec(scene: MjcfSceneSpec):
         if composed.torque:
             instance.modes = [mjk.CtrlModeSpec()]
         instance.free = composed.free
-        instance.pos = [composed.pos_x, composed.pos_y, composed.pos_z]
-        instance.quat = [composed.quat_x, composed.quat_y, composed.quat_z, composed.quat_w]
+        instance.pos = composed.pos
+        instance.quat = composed.quat
         instances.append(instance)
     spec.instances = instances
 
@@ -514,8 +465,8 @@ def mjk_scene_spec(scene: MjcfSceneSpec):
         site.instance = frame.instance
         site.body = frame.body
         site.name = frame.name
-        site.pos = [frame.pos_x, frame.pos_y, frame.pos_z]
-        site.quat = [frame.quat_x, frame.quat_y, frame.quat_z, frame.quat_w]
+        site.pos = frame.pos
+        site.quat = frame.quat
         sites.append(site)
     spec.sites = sites
 
@@ -525,8 +476,8 @@ def mjk_scene_spec(scene: MjcfSceneSpec):
         camera_spec.name = camera.name
         camera_spec.instance = camera.instance
         camera_spec.body = camera.body
-        camera_spec.pos = [camera.pos_x, camera.pos_y, camera.pos_z]
-        camera_spec.quat = [camera.quat_x, camera.quat_y, camera.quat_z, camera.quat_w]
+        camera_spec.pos = camera.pos
+        camera_spec.quat = camera.quat
         camera_spec.fovy = camera.fovy_deg
         cameras.append(camera_spec)
     spec.cameras = cameras

@@ -191,7 +191,7 @@ class Model:
         node = self.node_by_id.get(id_)
         return str(node) if node is not None else None
 
-    def register_derived(self, id_, parent_iri, suffix, relation, types=()) -> str | None:
+    def register_derived(self, id_, parent_iri, suffix, relation, types=()) -> str:
         """Mint `<parent_iri>/<suffix>` for an entity the model implies but does not author.
 
         Every published id has to resolve to something a run graph can make a statement about,
@@ -208,14 +208,11 @@ class Model:
             types: extra RDF types to declare on it in the derived graph
 
         Returns:
-            the IRI, the authored one when the id already has a node, or None when there is
-            nothing to derive from
+            the IRI, the authored one when the id already has a node
 
         Raises:
             ConstraintViolation: the id was already minted under a different IRI.
         """
-        if not id_ or not parent_iri:
-            return None
         # a derived IRI never shadows an authored node
         authored = self.node_by_id.get(id_)
         if authored is not None:
@@ -258,8 +255,9 @@ class Model:
 def reader(func):
     """Memoize a graph reader on the model, keyed by the function and its arguments.
 
-    Sound because `operations.normalize` is the graph's only writer and runs before any reader,
-    so one cache serves the whole pass however many scopes read through it. Keyed by the
+    Sound because `operations.normalize` and the wrench and twist conversions are the graph's only
+    writers, and no reader has read what they change when they run, so one cache serves the
+    whole pass however many scopes read through it. Keyed by the
     function's qualified name as well as its arguments, since `position(node)` and
     `quantity(node)` would otherwise share a cache entry.
 

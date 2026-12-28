@@ -8,7 +8,6 @@ The views onto these values are ``views.py``'s, and who writes and reads each on
 from __future__ import annotations
 
 from dataclasses import dataclass
-from itertools import chain
 from typing import NamedTuple
 
 import rdflib
@@ -373,10 +372,8 @@ def position(model, node) -> Position:
     )
 
 
-def position_reference(model, node) -> Point | None:
+def position_reference(model, node) -> Point:
     """A Position is of a Point with respect to a Point (geometry metamodel)."""
-    if node is None:
-        return None
     if GEOM_ENT.Point in get_node_types(model.graph, node):
         return point(model, node)
     raise ConstraintViolation("geometry", f"Position reference must be a Point, got: {node}")
@@ -418,8 +415,8 @@ def orientation(model, node) -> Orientation:
 
     return Orientation(
         model.id(node),
-        frame(model, relation.of_id) if relation.of_id is not None else None,
-        frame(model, relation.wrt_id) if relation.wrt_id is not None else None,
+        frame(model, relation.of_id),
+        frame(model, relation.wrt_id),
         QuantityKind(model.id(kind_node), str(kind_node)),
         frame(model, coordinate.as_seen_by.id),
         Unit(unit),
@@ -607,8 +604,8 @@ def pose(model, node) -> Pose:
 
     return Pose(
         model.id(node),
-        frame(model, relation.of_id) if relation.of_id is not None else None,
-        frame(model, relation.wrt_id) if relation.wrt_id is not None else None,
+        frame(model, relation.of_id),
+        frame(model, relation.wrt_id),
         [
             QuantityKind(model.id(kind), str(kind))
             for kind in graph[relation.id : QUDT_SCHEMA["hasQuantityKind"]]
@@ -648,19 +645,11 @@ def spatial_fields(model, node) -> dict:
     one node the same way regardless of which one subclasses it.
     """
     graph = model.graph
-    units = list(graph[node : QUDT_SCHEMA["unit"]])
-    # a twist part carries its own unit; a wrench's lists take the node's unit of their SI base
     members = {}
     for member, predicate in TWIST_PART_PREDICATES:
         part = graph.value(node, predicate)
         if part is not None and (values := parse_xyz(model, part)) is not None:
             members[member] = values
-    for member, predicate, si_base in WRENCH_PART_PREDICATES:
-        head = graph.value(node, predicate)
-        if head is None:
-            continue
-        [unit] = [unit for unit in units if si_unit(unit) == si_base]
-        members[member] = [si(float(value), unit) for value in load_list_re(graph, head, parse_uri=False)]
     return {
         "id": model.id(node),
         "quantity_kind": [
@@ -669,7 +658,7 @@ def spatial_fields(model, node) -> dict:
         ],
         "reference_point": reference_point(model, graph.value(node, GEOM_REL["reference-point"])),
         "as_seen_by": frame(model, graph.value(node, GEOM_COORD["as-seen-by"])),
-        "unit": [model.id(unit) for unit in units],
+        "unit": [model.id(unit) for unit in graph[node : QUDT_SCHEMA["unit"]]],
         "members": members,
         "provenance": value_provenance(model, node),
     }
@@ -749,6 +738,16 @@ def wrench(model, node) -> Wrench:
             estimation_gain_hz=float(graph.value(gain, QUDT_SCHEMA["value"])),
             filter_constant=float(graph.value(filter_constant, QUDT_SCHEMA["value"])),
         )
+    units = list(graph[node : QUDT_SCHEMA["unit"]])
+    members = {}
+    for member, predicate, si_base in WRENCH_PART_PREDICATES:
+        head = graph.value(node, predicate)
+        if head is None:
+            continue
+        [unit] = [unit for unit in units if si_unit(unit) == si_base]
+        members[member] = [
+            si(float(value), unit) for value in load_list_re(graph, head, parse_uri=False)
+        ]
 
     return Wrench(
         id=model.id(node),
@@ -758,7 +757,8 @@ def wrench(model, node) -> Wrench:
         ],
         reference_point=reference_point(model, reference),
         as_seen_by=frame(model, seen_by),
-        unit=[model.id(unit) for unit in graph[node : QUDT_SCHEMA["unit"]]],
+        unit=[model.id(unit) for unit in units],
+        members=members,
         provenance=value_provenance(model, node),
         sensor_frame=frame(model, sensor_frame_node) if sensor_frame_node is not None else None,
         sensor_name=model.id(sensor) if sensor is not None else "",
@@ -822,7 +822,6 @@ def perceived_written_poses(model) -> dict[str, list[dict]]:
                     "target_iri": str(target),
                     "pose_id": item.id,
                     "frame_id": item.with_respect_to.id,
-                    "frame_iri": item.with_respect_to.uri,
                     "observed_at_id": observed_at_id(model, node),
                 }
                 for node, item in matched
@@ -992,7 +991,7 @@ def joint_quantity(model, node) -> JointQuantity:
     types = get_node_types(model.graph, node)
     return JointQuantity(
         model.id(node),
-        model.graph.compute_qname(joint)[2],
+        local_name(joint),
         next(kind for rdf_type, kind in JOINT_QUANTITY_TYPES.items() if rdf_type in types),
         joint_uri=str(joint),
         normalization=normalization(model, node),
@@ -1000,17 +999,24 @@ def joint_quantity(model, node) -> JointQuantity:
 
 
 def normalization(model, node) -> dict | None:
-    """The interval a measurement is read into, as its world block stated it."""
+    """The interval a measurement is read into, as its world block stated it.
+
+    Raises:
+        ConstraintViolation: the interval states no value for a bound.
+    """
     graph = model.graph
     interval = graph.value(node, ALGO_EXT["normalization"])
     if interval is None:
         return None
     bounds = {}
     for edge in ("lower", "upper"):
-        bound = graph.value(interval, ALGO_EXT[f"{edge}-bound"])
-        value = graph.value(bound, QUDT_SCHEMA.value) if bound is not None else None
+        value = graph.value(
+            graph.value(interval, ALGO_EXT[f"{edge}-bound"]), QUDT_SCHEMA.value
+        )
         if value is None:
-            return None
+            raise ConstraintViolation(
+                "geometry", f"normalization '{interval}' states no {edge} bound"
+            )
         bounds[edge] = float(value.toPython())
     return bounds
 
@@ -1124,8 +1130,6 @@ def point(model, node) -> Point:
     if not {GEOM_ENT.Point, GEOM_ENT.Frame} & get_node_types(model.graph, node):
         raise ConstraintViolation("geometry", f"Expected a point or frame, got: {node}")
     return Point(model.id(node), uri=str(node))
-
-
 
 
 @reader

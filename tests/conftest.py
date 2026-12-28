@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from google.protobuf import proto
 from rdf_utils import DatasetFormat
 from rdf_utils.models.prov import (
     add_directory_location,
@@ -43,7 +44,7 @@ def source_tree(tmp_path: Path) -> Path:
     header = path / "contract" / frame_log_pb.HEADER_FILE
     header.parent.mkdir(parents=True)
     with header.open("wb") as fh:
-        frame_log_pb.write_delimited(fh, header_record)
+        proto.serialize_length_prefixed(header_record, fh)
     (path / "model").mkdir()
     (path / "model" / "ir.json").write_text(
         json.dumps({"configuration": {"platform": {"simulated": True}}})
@@ -78,7 +79,7 @@ def source_tree(tmp_path: Path) -> Path:
     health.health.written_frames = 1
     health.health.complete = True
     with (path / "frame_log.pb").open("wb") as log:
-        frame_log_pb.write_delimited(log, header_record)
-        frame_log_pb.write_delimited(log, frame_log_pb.frame_record(flat, {"pools": pools}))
-        frame_log_pb.write_delimited(log, health.SerializeToString())
+        frame = frame_log_pb.frame_record(flat, {"pools": pools})
+        for record in (header_record, frame, health):
+            proto.serialize_length_prefixed(record, log)
     return path

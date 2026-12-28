@@ -67,7 +67,7 @@ What every model needs, whichever target it drives:
 
 | Stage | Needs | For |
 |---|---|---|
-| Python | 3.11+, with Click, RDFLib, rdf-utils, pySHACL, protobuf, PyYAML and NumPy | the CLI, RDF loading, validation, the IR |
+| Python | 3.11+, with Click, RDFLib, rdf-utils, pySHACL, protobuf, PyYAML, NumPy and SciPy | the CLI, RDF loading, validation, the IR |
 | Authoring | motion-spec-dsl, scene-dsl, coord-dsl, textX | compiling `.robmot`, `.fsm` and `.scenex` sources |
 | Generation | STSTv4 and `protoc` | rendering the C++, and the frame-log codec |
 | | Git, a JDK and Ant | building STSTv4 itself — a JRE is not enough |

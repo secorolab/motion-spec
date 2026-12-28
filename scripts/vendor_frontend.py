@@ -11,8 +11,8 @@ rewritten to point at the copy next to it.
 
     python scripts/vendor_frontend.py [--check]
 
-`--check` re-fetches and reports what would change without writing, so CI can say when a
-pinned version has drifted. Run it whenever an import URL in the frontend changes.
+`--check` re-fetches and reports what would change without writing. Run it whenever an import
+URL in the frontend changes.
 """
 
 from __future__ import annotations
@@ -27,8 +27,8 @@ from urllib.parse import urljoin, urlsplit
 ROOT = Path(__file__).resolve().parent.parent
 VENDOR = ROOT / "src/motion_spec/dashboard/frontend/vendor/esm"
 
-# Every module the frontend imports by URL. Keep in step with the import sites; the versions
-# are pinned here rather than in the pages, so one edit re-pins every copy.
+# Every module the frontend imports. Keep in step with the import sites. The CodeMirror ranges
+# are the ones its own packages ask for: an exact version here would bring a second copy.
 ENTRIES = {
     "codemirror": "https://esm.sh/codemirror@6.0.1",
     "cm-view": "https://esm.sh/@codemirror/view@^6.0.0?target=es2022",
@@ -78,7 +78,7 @@ def local_path(url: str, name: str | None = None) -> Path:
 
 
 def fetch(url: str) -> str:
-    with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310 - pinned esm.sh
+    with urllib.request.urlopen(url, timeout=60) as response:
         return response.read().decode()
 
 
@@ -100,8 +100,8 @@ def mirror(entries: dict[str, str], seen: dict[str, tuple[Path, str]]) -> None:
         text = fetch(url)
         here = chosen.setdefault(key(url), local_path(url))
         for specifier in set(SPECIFIER.findall(text)):
-            if specifier.startswith((".", "data:")):
-                continue   # already relative, or inline
+            if specifier.startswith("."):
+                continue   # already relative
             target = urljoin(url, specifier)
             if urlsplit(target).netloc != "esm.sh":
                 print(f"  ! leaves esm.sh, left alone: {specifier}", file=sys.stderr)

@@ -11,10 +11,7 @@ import "../communication/ros.stg"
 
 event-buffer-struct() ::= <<
 struct motion_spec_event_buffer {
-    static constexpr int size =
-        motion_spec::telemetry::kNumTriggers > 0
-            ? static_cast\<int\>(motion_spec::telemetry::kNumTriggers)
-            : 1;
+    static constexpr int size = static_cast\<int\>(motion_spec::telemetry::kNumTriggers);
     int count = 0;
     int buffer[size] = {};
     void record(int event_idx) {
@@ -26,10 +23,9 @@ struct motion_spec_event_buffer {
 >>
 
 fsm-step-function(motion, solvers) ::= <<
-inline void step_<motion.id>(<motion.id>_state &<motion.id>_state_instance, algorithm_data &data, robot_io &robot<if(motion.step_needs_events)>, motion_spec_event_buffer &events<endif>) {
+inline void step_<motion.id>(<motion.id>_state &<motion.id>_state_instance, algorithm_data &data, robot_io &robot) {
     if (!<motion.id>_state_instance.active) {
         <motion.id>_state_instance.active = true;
-        <motion.id>_state_instance.active_steps = 0;
 <if(motion.active_elapsed_ids)>        <motion.id>_state_instance.motion_start_time = -1.0;
 <endif><if(motion.when_elapsed_ids)>        <motion.id>_state_instance.when_start_time = -1.0;
 <endif><motion.action_clients:{c | <ros-action-send(c)><\n>}; separator=""><\\>
@@ -37,15 +33,14 @@ inline void step_<motion.id>(<motion.id>_state &<motion.id>_state_instance, algo
 <motion.while_monitors:{monitor | <monitor-rearm(motion.id, monitor)>}; separator=""><\\>
 <motion.until_monitors:{monitor | <monitor-rearm(motion.id, monitor)>}; separator=""><\\>
 <motion.perturbations:{p | <perturbation-rearm(motion.id, p)><\n>}; separator=""><\\>
-<motion.controllers:{controller | <if(controller.type)>        <controller-reset(motion.id, controller)><\n><endif>}; separator=""><\\>
+<motion.controllers:{controller |         <motion.id>_state_instance.<controller.id>.reset();<\n>}; separator=""><\\>
 <motion.serial_chain_solvers:{solver | <solver-enter(solver, solvers.(solver.solver_id))>}; separator=""><\\>
 <motion.path_projections:{proj |         data.<proj.parameter> = 0.0;
         data.<proj.along_speed> = 0.0;<\n>}; separator="">    }
     update_<motion.id>(<motion.id>_state_instance, data, robot);
-    monitor_until_<motion.id>(<sig-args(motion.id, motion.until_needs_state, motion.until_needs_data, motion.until_needs_robot, motion.until_needs_events)>);
-    control_<motion.id>(<motion.id>_state_instance, data, robot<if(motion.control_needs_events)>, events<endif>);
+    monitor_until_<motion.id>(<sig-args(motion.id, motion.until_needs_state, motion.until_needs_data, motion.until_needs_robot)>);
+    control_<motion.id>(<motion.id>_state_instance, data, robot);
     apply_<motion.id>(<sig-args(motion.id, motion.apply_needs_state, motion.apply_needs_data, motion.apply_needs_robot)>);
-    ++<motion.id>_state_instance.active_steps;
 }
 >>
 
@@ -56,22 +51,22 @@ fsm-dispatch-case(motion, fsm) ::= <<
             // Held inside this state until the WHEN monitor's edge; the gated motion steps from
             // the tick after, when the event the edge fired is current for its snapshots.
             if (<motion.id>_state_instance.active || <motion.id>_state_instance.when_gate_open) {
-                step_<motion.id>(<motion.id>_state_instance, data, robot<if(motion.step_needs_events)>, events<endif>);
+                step_<motion.id>(<motion.id>_state_instance, data, robot);
             } else {
-                monitor_when_<motion.id>(<sig-args(motion.id, motion.when_needs_state, motion.when_needs_data, motion.when_needs_robot, motion.when_needs_events)>);
-                step_<motion.when_gate_hold.id>(<motion.when_gate_hold.id>_state_instance, data, robot<if(motion.when_gate_hold.needs_events)>, events<endif>);
+                monitor_when_<motion.id>(<sig-args(motion.id, motion.when_needs_state, motion.when_needs_data, motion.when_needs_robot)>);
+                step_<motion.when_gate_hold.id>(<motion.when_gate_hold.id>_state_instance, data, robot);
             }
 <else>
-            step_<motion.id>(<motion.id>_state_instance, data, robot<if(motion.step_needs_events)>, events<endif>);
+            step_<motion.id>(<motion.id>_state_instance, data, robot);
 <endif>
-<motion.fsm_when_gate_calls:{c |             monitor_when_<c.gid>(<sig-args(c.gid, c.needs_state, c.needs_data, c.needs_robot, c.needs_events)>);}; separator="\n">
+<motion.fsm_when_gate_calls:{c |             monitor_when_<c.gid>(<sig-args(c.gid, c.needs_state, c.needs_data, c.needs_robot)>);}; separator="\n">
             break;
 <endif>
 >>
 
 // The frame log records which motion ran, not which coordinator state selected it. Mapping the
 // FSM's state to that motion is symbolic on both sides -- the enum constant by name, the motion by
-// its ir_gen index -- so neither side depends on the other's numbering.
+// its index -- so neither side depends on the other's numbering.
 
 fsm-active-motion(motions, fsm) ::= <<
 inline int fsm_active_motion(struct fsm_nbx *fsm<motion-state-params(motions)>) {
@@ -94,7 +89,7 @@ fsm-active-motion-case(motion, fsm) ::= <<
 // The FSM's current state selects which motion runs; the motion's monitor advances the FSM. A
 // fallback hold state additionally re-evaluates the gated motion's WHEN precondition each tick.
 fsm-dispatch(motions, fsm, solvers) ::= <<
-inline void fsm_dispatch(struct fsm_nbx *fsm, [[maybe_unused]] algorithm_data &data, [[maybe_unused]] robot_io &robot, [[maybe_unused]] motion_spec_event_buffer &events<motion-state-params(motions)>) {
+inline void fsm_dispatch(struct fsm_nbx *fsm, [[maybe_unused]] algorithm_data &data, [[maybe_unused]] robot_io &robot<motion-state-params(motions)>) {
     switch (fsm->currentStateIndex) {
 <motions:{motion | <fsm-dispatch-case(motion, fsm)>}; separator=""><fsm-dispatch-start(fsm, solvers)>        default: break;
     }
@@ -109,9 +104,7 @@ motion-state-args(motions) ::= <<
 <motions:{m |, <m.id>_state_instance}>
 >>
 
-// Leaving a state ends its motion's activation, so re-entering one is a fresh start:
-// active_steps returns to 0 and any trajectory replans from the current pose instead of resuming
-// the alpha it had when it was interrupted.
+// Leaving a state ends its motion's activation, so re-entering one is a fresh start.
 fsm-track-state(motions, fsm, ros) ::= <<
 inline void fsm_track_state(struct fsm_nbx *fsm, int &prev_state, [[maybe_unused]] robot_io &robot<motion-state-params(motions)>) {
     if (static_cast\<int\>(fsm->currentStateIndex) == prev_state) return;
@@ -131,7 +124,7 @@ inline bool fsm_done(struct fsm_nbx *fsm, [[maybe_unused]] robot_io &robot) {
 <if(fsm.end_motion)>
     // A motion bound to the end state holds the arm there; the run ends on the event its until
     // monitor fires, which is the model saying it is done.
-    return robot.fsm_events && (<motions:{m | <if(m.runs_in_end_state)><m.until_monitors:{mon | consume_event(robot.fsm_events, <mon.fsm_namespace>::<mon.event_name>)}; separator=" || "><endif>}>);
+    return <motions:{m | <if(m.runs_in_end_state)><m.until_monitors:{mon | consume_event(robot.fsm_events, <mon.fsm_namespace>::<mon.event_name>)}; separator=" || "><endif>}>;
 <else>
     return true;
 <endif>
@@ -159,7 +152,8 @@ fsm-motion-reentry(m, fsm) ::= <<
 // until something clears it, and the tick a state exits on selects no motion to clear it from.
 fsm-clear-perturbations(perturbations) ::= <<
 inline void clear_perturbations(algorithm_data &data) {
-<perturbation-clear-block(perturbations)>
+<perturbations:{p |         data.<p.applied_id> = KDL::Wrench::Zero();
+        data.<p.active_id> = false;}; separator="\n">
 }
 >>
 
@@ -207,7 +201,7 @@ coordination_header(configuration, resources, composition, computation, coordina
 
 <fsm-clear-perturbations(coordination.perturbations)>
 <endif>
-<if(resources.by_kind.serial_chain)><reset-handler(resources, coordination.motions)><endif>
+<if(resources.driven)><reset-handler(resources, coordination.motions)><endif>
 >>
 
 // What a backend whose robot never resets under the program leaves empty.

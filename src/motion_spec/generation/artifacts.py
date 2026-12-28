@@ -5,18 +5,13 @@ from __future__ import annotations
 
 import hashlib
 import itertools
-import json
 import re
 
-from motion_spec.classes.geometry import SpatialCoordinate
 from motion_spec.classes.handlers import EdgeMonitor, FeedForwardController
 from motion_spec.rdf_parser.constraint_handler import CONTROLLER_GAIN_FIELDS
 from motion_spec.rdf_parser.data_access import bound_id
 from motion_spec.telemetry import frame_log_pb
 
-# readers refuse any other version
-FRAME_LAYOUT_VERSION = 5
-FIELD_BYTES = 8
 TRIGGER_POOL_SIZE = 32
 IR_FILE = "ir.json"
 HEADER = [
@@ -26,10 +21,6 @@ HEADER = [
     ("fsm_state", "q"),
     ("active_motion", "q"),
     ("last_event", "q"),
-    ("state_since_t", "d"),
-    ("state_since_wall_ns", "q"),
-    ("event_t", "d"),
-    ("event_wall_ns", "q"),
     ("wall_ns", "q"),
     ("period_ns", "q"),
     ("compute_ns", "q"),
@@ -151,7 +142,7 @@ def telemetry_artifacts(
 
     Returns:
         `(artifacts, header, header_record)`: the IR's telemetry artifacts, the header message,
-        and the serialized record codegen writes into the contract
+        and the record holding it, which codegen writes into the contract
 
     Raises:
         ValueError: a sampled signal names no shared field, or a header constant's source holds
@@ -176,8 +167,6 @@ def telemetry_artifacts(
 
     state_index = {state: idx for idx, state in enumerate(fsm_ir["states"])}
     event_index = {event: idx for idx, event in enumerate(fsm_ir["events"])}
-    # -1: 0 is a real state index
-    header.end_state = state_index.get(fsm_ir["end_state"], -1)
     header.fsm_namespace = fsm_ir["namespace_uri"] or ""
     for target, index, uris in (
         (header.fsm_states, state_index, fsm_ir["state_uris"]),
@@ -186,20 +175,6 @@ def telemetry_artifacts(
         for name, idx in index.items():
             named = target.add()
             named.number, named.id, named.iri = idx, str(name), uris.get(name) or ""
-    # several events can drive one transition; `event_index` is set only when unambiguous
-    transition_events: dict[str, list] = {}
-    for reaction in fsm_ir["reactions_table"]:
-        transition_events.setdefault(reaction["do_transition"], []).append(reaction["when_event"])
-    for idx, row in enumerate(fsm_ir["transitions_table"]):
-        events = transition_events.get(row["id"], [])
-        transition = header.fsm_transitions.add()
-        transition.index, transition.id, transition.iri = idx, str(row["id"]), row["uri"] or ""
-        transition.from_state = state_index.get(row["from_state"], -1)
-        transition.to_state = state_index.get(row["to_state"], -1)
-        transition.event_index = event_index.get(events[0], -1) if len(events) == 1 else -1
-        transition.event_indices.extend(
-            event_index[event] for event in events if event in event_index
-        )
 
     sampled = {"quantities": telemetry["quantity_samples"], **telemetry["spatial_samples"]}
     # keyed by motion, not coordinator state, so any coordinator decodes alike
@@ -234,7 +209,6 @@ def telemetry_artifacts(
     cases = []
     for motion in motions:
         gate = header.motions.add()
-        # owned by ir_gen; never re-derive
         gate.index, gate.id, gate.iri = motion.index, motion.id, iri_of(motion.id) or ""
         gate.fsm_state = state_index.get(motion.fsm_state, -1)
         for category, samples in gated[motion.id].items():
@@ -308,8 +282,7 @@ def telemetry_artifacts(
             slot = gate.monitors.add()
             fill_slot(slot, idx, monitor.id, iri_of(monitor.id), error_id, tolerance_id, evaluators)
             slot.phase = phase
-            slot.constraint_iris.extend(monitor.constraint_uris)
-            # the scalar only when unambiguous: an aggregate monitor watches several
+            # only when unambiguous: an aggregate monitor watches several
             if len(monitor.constraint_uris) == 1:
                 slot.constraint_iri = monitor.constraint_uris[0]
             if len(monitor.constraint_ids) == 1:
@@ -329,9 +302,8 @@ def telemetry_artifacts(
             sample = {
                 "index": idx,
                 "uri_comment": re.sub(r"[\r\n]|\*/", " ", slot.iri),
-                "has_active": monitor.has_active,
             }
-            if monitor.has_active:
+            if monitor.active_terms:
                 sample |= {"active_terms": monitor.active_terms, "active_any": monitor.active_any}
             else:
                 for role, signal_id in (
@@ -353,19 +325,13 @@ def telemetry_artifacts(
         item = data_by_id[row["source_id"]]
         descriptor = row["sample_descriptor"]
         kind = descriptor["kind"]
-        if kind == "literal":
-            value = float(descriptor["value"])
-        elif kind in {"data", "access", "bool", "int"}:
+        if kind in {"data", "access", "bool", "int"}:
             value = getattr(item, "value", None)
         elif kind == "vec":
             values = getattr(item, VECTOR_FIELDS.get(item.type, ""), None)
             value = values[descriptor["axis"]] if values is not None else None
         elif kind == "member":
-            values = (
-                item.members.get(descriptor["member"])
-                if isinstance(item, SpatialCoordinate)
-                else None
-            )
+            values = data_by_id[descriptor["id"]].members.get(descriptor["member"])
             value = values[descriptor["axis"]] if values is not None else None
         else:
             value = None
@@ -393,35 +359,18 @@ def telemetry_artifacts(
     }
     header.trigger_pool = pools["triggers"]
     header.schema_hash = hashlib.sha256(header.SerializeToString()).hexdigest()[:16]
-    header_record = rec.SerializeToString()
 
-    fmt, names = field_names_and_format(pools)
-    layout = {
-        "frame_layout_version": FRAME_LAYOUT_VERSION,
-        "pools": pools,
-        "field_bytes": FIELD_BYTES,
-        "frame_size_bytes": len(names) * FIELD_BYTES,
-        "schema_hash": header.schema_hash,
-        "fields": [
-            {"name": name, "fmt": code, "offset": idx * FIELD_BYTES, "size": FIELD_BYTES}
-            for idx, (name, code) in enumerate(zip(names, fmt[1:]))
-        ],
-    }
-    header_bytes = [f"0x{byte:02x}" for byte in header_record]
+    _, names = field_names_and_format(pools)
+    header_bytes = [f"0x{byte:02x}" for byte in rec.SerializeToString()]
     artifacts = {
         "frame_layout": {
             "pools": pools,
-            "frame_size_bytes": layout["frame_size_bytes"],
+            "frame_size_bytes": len(names) * 8,
             "schema_hash": header.schema_hash,
-            "frame_layout_hash": hashlib.sha256(
-                json.dumps(layout, sort_keys=True).encode()
-            ).hexdigest()[:16],
-            "end_state": header.end_state,
-            "nominal_period_ns": control_period_ns,
             "header_record_rows": [
                 header_bytes[i : i + 16] for i in range(0, len(header_bytes), 16)
             ],
         },
         "model": {"motions": cases, **ungated},
     }
-    return artifacts, header, header_record
+    return artifacts, header, rec

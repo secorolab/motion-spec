@@ -1,5 +1,5 @@
 """One path kind's panel, standalone -- draws whichever kind the generator injects as
-PANEL_NAME, reusing the exact same function the combined overview figure uses."""
+PANEL_NAME."""
 
 import matplotlib.pyplot as plt
 

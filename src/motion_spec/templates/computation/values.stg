@@ -66,11 +66,11 @@ KDL::Vector <var.id><if(var.vector)> = KDL::Vector(<var.vector; separator=", ">)
 >>
 
 data-member-VelocityTwist(var) ::= <<
-KDL::Twist <var.id>;
+KDL::Twist <var.id><if(var.members)> = KDL::Twist(<vector-value(var.members.vel)>, <vector-value(var.members.rot)>)<endif>;
 >>
 
 data-member-AccelerationTwist(var) ::= <<
-KDL::Twist <var.id>;
+KDL::Twist <var.id><if(var.members)> = KDL::Twist(<vector-value(var.members.vel)>, <vector-value(var.members.rot)>)<endif>;
 >>
 
 data-member-PoseDifference(var) ::= <<
@@ -78,7 +78,11 @@ KDL::Twist <var.id>;
 >>
 
 data-member-Wrench(var) ::= <<
-KDL::Wrench <var.id>;
+KDL::Wrench <var.id><if(var.members)> = KDL::Wrench(<vector-value(var.members.force)>, <vector-value(var.members.torque)>)<endif>;
+>>
+
+vector-value(xyz) ::= <<
+<if(xyz)>KDL::Vector(<xyz; separator=", ">)<else>KDL::Vector::Zero()<endif>
 >>
 
 data-member-Quantity(var) ::= <<
@@ -94,14 +98,13 @@ bool <var.id> = false;
 >>
 
 monitor-member(monitor) ::= <<
-<if(monitor.is_edge_triggered)>    bool <monitor.id>_previous = false;
-    bool <monitor.id>_event_triggered = false;<\n><\\>
-<if(monitor.debounce_id)>    double <monitor.id>_hold_s = 0.0;<\n><endif><elseif(monitor.flag)>    bool <monitor.flag> = false;<\n><endif>
+<if(monitor.is_edge_triggered)>    bool <monitor.id>_previous = false;<\n><\\>
+<if(monitor.debounce_id)>    double <monitor.id>_hold_s = 0.0;<\n><endif><endif>
 >>
 
 // One shot per activation: `fired` says the window has already had its turn, `open` whether it
-// is having it now, and `elapsed_s` how long it has been open. Three flags rather than one
-// counter, so a window that closes cannot be told apart from one that never opened.
+// is having it now, and `elapsed_s` how long it has been open. One counter could not
+// tell a window that closed from one that never opened.
 perturbation-member(perturbation) ::= <<
     bool <perturbation.id>_fired = false;
     bool <perturbation.id>_open = false;
@@ -116,10 +119,9 @@ perturbation-rearm(motion_id, perturbation) ::= <<
 
 // An edge is an edge within one activation: a condition still true from the previous one must
 // hold afresh before it fires again, or a re-entered motion carries a monitor that can never
-// re-trigger. A flag monitor needs none -- it is recomputed every tick.
+// re-trigger. A flag monitor keeps no state.
 monitor-rearm(motion_id, monitor) ::= <<
-<if(monitor.is_edge_triggered)>        <motion_id>_state_instance.<monitor.id>_previous = false;
-        <motion_id>_state_instance.<monitor.id>_event_triggered = false;<\n><\\>
+<if(monitor.is_edge_triggered)>        <motion_id>_state_instance.<monitor.id>_previous = false;<\n><\\>
 <if(monitor.debounce_id)>        <motion_id>_state_instance.<monitor.id>_hold_s = 0.0;<\n><endif><endif>
 >>
 
@@ -181,14 +183,9 @@ view-access-expr-Wrench-Linear(view) ::= <<
 <if(view.axis)>data.<view.superobject.id>.force[<axis-to-index.(view.axis)>]<else>data.<view.superobject.id>.force<endif>
 >>
 
-// Frame-log sample expression, dispatched on the descriptor kind emitted by
-// ir_gen (communication.build_telemetry). Renders the scalar C++ expression sampled per tick.
+// The scalar C++ expression a frame-log slot samples per tick, by its descriptor's kind.
 sample-expr(descriptor, views) ::= <<
 <({sample-expr-<descriptor.kind>})(descriptor, views)>
->>
-
-sample-expr-literal(descriptor, views) ::= <<
-<descriptor.value>
 >>
 
 sample-expr-access(descriptor, views) ::= <<
@@ -205,14 +202,6 @@ data.<descriptor.id>[<descriptor.axis>]
 
 sample-expr-orientation(descriptor, views) ::= <<
 KDL::diff(KDL::Rotation::Identity(), data.<descriptor.id>)[<descriptor.axis>]
->>
-
-sample-expr-pose_pos(descriptor, views) ::= <<
-data.<descriptor.id>.p[<descriptor.axis>]
->>
-
-sample-expr-pose_orient(descriptor, views) ::= <<
-KDL::diff(KDL::Rotation::Identity(), data.<descriptor.id>.M)[<descriptor.axis>]
 >>
 
 sample-expr-member(descriptor, views) ::= <<

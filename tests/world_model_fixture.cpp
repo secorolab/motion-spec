@@ -1,10 +1,9 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de)
 //
-// Compiled against the real rendered runtime header. Three modes:
+// Compiled against the real rendered runtime header. Two modes:
 //   verify -- world-model poses against KDL chain FK, plus every startup and freshness failure
 //   alloc  -- the valid hot path allocates nothing
-//   bench  -- one control cycle's worth of reads, chain FK shape against world-model shape
 
 #include <algorithm>
 #include <atomic>

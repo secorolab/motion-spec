@@ -14,7 +14,7 @@ from motion_spec.rdf_parser.ir import generate_ir
 
 
 @pytest.mark.parametrize("name", ["real_arm_pose_hold", "real_gripper_cycle_ft_monitoring"])
-def test_every_derived_key_matches_the_configs_sections(name: str, tmp_path) -> None:
+def test_every_derived_key_matches_the_configs_sections(name: str) -> None:
     """The runner fails a run in both directions, a missing section and an unbound one, so this
     must be an exact set match. [ros.*] configures publishers, not a device the run binds."""
     loaded = load_model(EXAMPLES[name] / f"{name}.robmot")

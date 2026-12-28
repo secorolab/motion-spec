@@ -11,13 +11,13 @@ import urllib.request
 from http.server import ThreadingHTTPServer
 
 import pytest
+from google.protobuf import proto
 from rec import Verdict
 from support import DASHBOARD_HEADER_INPUTS
 
 from motion_spec.dashboard import roots, server
 from motion_spec.generation.artifacts import telemetry_artifacts
 from motion_spec.runs.provenance import rec_run
-from motion_spec.telemetry import frame_log_pb
 
 RUN = "demo/20260821T000000Z/runs/run-1"
 
@@ -29,7 +29,7 @@ def host(tmp_path, monkeypatch):
     header = generation / roots.HEADER_REL
     header.parent.mkdir(parents=True)
     with header.open("wb") as fh:
-        frame_log_pb.write_delimited(fh, telemetry_artifacts(**DASHBOARD_HEADER_INPUTS)[2])
+        proto.serialize_length_prefixed(telemetry_artifacts(**DASHBOARD_HEADER_INPUTS)[2], fh)
     run = generation / "runs" / "run-1"
     (run / "logs").mkdir(parents=True)
     recorded = rec_run(run)

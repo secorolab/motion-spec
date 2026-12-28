@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import pytest
+from google.protobuf import proto
 from support import DASHBOARD_HEADER_INPUTS
 
 from motion_spec.dashboard.frames import FrameLayout, ShmFrameReader
@@ -16,10 +17,6 @@ FRAME = {
     "fsm_state": 0,
     "active_motion": 0,
     "last_event": -1,
-    "state_since_t": 1.0,
-    "state_since_wall_ns": 200,
-    "event_t": 0.0,
-    "event_wall_ns": 0,
     "wall_ns": 900,
     "period_ns": 1_000_000,
     "compute_ns": 25_000,
@@ -48,7 +45,7 @@ ZERO_FRAME = {
 def layout(tmp_path) -> FrameLayout:
     path = tmp_path / frame_log_pb.HEADER_FILE
     with path.open("wb") as fh:
-        frame_log_pb.write_delimited(fh, HEADER_RECORD)
+        proto.serialize_length_prefixed(HEADER_RECORD, fh)
     return FrameLayout(frame_log_pb.read_contract(path))
 
 

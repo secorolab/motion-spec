@@ -8,6 +8,7 @@ import dataclasses
 from pathlib import Path
 
 import pytest
+from google.protobuf import proto
 from motion_spec_dsl.vocab import SLV
 from rdflib import Dataset
 
@@ -139,12 +140,14 @@ def devices() -> list:
 
 
 @pytest.fixture
-def header(two_motions, devices: list) -> tuple[dict, object, bytes]:
+def header(two_motions, devices: list) -> tuple[dict, object, object]:
     """The telemetry artifacts of the two motions, built from the data access they publish:
     `(artifacts, header, header_record)`."""
     telemetry, algorithm_data, computation, motions, solvers = two_motions
     owners, block_ids = owners_by_value(motions, computation.accesses, solvers)
-    data_access = build_data_access(algorithm_data, computation, motions, solvers, {}, block_ids)
+    data_access = build_data_access(
+        algorithm_data, computation, motions, solvers, {}, block_ids, [], [], [], [], [], None
+    )
     analysis = analyse_data_access(data_access, algorithm_data, motions, computation, owners)
     # What the run records taps the analysis: a logged slot carries the motions that write it.
     telemetry["quantity_samples"] = [
@@ -184,7 +187,9 @@ def header(two_motions, devices: list) -> tuple[dict, object, bytes]:
 def test_every_member_has_a_writer_and_a_cadence_its_storage_follows(two_motions) -> None:
     _telemetry, algorithm_data, computation, motions, solvers = two_motions
     owners, block_ids = owners_by_value(motions, computation.accesses, solvers)
-    data_access = build_data_access(algorithm_data, computation, motions, solvers, {}, block_ids)
+    data_access = build_data_access(
+        algorithm_data, computation, motions, solvers, {}, block_ids, [], [], [], [], [], None
+    )
     analysis = analyse_data_access(data_access, algorithm_data, motions, computation, owners)
     assert analysis.keys() == data_access.keys()
     for member_id, entry in data_access.items():
@@ -207,7 +212,9 @@ def test_read_but_never_written_members_are_reported_not_dropped(two_motions) ->
     }
     computation.accesses["mon_hold"] = {"read": {"in1": ["pose_ee_position_rel"]}, "write": {}}
     owners, block_ids = owners_by_value(motions, computation.accesses, solvers)
-    data_access = build_data_access(algorithm_data, computation, motions, solvers, {}, block_ids)
+    data_access = build_data_access(
+        algorithm_data, computation, motions, solvers, {}, block_ids, [], [], [], [], [], None
+    )
     with pytest.raises(RuntimeError, match="pose_ee_position_rel.*mon_hold"):
         analyse_data_access(data_access, algorithm_data, motions, computation, owners)
 
@@ -274,7 +281,18 @@ def test_a_wrench_reading_is_written_only_by_the_solver_that_reads_or_estimates_
     }
     _owners, block_ids = owners_by_value([arc], computation.accesses, [solver])
     data_access = build_data_access(
-        algorithm_data, computation, [arc], [solver], tare_companions, block_ids
+        algorithm_data,
+        computation,
+        [arc],
+        [solver],
+        tare_companions,
+        block_ids,
+        [],
+        [],
+        [],
+        [],
+        [],
+        None,
     )
     assert data_access["ext_force"]["write"] == {"kind": "sensor", "id": "arm_solver"}
     assert data_access["ext_force_ft_bias"]["write"]["kind"] == "sensor"
@@ -294,7 +312,9 @@ def test_a_drawn_member_is_written_once_by_the_run_that_drew_it(two_motions) -> 
     drawn.sampled = True
     algorithm_data.append(drawn)
     owners, block_ids = owners_by_value(motions, computation.accesses, solvers)
-    data_access = build_data_access(algorithm_data, computation, motions, solvers, {}, block_ids)
+    data_access = build_data_access(
+        algorithm_data, computation, motions, solvers, {}, block_ids, [], [], [], [], [], None
+    )
     analysis = analyse_data_access(data_access, algorithm_data, motions, computation, owners)
 
     assert data_access["place_near_y"] == {"write": {"kind": "sampled", "id": "place_near_y"}}
@@ -338,8 +358,8 @@ def test_a_frame_survives_the_log_round_trip(
     flat.update({f"q{index_of[key]}" if key in index_of else key: v for key, v in values.items()})
     log = tmp_path / "frame_log.pb"
     with log.open("wb") as fh:
-        frame_log_pb.write_delimited(fh, header_record)
-        frame_log_pb.write_delimited(fh, frame_log_pb.frame_record(flat, {"pools": pools}))
+        proto.serialize_length_prefixed(header_record, fh)
+        proto.serialize_length_prefixed(frame_log_pb.frame_record(flat, {"pools": pools}), fh)
     frame = next(iter(frame_log_pb.frame_records(log)))
     assert {key: frame[key] for key in decoded} == decoded
 
@@ -366,6 +386,6 @@ def test_a_log_without_an_embedded_descriptor_is_rejected(tmp_path: Path, header
     stale.header.schema_hash = header_message.schema_hash  # a header carrying identity only
     log = tmp_path / "frame_log.pb"
     with log.open("wb") as fh:
-        frame_log_pb.write_delimited(fh, stale.SerializeToString())
+        proto.serialize_length_prefixed(stale, fh)
     with pytest.raises(RecordError, match="not a frame-log header carrying its schema"):
         frame_log_pb.read_contract(log)

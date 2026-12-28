@@ -35,8 +35,7 @@ hddc2b_pltf_frc_redu_ref_fini(NUM_DRIVES, state.f_prim, state.f_scnd, state.f_dr
 // where force distribution differs from velocity distribution, whose map has no nullspace at all.
 base-force-solver-aligned(solver) ::= <<
 hddc2b_pltf_drv_algn_dst(NUM_DRIVES, state.drive_attachment, state.cfg.w_align.data(), state.pvt_pos, state.f_platform, &state.f_drive_ref[1], 2);
-hddc2b_pltf_frc_pltf_to_drv(NUM_DRIVES, EPS, state.g, state.cfg.w_platform.data(), state.f_platform, state.cfg.w_drive.data(), state.f_drive_ref, state.f_prim, state.f_scnd);
-hddc2b_pltf_frc_redu_ref_fini(NUM_DRIVES, state.f_prim, state.f_scnd, state.f_drive);
+<base-force-solver-primary(solver)>
 >>
 
 base-force-solver(solver) ::= <<
@@ -61,14 +60,7 @@ base-cycle-compose(base_velocity_solvers) ::= <<
 // One term of the platform wrench: a controller that closes on a platform component contributes
 // its scalar, one that commands a wrench contributes that wrench's own component.
 base-wrench-term(term) ::= <<
-<if(term.local)><term.local>.<term.subspace>.<term.axis>()<elseif(term.wrench)>data.<term.wrench>.<term.subspace>.<term.axis>()<else>data.<term.signal><endif>
->>
-
-// A commanded wrench carried into the axes the distribution sums in. Rotation only: a couple is
-// reference-point independent, and a commanded force is meant to act through the platform, not to
-// pick up a moment arm from wherever the constraint it came from happens to be measured.
-base-wrench-rotation(term) ::= <<
-    const KDL::Wrench <term.local> = (robot.world->pose(robot.world_<term.platform_index>, robot.control_cycle).M.Inverse() * robot.world->pose(robot.world_<term.frame_index>, robot.control_cycle).M) * data.<term.wrench>;
+<if(term.wrench)>data.<term.wrench>.<term.subspace>.<term.axis>()<else>data.<term.signal><endif>
 >>
 
 // The platform wrench is the sum of the running motion's controller outputs, by coordinate. Only
@@ -80,7 +72,6 @@ base-cycle-force(resources) ::= <<
     state.f_platform[2] = 0.0;
     switch (active_motion) {
 <resources.by_kind.mobile_base.wrench_by_motion:{row |    case <row.index>: {
-<row.rotations:{term |    <base-wrench-rotation(term)>}; separator="\n">
 <row.terms:{term |        state.f_platform[<term.coordinate>] += <base-wrench-term(term)>;}; separator="\n">
         break;
     \}}; separator="\n">
@@ -159,12 +150,8 @@ struct mobile_base_state {
 
 // The platform's cycle, between the backend's read and write ends.
 mobile-base-cycle(resources, configuration) ::= <<
-inline void reset_mobile_base(mobile_base_state &state) {
-    state = mobile_base_state{};
-}
-
 // Reads the config file and resolves the platform in the runtime, so the `initialized` latch is
-// load-bearing: both happen on the first cycle (or the first after a reset), never per tick.
+// load-bearing: both happen on the first cycle, never per tick.
 inline void init_mobile_base(mobile_base_state &state, algorithm_data &data, robot_io &robot) {
     if (state.initialized) return;
     state.cfg = motion_spec::config::platform(motion_spec::config::load("<configuration.platform.config>"), "platform");
@@ -198,6 +185,7 @@ inline void apply_mobile_base(
 >>
 
 mobile-base-runtime-includes() ::= <<
+#include \<cassert\>
 #include \<hddc2b/functions/platform.h\>
 #include \<hddc2b/functions/solver.h\>
 #include \<hddc2b/functions/drive.h\>

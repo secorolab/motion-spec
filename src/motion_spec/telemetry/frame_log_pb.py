@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from google.protobuf import descriptor_pb2, descriptor_pool, message_factory
+from google.protobuf.message import Message
 
 PROTO_PACKAGE = "motion_spec.telemetry.log"
 
@@ -115,17 +116,6 @@ def record_class_of(serialized_set: bytes) -> Any:
     )
 
 
-def write_delimited(fh, message: bytes) -> None:
-    prefix = bytearray()
-    size = len(message)
-    while size >= 0x80:
-        prefix.append((size & 0x7F) | 0x80)
-        size >>= 7
-    prefix.append(size)
-    fh.write(bytes(prefix))
-    fh.write(message)
-
-
 def varint_at(data: bytes | bytearray, offset: int) -> tuple[int, int]:
     value = shift = 0
     while True:
@@ -211,15 +201,14 @@ def tail_is_partial(path: Path | str) -> bool:
             offset = next_offset
 
 
-def frame_record(flat: dict, schema: dict) -> bytes:
+def frame_record(flat: dict, schema: dict) -> Message:
     pools = schema["pools"]
     rec = record_class_of(descriptor_set())()
     m = rec.frame
     m.SetInParent()
     for key in (
-        "t", "step", "fsm_state", "active_motion", "last_event", "state_since_t",
-        "state_since_wall_ns", "event_t", "event_wall_ns", "wall_ns", "period_ns", "compute_ns",
-        "trigger_count",
+        "t", "step", "fsm_state", "active_motion", "last_event", "wall_ns", "period_ns",
+        "compute_ns", "trigger_count",
     ):
         setattr(m, key, flat[key])
     for prefix, keys, category in (
@@ -250,7 +239,7 @@ def frame_record(flat: dict, schema: dict) -> bytes:
             getattr(m, category).add(
                 **({name: flat[f"{prefix}{i}.{name}"] for name in names} if active else {})
             )
-    return rec.SerializeToString()
+    return rec
 
 
 SPATIAL_CATEGORIES = (("poses", POSE_NAMES), ("twists", TWIST_NAMES), ("wrenches", WRENCH_NAMES))
@@ -335,10 +324,6 @@ def parse_frame(msg, contract: LogContract) -> dict:
         "fsm_state": msg.fsm_state,
         "active_motion": msg.active_motion,
         "last_event": msg.last_event,
-        "state_since_t": msg.state_since_t,
-        "state_since_wall_ns": msg.state_since_wall_ns,
-        "event_t": msg.event_t,
-        "event_wall_ns": msg.event_wall_ns,
         "timing": {
             "wall_ns": msg.wall_ns,
             "period_ns": msg.period_ns,
@@ -362,7 +347,6 @@ def parse_frame(msg, contract: LogContract) -> dict:
     values = [0.0] * len(qids)
     for index, value in zip(msg.quantity_slots, msg.quantities):
         values[index] = value
-    triggers = [{k: getattr(entry, k) for k in TRIGGER_KEYS} for entry in msg.triggers]
     gate = contract.gate.get("quantities")
     record["quantities"] = {
         qid: values[idx]
@@ -373,15 +357,7 @@ def parse_frame(msg, contract: LogContract) -> dict:
         entry["id"]: {"seq": device.seq, "success": bool(device.success)}
         for entry, device in zip(fields["devices"], msg.devices)
     }
-    pool_size = contract.trigger_pool
-    record["triggers"] = (
-        [
-            triggers[idx % pool_size]
-            for idx in range(max(0, msg.trigger_count - pool_size), msg.trigger_count)
-        ]
-        if triggers and pool_size
-        else []
-    )
+    record["triggers"] = [{k: getattr(entry, k) for k in TRIGGER_KEYS} for entry in msg.triggers]
     # unwritten slots stay None so indices hold for the whole run
     for category, names in SPATIAL_CATEGORIES:
         gate = contract.gate.get(category)

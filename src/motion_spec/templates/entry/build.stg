@@ -276,11 +276,11 @@ inline std::vector\<double\> doubles_or(const toml::table &table, const std::str
 // far apart the axles are and how far each axle trails its pivot are the model's, and reach the
 // controller through the IR; what is left here is the effective rolling diameter of a tyre under
 // load -- a contact property, not a geometric one -- and the hddc2b weights, which are solver
-// policy the deployment tunes. Every key is optional.
+// policy the deployment tunes. Only the weights have defaults.
 struct Platform {
     // Effective rolling diameter, per wheel (two per drive) [m]. Smaller than the geometric
     // diameter by however far the tyre sinks into the contact under the platform's weight.
-    std::vector\<double\> wheel_diameter{<drives:{drive |0.105, 0.105}; separator=", ">};
+    std::vector\<double\> wheel_diameter{<drives:{drive |0.0, 0.0}; separator=", ">};
     // Platform-wrench weight (3x3), per-drive force weight (2x2 each), pivot-alignment weight.
     std::vector\<double\> w_platform{1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0};
     std::vector\<double\> w_drive{<drives:{drive |1.0, 0.0, 0.0, 1.0}; separator=", ">};
@@ -289,9 +289,11 @@ struct Platform {
 
 inline Platform platform(const toml::table &config, const std::string &key) {
     Platform out;
-    const toml::node *node = config.at_path(key).node();
-    if (!node || !node->is_table()) return out;
-    const toml::table &entry = *node->as_table();
+    const toml::table &entry = section(config, key);
+    if (!entry["wheel_diameter"].is_array()) {
+        throw std::runtime_error("robot config [" + key + "] needs 'wheel_diameter', " +
+                                 std::to_string(out.wheel_diameter.size()) + " numbers in metres");
+    \}
     out.wheel_diameter = doubles_or(entry, "wheel_diameter", out.wheel_diameter, key);
     out.w_platform = doubles_or(entry, "w_platform", out.w_platform, key);
     out.w_drive = doubles_or(entry, "w_drive", out.w_drive, key);

@@ -92,8 +92,8 @@ def test_replay_works_on_a_run_killed_before_its_outputs_were_recorded(
     )
     shutil.copyfile(source_tree / "frame_log.pb", frame_log)
 
-    assert decode_frames(frame_log)[0]["step"] == 7
-    assert decode_frames(run_dir)[0]["step"] == 7
+    assert next(decode_frames(frame_log))["step"] == 7
+    assert next(decode_frames(run_dir))["step"] == 7
     assert f"run         {run_dir}" in summarize(frame_log)
 
 

@@ -1,5 +1,5 @@
 """Panel-drawing functions for the five path kinds, drawn by the per-kind figures
-(path_kind_*.py)."""
+(path_kind_single.py)."""
 
 import numpy as np
 

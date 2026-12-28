@@ -38,7 +38,6 @@ class SceneObject:
     body_iri: str
     asset_iri: str
     fixed: bool
-    parent_iri: str | None = None
     pos: list[float] | None = None
     quat: list[float] | None = None
     draw: str | None = None
@@ -46,7 +45,6 @@ class SceneObject:
     draw_rotation: list[float] | None = None
     draw_base_pos: list[float] | None = None
     draw_base_quat: list[float] | None = None
-    secondary_entities: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass

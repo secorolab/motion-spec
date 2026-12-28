@@ -1,7 +1,7 @@
 import numpy as np
 import matplotlib.pyplot as plt
 
-from _style import ACCENT, GUIDE, INK, MEASURED, arrow, clean_axes, dot, out_of_page_marker
+from _style import ACCENT, CAPTION, INK, MEASURED, arrow, clean_axes, dot, out_of_page_marker
 
 # A generic smooth path -- the projection/tangent/frame construction applies to any path,
 # so this is just an illustrative cubic Bezier, not one of the five named kinds.
@@ -53,8 +53,8 @@ fig, ax = plt.subplots(figsize=(6.4, 4.6))
 ax.plot(curve[:, 0], curve[:, 1], color=INK, lw=2.4)
 dot(ax, P0)
 dot(ax, P3)
-ax.text(P0[0] - 0.15, P0[1] - 0.1, "$s=0$", ha="right", color="#52606d")
-ax.text(P3[0] + 0.15, P3[1], "$s=1$", ha="left", color="#52606d")
+ax.text(P0[0] - 0.15, P0[1] - 0.1, "$s=0$", ha="right", color=CAPTION)
+ax.text(P3[0] + 0.15, P3[1], "$s=1$", ha="left", color=CAPTION)
 
 # window highlight around s*, purely illustrative of "a small window, not the whole path"
 window = [s for s in s_grid if abs(s - s_star) < 0.08]

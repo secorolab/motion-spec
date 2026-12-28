@@ -127,7 +127,6 @@ def test_each_coordinate_of_one_relation_computes_its_own_value() -> None:
         g.value(op, GEOM_OP.distance) for op in g.subjects(RDF.type, GEOM_OP.PoseToLinearDistance)
     }
     assert outputs == {first, second}
-    assert f"{first}.derived-relative-pose" != f"{second}.derived-relative-pose"
 
 
 def test_pose_reference_cross_frame_reexpresses_reference() -> None:

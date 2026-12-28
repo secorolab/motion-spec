@@ -77,22 +77,8 @@ robot-driver-include(solver, resources) ::= <<
 #include \<mj_kdl_wrapper/mj_kdl_wrapper.hpp\>
 >>
 
-robot-state-struct(solver) ::= <<
->>
-
-robot-manipulator-struct(solver) ::= <<
-struct manipulator_robot {
+robot-manipulator-members() ::= <<
     mj_kdl::Robot *robot = nullptr;
-    KDL::Chain *chain = nullptr;
-    // Where this chain's endpoints sit in the one world model. Per instance, though the struct
-    // type is shared: two arms sliced from one tree end at different segments.
-    int world_root = -1;
-    int world_tip = -1;
-    // This chain's root, inverted, for the cycle the world was last updated for. Held here
-    // rather than in a motion's state: it is a fact about the world, and the loop computes it
-    // whether or not a motion that reads it is running.
-    KDL::Frame world_to_root = KDL::Frame::Identity();
-};
 >>
 
 world-chain-port-address(solver, index) ::= <<
@@ -200,7 +186,6 @@ runtime-ctrl-mode(mode) ::= "mj_kdl::CtrlMode::<mj-ctrl-mode.(mode)>"
 // A runtime only read has no mode and is held by its position servos.
 mj-ctrl-mode ::= [
     "torque": "TORQUE",
-    "position": "POSITION",
     default: "POSITION"
 ]
 
@@ -229,23 +214,12 @@ app-chain-includes(has_serial_chain, resources, ros, cameras) ::= <<
 <if(has_serial_chain)>
 #include \<algorithm\>
 #include \<cstdlib\>
-#include \<deque\>
-#include \<filesystem\>
 #include \<iostream\>
 #include \<string\>
 #include \<vector\>
 #include \<mj_kdl_wrapper/render.hpp\>
-#include \<mj_kdl_wrapper/viewer.hpp\>
-#include "robot_config.hpp"<if(ros && first(cameras).id)>
+#include \<mj_kdl_wrapper/viewer.hpp\><if(ros && first(cameras).id)>
 #include \<mj_kdl_wrapper/camera_ros.hpp\><endif><endif>
->>
-
-app-args-check() ::= <<
-    if (argc > 1) {
-        std::cerr \<\< "[run] '" \<\< argv[1] \<\< "' is not an option here -- this program takes "
-                  \<\< "none; [run] in the robot config sets how it runs\n";
-        return 1;
-    }
 >>
 
 // The simulation the robot is, and how the run is run: the [run] table of the robot config.
@@ -286,9 +260,9 @@ inline std::string mj_ref(mj_kdl::Env &env, const mj_kdl::ElementRef &ref) {
         std::exit(1);
     }
     return name;
-}<endif><if(resources.by_kind.serial_chain)>
+}
 
-inline void home_robots(robot_io &robot) {
+inline void home_robots([[maybe_unused]] robot_io &robot) {
 <resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)>    {
         const double _q_home[] = {<configuration.agent_homes.(solver.runtime.config_key); separator=", ">\};
         KDL::JntArray _q(robot.mj_<solver.runtime.id>.n_joints);
@@ -300,9 +274,11 @@ inline void home_robots(robot_io &robot) {
 
 // A reset, from the API or the viewer's button, has already re-seeded the Env and run on_reset.
 inline bool take_reset(robot_io &robot) {
-    const bool seen = robot.reset_seen;
+    if (!robot.reset_seen) return false;
     robot.reset_seen = false;
-    return seen;
+    robot.cam_default_due_s = 0.0;
+<scene.cameras:{camera |     robot.cam_<camera.id>_due_s = 0.0;}; separator="\n">
+    return true;
 }
 
 // sim time drives the cadence, so a paused or slowed run records at the model's rate
@@ -350,13 +326,8 @@ world-configure(resources, scene, config_path, ros) ::= <<
         instance_frame.M.GetQuaternion(model_instance.quat[0], model_instance.quat[1], model_instance.quat[2], model_instance.quat[3]);
         for (int i = 0; i \< 3; ++i) model_instance.pos[i] = instance_frame.p[i];
 <else>
-        model_instance.pos[0] = <instance.pos_x>;
-        model_instance.pos[1] = <instance.pos_y>;
-        model_instance.pos[2] = <instance.pos_z>;
-        model_instance.quat[0] = <instance.quat_x>;
-        model_instance.quat[1] = <instance.quat_y>;
-        model_instance.quat[2] = <instance.quat_z>;
-        model_instance.quat[3] = <instance.quat_w>;
+<instance.pos:{value |         model_instance.pos[<i0>] = <value>;}; separator="\n">
+<instance.quat:{value |         model_instance.quat[<i0>] = <value>;}; separator="\n">
 <endif>
         mj_scene.instances.push_back(model_instance);
     \}
@@ -376,13 +347,8 @@ world-configure(resources, scene, config_path, ros) ::= <<
         site_frame.M.GetQuaternion(site_spec.quat[0], site_spec.quat[1], site_spec.quat[2], site_spec.quat[3]);
         for (int i = 0; i \< 3; ++i) site_spec.pos[i] = site_frame.p[i];
 <else>
-        site_spec.pos[0] = <frame.pos_x>;
-        site_spec.pos[1] = <frame.pos_y>;
-        site_spec.pos[2] = <frame.pos_z>;
-        site_spec.quat[0] = <frame.quat_x>;
-        site_spec.quat[1] = <frame.quat_y>;
-        site_spec.quat[2] = <frame.quat_z>;
-        site_spec.quat[3] = <frame.quat_w>;
+<frame.pos:{value |         site_spec.pos[<i0>] = <value>;}; separator="\n">
+<frame.quat:{value |         site_spec.quat[<i0>] = <value>;}; separator="\n">
 <endif>
         mj_scene.sites.push_back(site_spec);
     \}
@@ -393,13 +359,8 @@ world-configure(resources, scene, config_path, ros) ::= <<
         camera_spec.name = "<camera.name>";
         camera_spec.instance = "<camera.instance>";
         camera_spec.body = "<camera.body>";
-        camera_spec.pos[0] = <camera.pos_x>;
-        camera_spec.pos[1] = <camera.pos_y>;
-        camera_spec.pos[2] = <camera.pos_z>;
-        camera_spec.quat[0] = <camera.quat_x>;
-        camera_spec.quat[1] = <camera.quat_y>;
-        camera_spec.quat[2] = <camera.quat_z>;
-        camera_spec.quat[3] = <camera.quat_w>;
+<camera.pos:{value |         camera_spec.pos[<i0>] = <value>;}; separator="\n">
+<camera.quat:{value |         camera_spec.quat[<i0>] = <value>;}; separator="\n">
         camera_spec.fovy = <camera.fovy_deg>;
         mj_scene.cameras.push_back(camera_spec);
     \}
@@ -433,38 +394,27 @@ world-configure(resources, scene, config_path, ros) ::= <<
         }
     }
     // Cameras this run records: a named one writes a video instead of publishing frames.
-    const auto _record_video_path = [](const std::string &id) {
-        const char *wanted = std::getenv("MOTION_SPEC_RECORD_CAMERAS");
-        if (!wanted || !*wanted) return std::string();
-        std::string list(wanted);
-        for (std::size_t start = 0; start \<= list.size();) {
-            const std::size_t end = list.find(',', start);
-            const std::string name = list.substr(start, end == std::string::npos ? end : end - start);
-            if (name == id) {
-                const char *dir = std::getenv("MOTION_SPEC_RECORD_DIR");
-                return (dir && *dir ? std::string(dir) : std::string(".")) + "/" + id + ".mp4";
-            \}
-            if (end == std::string::npos) break;
-            start = end + 1;
+    std::vector\<std::string\> _recorded;
+    if (const char *_asked = std::getenv("MOTION_SPEC_RECORD_CAMERAS")) {
+        const std::string _list(_asked);
+        for (std::size_t _start = 0; _start \< _list.size();) {
+            const std::size_t _end = std::min(_list.find(',', _start), _list.size());
+            if (_end > _start) _recorded.push_back(_list.substr(_start, _end - _start));
+            _start = _end + 1;
         \}
-        return std::string();
+    \}
+    const auto _record_video_path = [&_recorded](const std::string &id) {
+        if (std::find(_recorded.begin(), _recorded.end(), id) == _recorded.end()) return std::string();
+        const char *dir = std::getenv("MOTION_SPEC_RECORD_DIR");
+        return (dir && *dir ? std::string(dir) : std::string(".")) + "/" + id + ".mp4";
     \};
 
     // A camera this build knows nothing about would otherwise be skipped in silence.
-    {
-        const std::vector\<std::string\> _recordable = {"default"<scene.cameras:{camera |, "<camera.id>"}>\};
-        const char *_asked = std::getenv("MOTION_SPEC_RECORD_CAMERAS");
-        const std::string _list(_asked ? _asked : "");
-        for (std::size_t _start = 0; !_list.empty() && _start \<= _list.size();) {
-            const std::size_t _end = _list.find(',', _start);
-            const std::string _name = _list.substr(_start, _end == std::string::npos ? _end : _end - _start);
-            if (!_name.empty()
-                && std::find(_recordable.begin(), _recordable.end(), _name) == _recordable.end()) {
-                std::cerr \<\< "--record " \<\< _name
-                          \<\< ": this build has no such camera; recording nothing for it\\n";
-            \}
-            if (_end == std::string::npos) break;
-            _start = _end + 1;
+    const std::vector\<std::string\> _recordable = {"default"<scene.cameras:{camera |, "<camera.id>"}>\};
+    for (const std::string &_name : _recorded) {
+        if (std::find(_recordable.begin(), _recordable.end(), _name) == _recordable.end()) {
+            std::cerr \<\< "--record " \<\< _name
+                      \<\< ": this build has no such camera; recording nothing for it\\n";
         \}
     \}
 
@@ -501,7 +451,7 @@ world-configure(resources, scene, config_path, ros) ::= <<
                 mj_kdl::CameraConf _conf;
                 _conf.camera = _name;
                 // The scene's own name for the camera; it must name a ROS-optical frame in TF.
-                _conf.frame_id = "<camera.frame_id>";
+                _conf.frame_id = "<camera.id>";
                 _conf.topic_ns = "<camera.id>";
                 _conf.width = <camera.width>;
                 _conf.height = <camera.height>;
@@ -579,12 +529,10 @@ camera-publish(cameras, ros) ::= <<
 >>
 
 world-cleanup(resources, scene) ::= <<
-<if(resources.by_kind.serial_chain)>
     // Drains each render thread before the publishers and the Env it snapshotted go.
     mj_kdl::cleanup(&robot.cam_default);
 <scene.cameras:{camera |
     mj_kdl::cleanup(&robot.cam_<camera.id>);}; separator="\n">
-<endif>
     mj_kdl::cleanup(&robot.mj_env);
 <resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)>    mj_kdl::cleanup(&robot.mj_<solver.runtime.id>);
 <endif>}; separator="">

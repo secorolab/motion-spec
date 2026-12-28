@@ -101,12 +101,13 @@ out every control cycle.
 
 ## Mobile platform
 
-`[platform]`, optional, per drive unless noted:
+`[platform]`, required for a model with a mobile base:
 
-- `wheel_diameter`: two values per drive, default 0.105 m.
-- `w_align`: two values per drive, default 1.0.
-- `w_drive`: four values per drive.
-- `w_platform`: nine values for the platform.
+- `wheel_diameter`: required, two values per drive in metres. The effective
+  rolling diameter: a loaded tyre rolls on slightly less than its size.
+- `w_align`: optional, two values per drive, default 1.0.
+- `w_drive`: optional, four values per drive.
+- `w_platform`: optional, nine values for the platform.
 
 ## Hardware devices
 

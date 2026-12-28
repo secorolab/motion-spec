@@ -689,7 +689,7 @@ ros-monitor-publish(motion, monitor) ::= <<
 
 ros-joint-states-tick(ros) ::= <<
 <if(ros.joint_states)>
-        if (robot.joint_states_pub && (_step % robot.joint_states_divider) == 0) {
+        if (_step % robot.joint_states_divider == 0) {
             robot.joint_states_msg.header.stamp = robot.stamp_now();
 <ros.joint_states.joints:{j |             robot.joint_states_msg.position[<i0>] = data.<j.position>;<if(j.velocity)>
             robot.joint_states_msg.velocity[<i0>] = data.<j.velocity>;<endif><if(j.effort)>
@@ -701,7 +701,7 @@ ros-joint-states-tick(ros) ::= <<
 
 ros-tf-tick(ros) ::= <<
 <if(ros.tf)>
-        if (robot.tf_pub && (_step % robot.tf_divider) == 0) {
+        if (_step % robot.tf_divider == 0) {
             std::size_t k = 0;
             for (std::size_t r = 0; r \< robot.tf_roots.size(); ++r, ++k) {
                 geometry_msgs::msg::TransformStamped &t = robot.tf_msg.transforms[k];
@@ -720,7 +720,7 @@ ros-tf-tick(ros) ::= <<
 
 ros-clock-tick(ros) ::= <<
 <if(ros.clock)>
-        if (robot.clock_pub && (_step % robot.clock_divider) == 0) {
+        if (_step % robot.clock_divider == 0) {
             robot.clock_msg.clock.sec = static_cast\<std::int32_t\>(data.clock_time_s);
             robot.clock_msg.clock.nanosec = static_cast\<std::uint32_t\>(
                 (data.clock_time_s - static_cast\<double\>(robot.clock_msg.clock.sec)) * 1e9);

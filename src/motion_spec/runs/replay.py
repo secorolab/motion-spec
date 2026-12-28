@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from pathlib import Path
 
 from motion_spec.runs.provenance import generation_header, rec_run, run_frame_log
@@ -68,9 +69,9 @@ def verify_recording(path: Path | str) -> int:
     return frames
 
 
-def decode_frames(log_path: Path | str) -> list[dict]:
+def decode_frames(log_path: Path | str) -> Iterator[dict]:
     _, log_path, contract = resolve_run(log_path)
-    return list(frame_log_pb.frame_records(log_path, contract))
+    return frame_log_pb.frame_records(log_path, contract)
 
 
 def summarize(log_path: Path | str) -> str:

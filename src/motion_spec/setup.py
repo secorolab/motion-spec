@@ -308,7 +308,7 @@ def missing_prerequisites(
         if shutil.which("colcon") is None:
             others.append("colcon: apt install python3-colcon-common-extensions")
         # not pyvenv.cfg: system site packages of a non-system interpreter lack apt's
-        if module_path("yaml") is None:
+        if module_path("catkin_pkg") is None:
             others.append(
                 "the distribution's Python packages: recreate the environment with "
                 "`uv venv --python /usr/bin/python3 --system-site-packages`"
@@ -396,24 +396,11 @@ def stst_installed(root: Path) -> bool:
     )
 
 
-def install_stst(
-    root: Path, state: SourceState, force: bool = False, log: Path | None = None
-) -> Path:
+def install_stst(root: Path, state: SourceState, log: Path) -> Path:
     """Build the pinned STSTv4 from its checkout and install its launcher under ROOT/install/bin."""
     prefix = root / INSTALL_DIRECTORY
     launcher = prefix / "bin" / "stst"
     marker = prefix / MANAGED / ".stst-managed"
-    if not force and stst_installed(root):
-        return launcher
-
-    missing = [command for command in ("ant", "java") if shutil.which(command) is None]
-    if missing:
-        raise RuntimeError(
-            f"required command{'s' if len(missing) > 1 else ''} missing: {', '.join(missing)}"
-        )
-
-    if not state.usable:
-        raise RuntimeError(f"{state.path} {state.reason}")
     # a half-built install must not read as installed
     marker.unlink(missing_ok=True)
     source = state.path
@@ -505,11 +492,11 @@ def install_package(
     root: Path,
     python: Path,
     *,
+    log: Path,
+    jobs: int,
     fresh: bool = False,
     build_type: str = BUILD_TYPE,
-    log: Path | None = None,
     ros: bool = False,
-    jobs: int | None = None,
     dev: bool = False,
 ) -> None:
     """Build PACKAGE from its prepared checkout and install it into ROOT/install and PYTHON's env.
@@ -527,11 +514,6 @@ def install_package(
 
     if package.cmake and ros:
         # one package per call: coord2b and robif2b have no package.xml to order by
-        parallel = build_jobs(jobs)
-        if shutil.which("colcon") is None:
-            raise RuntimeError(
-                "required command missing: colcon (setup --ros builds with it)"
-            )
         tee(
             [
                 "colcon",
@@ -553,7 +535,7 @@ def install_package(
             log=log,
             cwd=root,
             # colcon derives -j from the core count unless MAKEFLAGS sets it
-            env={**os.environ, "MAKEFLAGS": f"-j{parallel} -l{parallel}"},
+            env={**os.environ, "MAKEFLAGS": f"-j{jobs} -l{jobs}"},
         )
     elif package.cmake:
         build = root / BUILD_DIRECTORY / package.name
@@ -578,7 +560,7 @@ def install_package(
             log=log,
         )
         # a bare --parallel is an unlimited make -j
-        tee([cmake, "--build", str(build), "--parallel", str(build_jobs(jobs))], log=log)
+        tee([cmake, "--build", str(build), "--parallel", str(jobs)], log=log)
         tee([cmake, "--install", str(build)], log=log)
 
     if package.python:
@@ -594,13 +576,13 @@ def install_package(
     marker.write_text(f"{state.ref}\n")
 
 
-def installer(python: Path | None = None) -> list[str]:
-    """How to install a Python package into PYTHON's environment, this one by default.
+def installer(python: Path) -> list[str]:
+    """How to install a Python package into PYTHON's environment.
 
     A virtual environment uv made has no pip in it at all, so `python -m pip` there fails with
     "No module named pip"; uv installs into the interpreter it is pointed at instead.
     """
-    interpreter = str(python or sys.executable)
+    interpreter = str(python)
     has_pip = subprocess.run(
         [interpreter, "-m", "pip", "--version"], capture_output=True, check=False
     )
@@ -623,7 +605,7 @@ EXTENSION_PROBE = (
 )
 
 
-def extension_options(python: Path, log: Path | None = None) -> tuple[str, ...]:
+def extension_options(python: Path, log: Path) -> tuple[str, ...]:
     """The interpreter, pybind11 and site-packages a CPython extension is built for.
 
     Passed to every CMake package: a package with no extension ignores them.
@@ -641,9 +623,7 @@ def extension_options(python: Path, log: Path | None = None) -> tuple[str, ...]:
     )
 
 
-def target_environment(
-    root: Path, ros: bool = False, dev: bool = False, log: Path | None = None
-) -> Path:
+def target_environment(root: Path, ros: bool, dev: bool, log: Path) -> Path:
     """The interpreter every Python package goes into: the active venv, else ROOT/.venv.
 
     A new ROOT/.venv gets motion-spec itself too, so the environment file points at one
@@ -674,9 +654,9 @@ def target_environment(
 
 def pip_install(
     source: Path,
-    log: Path | None,
+    log: Path,
     editable: bool,
-    python: Path | None = None,
+    python: Path,
     ros: bool = False,
     defines: tuple[str, ...] = (),
 ) -> None:
@@ -705,7 +685,7 @@ def pip_install(
     tee([*installer(python), *arguments], log=log)
 
 
-def write_environment(root: Path, ros: bool, python: Path | None = None) -> Path:
+def write_environment(root: Path, ros: bool, python: Path) -> Path:
     """Write ROOT's environment file for $SHELL, pointing at its install prefix.
 
     A colcon workspace sources ROS and its overlay; any other exports the install's paths.
@@ -718,8 +698,6 @@ def write_environment(root: Path, ros: bool, python: Path | None = None) -> Path
         from motion_spec.health import ros_distro
 
         distro = ros_distro()
-        if distro is None:
-            raise RuntimeError("no ROS distribution: source one for setup --ros")
         overlay = shlex.quote(str(prefix / f"setup.{using}"))
         # sourcing an overlay twice repeats its paths
         sourcing = (
@@ -733,7 +711,7 @@ def write_environment(root: Path, ros: bool, python: Path | None = None) -> Path
             'export CMAKE_PREFIX_PATH="$MOTION_SPEC_PREFIX${CMAKE_PREFIX_PATH:+:$CMAKE_PREFIX_PATH}"\n'
             'export LD_LIBRARY_PATH="$MOTION_SPEC_PREFIX/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"\n'
         )
-    venv = python.parent.parent if python else Path(sys.prefix)
+    venv = python.parent.parent
     activate = venv / "bin" / "activate"
     activation = (
         f'[ "${{VIRTUAL_ENV:-}}" = {shlex.quote(str(venv))} ] || . {shlex.quote(str(activate))}\n'
@@ -750,7 +728,6 @@ def write_environment(root: Path, ros: bool, python: Path | None = None) -> Path
         f"export {ENVIRONMENT_VARIABLE}={shlex.quote(str(path))}\n"
         f"export MOTION_SPEC_PREFIX={shlex.quote(str(prefix))}\n" + paths
     )
-    root.mkdir(parents=True, exist_ok=True)
     path.write_text(body)
     path.chmod(0o755)
     return path
@@ -916,14 +893,13 @@ def install_repository(repository: Repository, options: SetupOptions, python: Pa
     if state.drift:
         LOGGER.warning(f"{repository.name}: {state.path} {state.drift}")
     if repository.path == STST_REPOSITORY:
-        already = not options.force and stst_installed(options.root)
-        if not already:
-            LOGGER.info("stst", extra={"level": "step"})
-        launcher = install_stst(options.root, state, force=options.force, log=options.log)
-        LOGGER.info(
-            f"stst {'already installed' if already else 'installed'}, launcher {launcher}",
-            extra={"level": "info" if already else "done"},
-        )
+        if not options.force and stst_installed(options.root):
+            launcher = options.root / INSTALL_DIRECTORY / "bin" / "stst"
+            LOGGER.info(f"stst already installed, launcher {launcher}")
+            return True
+        LOGGER.info("stst", extra={"level": "step"})
+        launcher = install_stst(options.root, state, options.log)
+        LOGGER.info(f"stst installed, launcher {launcher}", extra={"level": "done"})
         return True
     packages = discover_packages(state.path)
     if not packages:

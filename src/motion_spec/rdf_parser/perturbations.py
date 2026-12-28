@@ -96,7 +96,7 @@ def read(model, node, chains) -> Perturbation:
     target_pose = next(iter(poses), None)
 
     for _, solver in chains:
-        if str(body) in (solver.chain.world_segments or {}):
+        if str(body) in solver.chain.world_segments:
             body_name = f"{solver.runtime.prefix}{model_name(model, body) or local_name(body)}"
             break
     else:
@@ -125,12 +125,13 @@ def read(model, node, chains) -> Perturbation:
             "applied wrench can be rotated into the world frame the simulator reads it in",
         )
 
+    converted = graph.value(predicate=RBDYN_OP["from"], object=wrench)
     return Perturbation(
         id=identifier,
         body=body_name,
         body_uri=str(body),
         robot_id=robot_id,
-        wrench_id=model.id(wrench),
+        wrench_id=model.id(wrench if converted is None else graph.value(converted, RBDYN_OP.to)),
         applied_id=f"{identifier}_applied",
         active_id=f"{identifier}_active",
         duration_id=None if duration is None else model.id(duration),

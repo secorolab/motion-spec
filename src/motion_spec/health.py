@@ -43,12 +43,15 @@ GENERAL_BUILD_PACKAGES = ("coord2b", "Eigen3", "orocos_kdl", "tomlplusplus")
 ROS_BUILD_PACKAGES = ("rclcpp", "realtime_tools", "action_msgs", "rclcpp_action")
 
 
-# yaml comes from apt, not /opt/ros: a venv can miss it
-ROS_IMPORTS = ("rosidl_runtime_py", "ament_index_python", "ament_package", "yaml")
-ROS_ALTERNATIVES = (("rosidl_pycommon", "rosidl_cmake"),)
+# catkin_pkg comes from apt, not /opt/ros: a venv can miss it
+ROS_IMPORTS = (
+    "rosidl_runtime_py",
+    "rosidl_pycommon",
+    "ament_index_python",
+    "ament_package",
+    "catkin_pkg",
+)
 CODEGEN_EXECUTABLES = ("java", "ant", "protoc")
-# built only with that device wrapper enabled
-# TODO: Check hddc2b only when the generated model selects an HDDC2B base solver.
 
 ROS_ROOT = Path("/opt/ros")
 ENVIRONMENT_VARIABLES = (
@@ -87,12 +90,11 @@ REMEDIES = {
     "rosidl_pycommon": "source /opt/ros/$ROS_DISTRO/setup.bash",
     "ament_index_python": "source /opt/ros/$ROS_DISTRO/setup.bash",
     "ament_package": "source /opt/ros/$ROS_DISTRO/setup.bash",
-    "yaml": "uv venv --python /usr/bin/python3 --system-site-packages <venv>",
+    "catkin_pkg": "uv venv --python /usr/bin/python3 --system-site-packages <venv>",
 }
 PROVIDED_AS = {"STSTv4": "stst", "orocos_kinematics_dynamics": "orocos_kdl"}
 SETUP_PROVIDES: dict[str, str] = {}
 DEVICE_PACKAGES: set[str] = set()
-# missing means the flag was off: rebuild, not checkout
 PREFIX = "$MOTION_SPEC_PREFIX"
 
 
@@ -210,7 +212,7 @@ SOURCES = {
     "textx": "https://github.com/textX/textX",
     "rosidl_runtime_py": "https://github.com/ros2/rosidl_runtime_py",
     "ament_package": "https://github.com/ament/ament_package",
-    "yaml": "https://pyyaml.org",
+    "catkin_pkg": "https://github.com/ros-infrastructure/catkin_pkg",
     "cmake": "https://cmake.org",
     "c++": "https://gcc.gnu.org",
     "Protobuf": "https://github.com/protocolbuffers/protobuf",
@@ -324,37 +326,17 @@ def which(executable: str, env: dict[str, str] | None = None) -> str | None:
     return shutil.which(executable)
 
 
-def cmake_package_path(
-    name: str,
-    *,
-    load_target: str | None = None,
-    version: str | None = None,
-    env: dict[str, str] | None = None,
-) -> str | None:
+def cmake_answer(commands: str, env: dict[str, str] | None = None) -> str | None:
+    """What a project of COMMANDS writes to `answer` in its build directory once configured;
+    None when it does not configure."""
     cmake = which("cmake", env)
     if not cmake:
         return None
     with tempfile.TemporaryDirectory(prefix="motion-spec-health-") as directory:
         root = Path(directory)
-        target_probe = (
-            f'file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/target" '
-            f'CONTENT "$<TARGET_FILE:{load_target}>")\n'
-            if load_target
-            else ""
-        )
-        package_probe = (
-            f'file(WRITE "${{CMAKE_BINARY_DIR}}/package" "${{{name}_CONFIG}}")\n'
-            f"if(NOT {name}_CONFIG)\n"
-            f'  file(WRITE "${{CMAKE_BINARY_DIR}}/package" "${{{name}_DIR}}")\n'
-            "endif()\n"
-        )
         (root / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.16)\n"
-            "project(motion_spec_health LANGUAGES CXX)\n"
-            "find_package(Python3 COMPONENTS Interpreter REQUIRED)\n"
-            f"find_package({name} {version or ''} REQUIRED)\n"
-            f"{package_probe}"
-            f"{target_probe}"
+            f"project(motion_spec_health LANGUAGES CXX)\n{commands}"
         )
         build = root / "build"
         configured = subprocess.run(
@@ -364,15 +346,37 @@ def cmake_package_path(
             check=False,
             env=env,
         ).returncode
-        if configured:
-            return None
-        if not load_target:
-            return (build / "package").read_text().strip() or str(build)
-        try:
-            target = (build / "target").read_text().strip()
-        except OSError:
-            return None
-        return target if library_loads(target, env) else None
+        return None if configured else (build / "answer").read_text().strip()
+
+
+def cmake_package_path(
+    name: str,
+    *,
+    load_target: str | None = None,
+    version: str | None = None,
+    env: dict[str, str] | None = None,
+) -> str | None:
+    probe = (
+        f'file(GENERATE OUTPUT "${{CMAKE_BINARY_DIR}}/answer" '
+        f'CONTENT "$<TARGET_FILE:{load_target}>")\n'
+        if load_target
+        else f'set(found "${{{name}_CONFIG}}")\n'
+        "if(NOT found)\n"
+        f'  set(found "${{{name}_DIR}}")\n'
+        "endif()\n"
+        'if("${found}" STREQUAL "")\n'
+        '  set(found "${CMAKE_BINARY_DIR}")\n'
+        "endif()\n"
+        'file(WRITE "${CMAKE_BINARY_DIR}/answer" "${found}")\n'
+    )
+    answer = cmake_answer(
+        "find_package(Python3 COMPONENTS Interpreter REQUIRED)\n"
+        f"find_package({name} {version or ''} REQUIRED)\n{probe}",
+        env,
+    )
+    if answer is None or (load_target and not library_loads(answer, env)):
+        return None
+    return answer
 
 
 def library_loads(library: str, env: dict[str, str] | None = None) -> bool:
@@ -422,31 +426,14 @@ def verdicts(checks: list[HealthCheck]) -> dict[str, list[str]]:
 
 def cmake_library_path(name: str, env: dict[str, str] | None = None) -> str | None:
     """Where `find_library({name})` lands, the lookup mj_kdl_wrapper's CMake makes itself."""
-    cmake = which("cmake", env)
-    if not cmake:
-        return None
-    with tempfile.TemporaryDirectory(prefix="motion-spec-health-") as directory:
-        root = Path(directory)
-        (root / "CMakeLists.txt").write_text(
-            "cmake_minimum_required(VERSION 3.16)\n"
-            "project(motion_spec_health LANGUAGES CXX)\n"
-            f"find_library(LIBRARY {name})\n"
-            "if(NOT LIBRARY)\n"
-            f'  message(FATAL_ERROR "{name} not found")\n'
-            "endif()\n"
-            'file(WRITE "${CMAKE_BINARY_DIR}/library" "${LIBRARY}")\n'
-        )
-        build = root / "build"
-        configured = subprocess.run(
-            [cmake, "-S", str(root), "-B", str(build)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
-            env=env,
-        ).returncode
-        if configured:
-            return None
-        return (build / "library").read_text().strip() or None
+    return cmake_answer(
+        f"find_library(LIBRARY {name})\n"
+        "if(NOT LIBRARY)\n"
+        f'  message(FATAL_ERROR "{name} not found")\n'
+        "endif()\n"
+        'file(WRITE "${CMAKE_BINARY_DIR}/answer" "${LIBRARY}")\n',
+        env,
+    )
 
 
 def apt_packages(checks: list[HealthCheck]) -> list[str]:
@@ -484,8 +471,7 @@ def import_checks(profile: str, checks: list[HealthCheck], targets, env, on_prog
 
 
 def telemetry_checks(profile: str, checks: list[HealthCheck], targets, env, on_progress) -> None:
-    """The telemetry imports, and the Protobuf the generated runtime links."""
-    import_checks(profile, checks, targets, env, on_progress)
+    """The Protobuf the generated runtime links."""
     on_progress(len(checks), "Protobuf")
     path = cmake_package_path("Protobuf", env=env)
     checks.append(
@@ -555,21 +541,6 @@ def ros_checks(profile: str, checks: list[HealthCheck], targets, env, on_progres
                 path is not None,
                 remedy(module, env),
                 optional=True,
-            )
-        )
-    for alternatives in ROS_ALTERNATIVES:
-        on_progress(len(checks), alternatives[0])
-        path = next((found for name in alternatives if (found := module_path(name, env))), None)
-        checks.append(
-            HealthCheck(
-                "ros",
-                " or ".join(alternatives),
-                module_what(path),
-                path,
-                path is not None,
-                remedy(alternatives[0], env),
-                optional=True,
-                name=alternatives[0],
             )
         )
     for name in ROS_BUILD_PACKAGES:
@@ -682,7 +653,7 @@ def with_details(check: HealthCheck, env: dict[str, str] | None) -> HealthCheck:
     if enabled_by:
         package, flag = enabled_by
         alternative = cmake_build(package, *installed_options(package), f"-D{flag}=ON")
-    elif name in SETUP_PROVIDES:
+    elif name in SETUP_PROVIDES and check.what in ("CMake package", "shared library"):
         alternative = cmake_build(name, *installed_options(name))
     return dataclasses.replace(
         check,

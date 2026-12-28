@@ -10,6 +10,9 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from google.protobuf import proto
+from google.protobuf.message import Message
+
 from motion_spec.telemetry import frame_log_pb
 
 CONFIG_CHECK = "check_config.py"
@@ -70,7 +73,8 @@ def render_template(
         )
     except FileNotFoundError as exc:
         raise RuntimeError(
-            f"StringTemplate runner '{stst_bin}' was not found. Install STSTv4 or pass --stst-bin."
+            f"StringTemplate runner '{stst_bin}' was not found. Install STSTv4 or put `stst` on "
+            "PATH."
         ) from exc
     except subprocess.CalledProcessError as exc:
         error_text = exc.stderr.strip() or exc.stdout.strip()
@@ -79,7 +83,7 @@ def render_template(
                 "StringTemplate runner is missing the ANTLR runtime "
                 "(NoClassDefFoundError: org/antlr/runtime/Token). "
                 "Install/fix STSTv4 so its launcher includes the required ANTLR jars, "
-                "or pass a working --stst-bin."
+                "or put a working `stst` on PATH."
             ) from exc
         raise RuntimeError(error_text) from exc
 
@@ -103,10 +107,9 @@ def generate_code(
     output_dir: Path,
     contract_dir: Path,
     stst_bin: str,
-    fsm: dict | None,
     root: Path,
     renders: list[tuple[str, dict | None, Path]],
-    header_record: bytes | None,
+    header_record: Message,
 ) -> tuple[Path, list[Path]]:
     """Render RENDERS through the backend's ROOT group, compile the frame-log proto into
     OUTPUT_DIR, write the frame-log contract HEADER_RECORD into CONTRACT_DIR, and return the
@@ -114,20 +117,12 @@ def generate_code(
 
     Each render is a template, its payload and the file it writes; a payload of None is the IR
     at IR_PATH, which is the complete template payload and is handed to StringTemplate as it
-    is. The FSM's own tables come from coord-dsl's framed FSM `fsm`.
-
-    Raises:
-        RuntimeError: the model declares no FSM. The generated program is an FSM dispatcher.
+    is.
     """
-    if not fsm:
-        raise RuntimeError(
-            f"{ir_path}: the model declares no FSM; FSM-less execution is not supported. "
-            "Coordinate the model with an FSM to generate C++."
-        )
     contract_dir.mkdir(parents=True, exist_ok=True)
     header = contract_dir / frame_log_pb.HEADER_FILE
     with header.open("wb") as fh:
-        frame_log_pb.write_delimited(fh, header_record)
+        proto.serialize_length_prefixed(header_record, fh)
 
     frame_log_pb.run_protoc(f"--cpp_out={output_dir}")
     written = [output_dir / "frame_log.pb.h", output_dir / "frame_log.pb.cc"]

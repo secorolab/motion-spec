@@ -76,15 +76,6 @@ class PoseErrorRegroup:
     components: list[PoseErrorComponent]
     superobject_type: str = "Pose"
     has_angular: bool = False
-    linear_x: str | None = None
-    linear_y: str | None = None
-    linear_z: str | None = None
-    angular_x: str | None = None
-    angular_y: str | None = None
-    angular_z: str | None = None
-    is_pose: bool = True
-    is_twist: bool = False
-    is_wrench: bool = False
     type: str = field(default="PoseErrorRegroup")
 
 
@@ -146,12 +137,10 @@ class MotionUnit:
 
     # runs before while_schedule: feeds the inline pose-axis error groups
     while_pre_schedule: list[str] = field(default_factory=list)
-    has_elapsed: bool = field(default=False)
     active_elapsed_ids: list[str] = field(default_factory=list)
     when_elapsed_ids: list[str] = field(default_factory=list)
     when_observation_ages: list[dict] = field(default_factory=list)
     active_observation_ages: list[dict] = field(default_factory=list)
-    has_until_condition: bool = field(default=False)
     path_projections: list[dict] = field(default_factory=list)
     declared_pose_components: list = field(default_factory=list)
     when_needs_state: bool = False
@@ -164,10 +153,6 @@ class MotionUnit:
     apply_needs_data: bool = False
     apply_needs_robot: bool = False
     perturbations: list = field(default_factory=list)
-    when_needs_events: bool = False
-    until_needs_events: bool = False
-    control_needs_events: bool = False
-    step_needs_events: bool = False
     fsm_state: str | None = None
     runs_in_end_state: bool = False
     runs_in_state: str = field(default="")
@@ -203,7 +188,7 @@ class ComponentRef:
 @dataclass
 class PoseComponents:
     """A pose's components, typed and published in full: every axis field is present, `null`
-    where the pose has no such axis (DECISION 10). Completeness is checked against
+    where the pose has no such axis. Completeness is checked against
     `representation`, not against "every key is set" -- position always; `orientation_x/y/z/w`
     for `quaternion`; one `orientation_*` per character of the Euler sequence for `euler`; none
     for `relative`.

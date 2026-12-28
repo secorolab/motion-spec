@@ -20,7 +20,6 @@ from scipy.spatial.transform import RigidTransform
 
 from motion_spec.classes.geometry import Axis, Subspace
 from motion_spec.rdf_parser.agents import agent_assemblies
-from motion_spec.rdf_parser.model import local_name
 from motion_spec.rdf_parser.scene import scene_kinematics
 
 
@@ -38,9 +37,6 @@ class DriveUnit:
     happen to be called.
     """
 
-    # local names: a `map tree` matches by the asset's own name
-    pivot_joint: str
-    wheels: list[str]
     pivot_uri: str
     wheel_uris: list[str]
     # (x, y) in the platform root frame [m]
@@ -50,9 +46,9 @@ class DriveUnit:
     # [m]
     castor_offset: float
     # joint reading with the drive along platform x [rad]
-    pivot_offset: float = 0.0
+    pivot_offset: float
     # hddc2b hub convention to model joint, per channel; differs per side
-    hub_signs: list[float] = field(default_factory=list)
+    hub_signs: list[float]
     type: str = field(default="DriveUnit")
 
 
@@ -98,8 +94,6 @@ def drive_unit(pivot: dict, wheels: list[dict]) -> DriveUnit:
     ]
 
     return DriveUnit(
-        pivot_joint=local_name(pivot["joint"]["iri"]),
-        wheels=[local_name(right["joint"]["iri"]), local_name(left["joint"]["iri"])],
         pivot_uri=str(pivot["joint"]["iri"]),
         wheel_uris=[str(right["joint"]["iri"]), str(left["joint"]["iri"])],
         attachment=[float(origin[0]), float(origin[1])],
@@ -193,30 +187,6 @@ COORDINATE_INDEX_BY_COMPONENT = {
 PLATFORM_WRENCH_COMPONENTS = (("force", "x"), ("force", "y"), ("torque", "z"))
 
 
-def commanded_wrenches(force_solvers) -> dict:
-    """The wrench each force-distribution controller commands, with the world index names of its frames.
-
-    `local` names the rotated copy a wrench needs when its frame is not the platform's.
-    """
-    wrench_by_controller = {}
-    for solver in force_solvers:
-        platform_frame = solver.force.as_seen_by
-        platform_key = solver.world_index_names.get(
-            platform_frame.uri if platform_frame is not None else None
-        )
-        for spec in solver.forces:
-            frame = spec.force.as_seen_by
-            frame_key = solver.world_index_names.get(frame.uri if frame is not None else None)
-            rotated = frame_key and platform_key and frame_key != platform_key
-            wrench_by_controller[spec.controller] = {
-                "wrench": spec.force.id,
-                "local": f"pltf_{spec.force.id}" if rotated else None,
-                "frame_index": frame_key,
-                "platform_index": platform_key,
-            }
-    return wrench_by_controller
-
-
 def platform_coordinate(controller, by_subobject: dict, platform_ids: set) -> int | None:
     """The platform wrench coordinate a controller closes on, or None when it closes on none.
 
@@ -256,7 +226,7 @@ def force_solvers_by_motion(motions, force_solvers) -> list[dict]:
 
 
 def wrench_terms_by_motion(
-    motions, views_by_subobject: dict, velocity_solvers, force_solvers=()
+    motions, views_by_subobject: dict, velocity_solvers, force_solvers
 ) -> list[dict]:
     """Per motion, the controller outputs that make up the platform wrench, by coordinate.
 
@@ -274,7 +244,9 @@ def wrench_terms_by_motion(
     platform_ids = {solver.velocity.id for solver in velocity_solvers} | {
         solver.force.id for solver in force_solvers
     }
-    wrench_by_controller = commanded_wrenches(force_solvers)
+    wrench_by_controller = {
+        spec.controller: spec.force.id for solver in force_solvers for spec in solver.forces
+    }
 
     rows = []
     for motion in motions:
@@ -283,10 +255,10 @@ def wrench_terms_by_motion(
             signal = controller.control_signal.id
             if not signal:
                 continue
-            commanded = wrench_by_controller.get(controller.id)
-            if commanded is not None:
+            wrench = wrench_by_controller.get(controller.id)
+            if wrench is not None:
                 terms.extend(
-                    {**commanded, "subspace": subspace, "axis": axis, "coordinate": index}
+                    {"wrench": wrench, "subspace": subspace, "axis": axis, "coordinate": index}
                     for index, (subspace, axis) in enumerate(PLATFORM_WRENCH_COMPONENTS)
                 )
                 continue
@@ -294,6 +266,5 @@ def wrench_terms_by_motion(
             if coordinate is not None:
                 terms.append({"signal": signal, "coordinate": coordinate})
         if terms:
-            rotations = list({term["local"]: term for term in terms if term.get("local")}.values())
-            rows.append({"index": motion.index, "terms": terms, "rotations": rotations})
+            rows.append({"index": motion.index, "terms": terms})
     return rows

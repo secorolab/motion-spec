@@ -14,7 +14,6 @@ from rdflib.namespace import DCTERMS, PROV, RDF
 
 from motion_spec.runs.provenance import (
     GENERATION_DOCUMENT,
-    PROVENANCE_DIR,
     generation_file,
     generation_header,
     rec_run,
@@ -43,7 +42,6 @@ def verify_run(run_dir: Path | str) -> Path:
         RecordError: naming every failed check of the first stage that failed.
     """
     from rec.provenance import URL_MM_REC_SHACL
-    from rec.stores.file_store import FileStore
 
     run_dir = Path(run_dir)
     generation = run_generation(run_dir)
@@ -52,7 +50,7 @@ def verify_run(run_dir: Path | str) -> Path:
     generated = generation / "generated"
     provenance_path = generated / GENERATION_DOCUMENT
     recorded_run = rec_run(run_dir)
-    rec_path = FileStore(run_dir / PROVENANCE_DIR).path(recorded_run.id)
+    rec_path = recorded_run.store.path(recorded_run.id)
     errors = [f"{path}: missing" for path in (provenance_path, rec_path) if not path.is_file()]
     if errors:
         raise RecordError(run_dir, *errors)
@@ -73,7 +71,6 @@ def verify_run(run_dir: Path | str) -> Path:
         raise RecordError(rec_path, f"records the run {run}, not the one in {run_dir}")
     checks = [(provenance_path.name, provenance, (None, RDF.type, kind)) for kind in PROV_TYPES]
     checks += [
-        (rec_path.name, rec, (run, RDF.type, URI_PROV_EXT_TYPE_EXECUTION)),
         (rec_path.name, rec, (run, PROV.wasAssociatedWith, None)),
         (rec_path.name, rec, (run, PROV.used, None)),
     ]

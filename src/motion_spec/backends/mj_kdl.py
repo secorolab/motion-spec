@@ -485,14 +485,13 @@ def mjk_scene_spec(scene: MjcfSceneSpec):
 
 
 def mj_kdl_toolchain(config_dir: Path) -> str | None:
-    """The MuJoCo version an mj_kdl_wrapper install links, from the paths its CMake config
-    exports in CONFIG_DIR; None when none names one."""
+    """The MuJoCo version an mj_kdl_wrapper install links, as its CMake config in CONFIG_DIR
+    states it; None when it states none."""
     import re
 
-    for exported in config_dir.glob("*.cmake"):
-        if mujoco := re.search(r"mujoco-(\d+\.\d+\.\d+)", exported.read_text()):
-            return mujoco.group(1)
-    return None
+    config = (config_dir / "mj_kdl_wrapperConfig.cmake").read_text()
+    mujoco = re.search(r'set\(MJ_KDL_MUJOCO_VERSION "([^"]+)"\)', config)
+    return mujoco.group(1) if mujoco else None
 
 
 def mj_kdl_view(model, poses: list, title: str, headless: bool) -> None:

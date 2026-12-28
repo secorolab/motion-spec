@@ -1246,7 +1246,11 @@ def placement_of(model, body, mount, kgraph) -> RigidTransform | PoseCoordModel 
         frame, wrt = host_frame, root_frame_of(host, graph).id
     else:
         frame, wrt = mount.frame_on_mounted_body, host_frame
-    placed = kgraph.tree_of[host].pose_through_fixed_joints(frame, wrt, graph)
+    placed = kgraph.pose_between(frame, wrt)
+    if placed is None:
+        raise ConstraintViolation(
+            "geometry", f"no pose places frame '{frame}' relative to frame '{wrt}'"
+        )
     if isinstance(placed, list):
         raise ConstraintViolation(
             "geometry",

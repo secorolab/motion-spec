@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: MPL-2.0
-"""Shared test data: the shipped examples, the inputs of a minimal and of a dashboard frame-log
-header, and a stub PROV document; and how a C++ fixture is built against KDL."""
+"""Shared test data: the shipped examples, the inputs of a minimal frame-log header, and a stub
+PROV document; and how a C++ fixture is built against KDL."""
 
 from __future__ import annotations
 
@@ -92,29 +92,6 @@ FRAME = {
     "period_ns": 1_000_000,
     "compute_ns": 25_000,
     "q0": 42.0,
-}
-
-# A generation's telemetry with a quantity and a pose slot, for the dashboard.
-DASHBOARD_HEADER_INPUTS = {
-    **HEADER_INPUTS,
-    "telemetry": {
-        "quantity_samples": [
-            {
-                "id": "dist",
-                "uri": "https://example.test/dist",
-                "sample_descriptor": {"kind": "data", "id": "dist"},
-                "cadence": "tick",
-            }
-        ],
-        "spatial_samples": {
-            "poses": [
-                {"id": "tcp_pose", "uri": "https://example.test/tcp_pose", "cadence": "tick"}
-            ],
-            "twists": [],
-            "wrenches": [],
-        },
-        "constants": [],
-    },
 }
 
 # The DSL's model document in miniature, beside its bundle: a model deployed on MuJoCo.

@@ -16,8 +16,8 @@ PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 pytest
 ```
 
 The tests are in `tests/`, one file per behaviour: data access analysis, solver
-derivation, ROS publishing, run recording and verification, the dashboard's
-HTTP interface, and more. Two of them compile and run C++.
+derivation, ROS publishing, run recording and verification, and more. Two of
+them compile and run C++.
 
 ## Check a change to the generator
 

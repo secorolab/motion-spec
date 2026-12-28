@@ -132,32 +132,9 @@ motion-spec replay [--jsonl | --verify] LOG
 motion-spec dashboard [OPTIONS]
 ```
 
-Serves the [dashboard](dashboard.md).
-
-`--port INTEGER`
-: Port to serve on. Default 8080.
-
-`--logs DIR`
-: Generation root to browse. Default `$MOTION_SPEC_GEN`.
-
-`--sources DIR`
-: Model source root. Default: the parent of the generation root.
-
-`-b`, `--background`
-: Serve detached and return.
-
-`-k`, `--kill`
-: Stop a dashboard already serving, on `--port` if given.
-
-`-r`, `--restart`
-: Stop whatever is serving, then serve again.
-
-`--log-file FILE`
-: Where `--background` writes output. Default `dashboard.log` in the generation
-  root.
-
-`--env FILE`, `--no-env`
-: As for `build`.
+Shows generations and runs in a browser. The command exists once
+[motion-spec-dashboard](https://github.com/secorolab/motion-spec-dashboard) is
+installed; its options are described there.
 
 ## Workspace
 

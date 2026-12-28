@@ -119,14 +119,13 @@ Without the file, no extra arguments are passed.
 ## Optional Python features
 
 ```bash
-pip install 'motion_spec[dashboard]'
+pip install 'motion_spec[replay]'
 ```
 
 The features are extras of the motion-spec package:
 
-- `dashboard`: image support for the dashboard.
 - `replay`: JupyterLab and matplotlib, for notebooks on recorded runs.
-- `all`: `dashboard` and `replay`.
+- `all`: the same as `replay`.
 - `test`: pytest.
 - `docs`: Sphinx, myst-parser, furo, sphinx-autobuild and matplotlib, for these
   pages.

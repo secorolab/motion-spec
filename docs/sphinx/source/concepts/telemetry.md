@@ -130,7 +130,7 @@ axis: `follow-lat` has two, `follow-ori` three.
 ## Watch and steer a live run
 
 While a program runs it also publishes its latest frame in shared memory. The
-[dashboard](../reference/dashboard.md) reads it to plot a run as it happens.
+[dashboard](../reference/cli.md#dashboard) reads it to plot a run as it happens.
 
 A simulated run can be paused, stepped and paced from another terminal:
 

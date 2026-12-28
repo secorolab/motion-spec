@@ -201,4 +201,4 @@ cycles come from.
 5. Limits: joint positions, speeds and torques stay inside the robot's.
 6. Timing: the period stays near nominal.
 
-The [dashboard](../reference/dashboard.md) shows the same data as plots.
+The [dashboard](../reference/cli.md#dashboard) shows the same data as plots.

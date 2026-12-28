@@ -94,7 +94,6 @@ reference/robot-config
 reference/workspace
 reference/examples
 reference/output
-reference/dashboard
 ```
 
 ```{toctree}

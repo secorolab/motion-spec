@@ -205,8 +205,10 @@ and corresponds to one entry of `computation.data` in the IR.
 `runs/control.py`
 : The shared-memory block for pause, step and speed.
 
-`dashboard/`
-: The web dashboard.
+`cli.py`
+: The commands. An installed package adds one with an entry point in the group
+  `motion_spec.commands` that names a click command, as the
+  [dashboard](https://github.com/secorolab/motion-spec-dashboard) does.
 
 `setup.py`, `health.py`, `config.py`
 : Workspace installation, checks and settings.

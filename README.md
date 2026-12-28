@@ -93,7 +93,7 @@ Full documentation: **<https://secorolab.github.io/motion-spec/>**
 
 - [Setup](docs/sphinx/source/setup.rst) — dependencies, installation, health checks
 - [Pipeline and artifact concepts](docs/sphinx/source/concepts.rst) — commands, generation layout, archives
-- [Dashboard](docs/sphinx/source/dashboard.rst) — browsing generations, live runs, replay
+- [Dashboard](https://github.com/secorolab/motion-spec-dashboard) — browsing generations, live runs, replay; a package of its own
 - [CLI tutorials](docs/sphinx/source/tutorials/index.rst)
 - [DSL concepts and tutorials](docs/sphinx/source/dsl/index.md)
 

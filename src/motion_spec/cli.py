@@ -15,6 +15,7 @@ import time
 import traceback
 import warnings
 from contextlib import contextmanager
+from importlib.metadata import entry_points
 from pathlib import Path
 from typing import ClassVar
 
@@ -202,7 +203,28 @@ def requirements_reported():
         raise click.ClickException("\n".join(["", top, *body, "└" + "─" * width])) from exc
 
 
-@click.group(no_args_is_help=True, epilog=EPILOG)
+class CommandGroup(click.Group):
+    """motion-spec's own commands, and those installed packages add as `motion_spec.commands`
+    entry points."""
+
+    def list_commands(self, ctx: click.Context) -> list[str]:
+        added = entry_points(group="motion_spec.commands").names
+        return sorted({*super().list_commands(ctx), *added})
+
+    def get_command(self, ctx: click.Context, cmd_name: str) -> click.Command | None:
+        if own := super().get_command(ctx, cmd_name):
+            return own
+        for entry in entry_points(group="motion_spec.commands", name=cmd_name):
+            try:
+                return entry.load()
+            except Exception as problem:
+                raise click.ClickException(
+                    f"command '{cmd_name}' ({entry.value}) failed to load: {problem}"
+                ) from problem
+        return None
+
+
+@click.group(cls=CommandGroup, no_args_is_help=True, epilog=EPILOG)
 @click.version_option(package_name="motion_spec")
 @click.pass_context
 def main(ctx: click.Context) -> None:
@@ -314,84 +336,6 @@ def environment(
         raise click.ClickException(str(exc)) from exc
     say("info", f"environment {script}")
     return captured, script
-
-
-@main.command()
-@click.option("--port", default=8080, show_default=True, help="Port to serve on.")
-@click.option(
-    "--logs",
-    type=click.Path(file_okay=False, path_type=Path),
-    help=f"Generation root to browse. Default: ${GENERATION_VARIABLE}.",
-)
-@click.option(
-    "--sources",
-    type=click.Path(file_okay=False, path_type=Path),
-    help="Model source root. Default: the logs root's parent.",
-)
-@click.option(
-    "-b", "--background", is_flag=True, help="Serve detached and return, logging to a file."
-)
-@click.option(
-    "-k", "--kill", is_flag=True, help="Stop a dashboard already serving, on --port if given."
-)
-@click.option("-r", "--restart", is_flag=True, help="Stop whatever is serving, then serve again.")
-@click.option(
-    "--log-file",
-    type=click.Path(dir_okay=False, path_type=Path),
-    help="Where --background writes output. Default: dashboard.log in the logs root.",
-)
-@environment_options
-def dashboard(
-    port: int,
-    logs: Path | None,
-    sources: Path | None,
-    env_script: Path | None,
-    no_env: bool,
-    background: bool,
-    kill: bool,
-    restart: bool,
-    log_file: Path | None,
-) -> None:
-    """Browse generations, replay runs, and query them in a browser."""
-    from motion_spec.dashboard.jobs import use_environment
-    from motion_spec.dashboard.server import check_port, serve, serve_detached, stop_dashboards
-    from motion_spec.setup import find_environment
-
-    named_port = (
-        port
-        if click.get_current_context().get_parameter_source("port")
-        is not click.core.ParameterSource.DEFAULT
-        else None
-    )
-    if kill or restart:
-        try:
-            stopped = stop_dashboards(named_port)
-        except RuntimeError as exc:
-            raise click.ClickException(str(exc)) from exc
-        say("done", f"stopped {', '.join(map(str, stopped))}")
-        if kill:
-            return
-    logs = (logs or generation_root()).expanduser()
-    try:
-        # the port frees asynchronously
-        check_port(port, wait=5 if restart else 0)
-    except RuntimeError as exc:
-        raise click.ClickException(str(exc)) from exc
-    try:
-        script = None if no_env else (env_script or find_environment(logs))
-    except RuntimeError as exc:
-        raise click.ClickException(str(exc)) from exc
-    if not background:
-        if script:
-            use_environment(str(script))
-            say("info", f"environment {script}")
-        return serve(port, logs, sources)
-
-    pid, destination = serve_detached(port, logs, sources, script, log_file)
-    say("info", f"pid {pid}, logging to {destination}")
-    say("info", f"stop it with: kill {pid}")
-    say("done", f"dashboard http://127.0.0.1:{port}")
-    click.echo(f"http://127.0.0.1:{port}")
 
 
 @main.command(short_help="Install the pinned tools and libraries needed to build controllers.")

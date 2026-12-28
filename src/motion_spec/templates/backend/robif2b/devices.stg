@@ -1,39 +1,52 @@
 // SPDX-License-Identifier: MPL-2.0
-// The devices of a real robot as its program holds them: their names and calls. What the calls do
-// is in each device's own header; every device has the same five.
+// The devices of a real robot as its program holds them, whichever they are: each is one object of
+// the C++ class its Device (backends/device.py) names, and every class has the same five calls.
 
+// By what it realizes in the model; one that realizes a sensor is named after it.
 device-name(solver, device) ::= <<
-<({device-name-<device.kind>})(solver, device)>
+<({<device-name-by-role.(device.realizes)>})(solver, device)>
 >>
-device-name-KinovaGen3(solver, device) ::= "kinova_<solver.runtime.id>"
-device-name-KinovaGen3-2F85(solver, device) ::= "kinova_<solver.runtime.id>"
-device-name-Robotiq2F85(solver, device) ::= "gripper_<solver.runtime.id>"
-device-name-RobotiqFT300s(solver, device) ::= "ft_<device.drives>"
 
+device-name-by-role ::= [
+    "arm": "device-name-arm",
+    "tool": "device-name-tool",
+    default: "device-name-sensor"
+]
+device-name-arm(solver, device) ::= "arm_<solver.runtime.id>"
+device-name-tool(solver, device) ::= "gripper_<solver.runtime.id>"
+device-name-sensor(solver, device) ::= "ft_<device.drives>"
+
+// A gripper's class holds gripper_pos_rad, gripper_vel_rads and gripper_cmd_rad.
 device-members(solver, device) ::= <<
-<({device-members-<device.kind>})(solver, device)>
->>
-
-device-members-KinovaGen3(solver, device) ::= <<
-    motion_spec::devices::KinovaGen3 <device-name(solver, device)>{motion_spec::runtime::kControlPeriodS, false};
->>
-
-device-members-KinovaGen3-2F85(solver, device) ::= <<
-    motion_spec::devices::KinovaGen3 <device-name(solver, device)>{motion_spec::runtime::kControlPeriodS, true};
+    <device.cpp_class> <device-name(solver, device)>{motion_spec::runtime::kControlPeriodS};
+<if(device.gripper)>
     double &gripper_<solver.runtime.id>_cmd = <device-name(solver, device)>.gripper_cmd_rad;
     double &gripper_<solver.runtime.id>_pos_rad = <device-name(solver, device)>.gripper_pos_rad;
     double &gripper_<solver.runtime.id>_vel_rads = <device-name(solver, device)>.gripper_vel_rads;
+<endif>
 >>
 
-device-members-Robotiq2F85(solver, device) ::= <<
-    motion_spec::devices::Robotiq2F85 <device-name(solver, device)>{motion_spec::runtime::kControlPeriodS};
-    double &gripper_<solver.runtime.id>_cmd = <device-name(solver, device)>.cmd_rad;
-    double &gripper_<solver.runtime.id>_pos_rad = <device-name(solver, device)>.pos_rad;
-    double &gripper_<solver.runtime.id>_vel_rads = <device-name(solver, device)>.vel_rads;
+// A force/torque sensor's class holds force, moment, seq and valid. The tare is the program's.
+device-io-member(solver, device) ::= <<
+<if(device.wrench)>
+    int <device-name(solver, device)>_bias_samples = 0;
+    double <device-name(solver, device)>_bias_max_drift = 0.0;
+    // What hangs off the sensor, in its frame: the tare predicts this weight at every pose.
+    KDL::RigidBodyInertia <device-name(solver, device)>_load = KDL::RigidBodyInertia::Zero();
+<endif>
 >>
 
-device-members-RobotiqFT300s(solver, device) ::= <<
-    motion_spec::devices::RobotiqFT300s <device-name(solver, device)>{motion_spec::runtime::kControlPeriodS};
+device-io-assign(solver, device) ::= <<
+<if(device.wrench)>
+    robot.<device-name(solver, device)>_bias_samples = motion_spec::config::bias_samples(robot.config, "<device.config_key>");
+    robot.<device-name(solver, device)>_bias_max_drift = motion_spec::config::bias_max_drift(robot.config, "<device.config_key>");
+<endif>
+>>
+
+device-telemetry-sample(solver, device) ::= <<
+<if(device.wrench)>
+        _telemetry.device_sample(<device.health_index>, robot.<device-name(solver, device)>.seq, robot.<device-name(solver, device)>.valid);
+<endif>
 >>
 
 device-init(solver, device) ::= <<
@@ -59,4 +72,67 @@ device-deactivate(solver, device) ::= <<
 
 device-cleanup(solver, device) ::= <<
     robot.<device-name(solver, device)>.cleanup();
+>>
+
+// The drives of a mobile base. The platform's control cycle is the same on every backend and lives
+// in resources/mobile_base.stg. With an arm too, its include has brought every device's header.
+mobile-base-driver-include(resources) ::= <<
+<if(!resources.by_kind.serial_chain)>
+<resources.devices:{device | #include "<device.header>"}; separator="\n">
+<endif>
+#include "wheel_odometry.hpp"
+>>
+
+// A base's class holds pvt_pos, whl_vel and trq, and has brake.
+mobile-base-robot-struct(mobile_base) ::= <<
+struct mobile_base_robot {
+    <mobile_base.device.cpp_class>\<NUM_DRIVES\> drives{motion_spec::runtime::kControlPeriodS};
+    motion_spec::devices::WheelOdometry odometry{
+        KDL::Frame(KDL::Rotation::Quaternion(<mobile_base.platform_in_root.orientation; separator=", ">),
+                   KDL::Vector(<mobile_base.platform_in_root.position; separator=", ">))};
+};
+>>
+
+base-locate() ::= <<
+    robot.mobile_base.odometry.advance(state.xd_platform, motion_spec::runtime::monotonic_time_s());
+>>
+
+base-init(device) ::= <<
+    robot.mobile_base.drives.name = "<device.config_key>";
+    motion_spec::config::read(robot.config, "<device.config_key>", robot.mobile_base.drives.config);
+>>
+
+base-configure() ::= <<
+    if (!robot.mobile_base.drives.configure()) return false;
+>>
+
+base-activate() ::= <<
+    if (!robot.mobile_base.drives.activate()) return false;
+>>
+
+base-exchange(device) ::= <<
+        motion_spec::runtime::require_driver(robot.mobile_base.drives.exchange(), "<device.config_key>");
+>>
+
+base-brake() ::= <<
+    robot.mobile_base.drives.brake();
+>>
+
+base-deactivate() ::= <<
+    robot.mobile_base.drives.deactivate();
+>>
+
+base-cleanup() ::= <<
+    robot.mobile_base.drives.cleanup();
+>>
+
+base-read(resources) ::= <<
+    for (int i = 0; i \< NUM_DRIVES; ++i) {
+        state.pvt_pos[i] = robot.mobile_base.drives.pvt_pos[i] + state.pivot_offset[i];
+    \}
+    std::copy(std::begin(robot.mobile_base.drives.whl_vel), std::end(robot.mobile_base.drives.whl_vel), std::begin(state.whl_vel));
+>>
+
+base-write(resources) ::= <<
+    std::copy(std::begin(state.trq), std::end(state.trq), std::begin(robot.mobile_base.drives.trq));
 >>

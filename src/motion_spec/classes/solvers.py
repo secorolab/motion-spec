@@ -195,6 +195,8 @@ class SolverWithInputAndOutput:
     algorithm: SolverFamily
     algorithm_name: str | None = None
     velocity_ik: VelocityIk | None = None
+    # solved beside the solver commanding the agent, from the same inputs; commands nothing
+    log_only: bool = False
     sensors: list[SensorBinding] = field(default_factory=list)
     devices: list[DeviceBinding] = field(default_factory=list)
     # the world's field in the root's axes; Vereshchagin takes its opposite, the root's acceleration

@@ -382,6 +382,7 @@ def chain_solver_slices(handler_id, serial_chains, solver_ids: set) -> list[Moti
                 output=solver.output,
                 motion_driver=owned[0],
                 read_only=solver.algorithm.read_only,
+                log_only=solver.log_only,
             )
         )
 

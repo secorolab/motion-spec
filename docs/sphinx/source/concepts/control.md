@@ -255,8 +255,9 @@ A solver belongs to one agent of the scene.
 
 `rne`
 : Inverse dynamics by recursive Newton-Euler. Takes joint torques, as in the
-  joint-space motion of [example 03](../reference/examples.md#03-base-rotation), or a full Cartesian acceleration: all six
-  axes, each once.
+  joint-space motion of [example 03](../reference/examples.md#03-base-rotation), or a full Cartesian acceleration: the
+  three rotations, and either linear x, y and z or a path's tangent and both
+  normals, each once.
 
 `ivk`
 : Velocity inverse kinematics. Takes velocities from `pid`, `feed-forward` or
@@ -272,6 +273,23 @@ A solver belongs to one agent of the scene.
   an arm this way.
 
 `limits { torque: saturation { max: REF } }` is accepted by `achd` and `rne`.
+
+One solver commands an arm per motion. To compare another with it, add a
+`log-only` one on the same agent:
+
+```robmot
+        arm-rne: serial-chain {
+            agent:     <agents.arm1>,
+            algorithm: rne,
+            log-only
+        }
+```
+
+It is computed in every cycle from the inputs of the solver commanding the arm,
+and only its result is logged. No controller is routed to it. `achd` and `rne`
+can be compared, with the joint accelerations and torques logged (`_qdd_`,
+`_tau_ctrl_`), and so can the `ivk` methods, with the joint velocities logged
+(`_qd_des_`). An `rne` one still needs all six directions driven.
 
 ### `mobile-platform`
 

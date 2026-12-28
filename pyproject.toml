@@ -42,6 +42,13 @@ dev = ["pytest", "ruff"]
 [project.scripts]
 motion-spec = "motion_spec.cli:main"
 
+[project.entry-points."motion_spec.devices"]
+KinovaGen3 = "motion_spec.plugins.kinova_gen3:KinovaGen3"
+KinovaGen3-2F85 = "motion_spec.plugins.kinova_gen3:KinovaGen3With2F85"
+Robotiq2F85 = "motion_spec.plugins.robotiq_2f85:Robotiq2F85"
+RobotiqFT300s = "motion_spec.plugins.robotiq_ft300s:RobotiqFT300s"
+KeloDrive = "motion_spec.plugins.kelo_drive:KeloDrive"
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/motion_spec"]
 

@@ -1,30 +1,55 @@
 # SPDX-License-Identifier: MPL-2.0
 # SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de)
-"""The devices a program on the real robot drives: the driver each links, the C++ header that
-holds its behaviour and the keys its section of the robot config states."""
+"""What a device a program on the real robot drives states: what it measures and accepts, the
+driver it links, the C++ class that holds its behaviour and the keys its section of the robot
+config states. What a device is in the model -- the arm, a tool or a sensor -- is what it realizes
+there.
+
+Any installed package adds a device by naming its class in the entry-point group
+`motion_spec.devices`; the ones in `motion_spec.plugins` are named there too."""
 
 from __future__ import annotations
 
 from abc import ABC
-from dataclasses import MISSING, dataclass, field, fields
+from dataclasses import MISSING, fields
+from functools import cache
+from importlib.metadata import entry_points
+from inspect import formatannotation
 from pathlib import Path
+
+from rdflib import URIRef
 
 
 class Device(ABC):
     """One connection to a robot's hardware.
 
     Attributes:
-        cmake: the CMake target its program links
-        header: the C++ header its program includes, under the templates
+        cpp_class: its C++ class. Built with the control period in seconds, it has `name`,
+            `config`, `configure`, `activate`, `exchange`, `deactivate` and `cleanup`
+        header: the C++ header that defines the class
         shared_headers: the further headers that one includes
+        cmake_package: the CMake package its driver is in
+        cmake: the CMake target its program links
         config: the dataclass its section of the robot config is read as. A key with a default is
             optional; its metadata bounds it: `min` and `max` inclusive, `above` exclusive
+        state: the joint coordinates an arm measures
+        command: the joint coordinates an arm accepts
+        gripper: whether it reports and drives a gripper's joint
+        wrench: whether it reports a wrench
+        mobile_base: whether it drives a mobile base. Its class takes the number of drives
     """
 
-    cmake: str
+    cpp_class: str
     header: Path
     shared_headers: tuple[Path, ...] = ()
+    cmake_package: str
+    cmake: str
     config: type
+    state: frozenset[URIRef] = frozenset()
+    command: frozenset[URIRef] = frozenset()
+    gripper: bool = False
+    wrench: bool = False
+    mobile_base: bool = False
 
     def template_facts(self) -> dict:
         """What the templates ask of the device."""
@@ -36,7 +61,10 @@ class Device(ABC):
                 "fields": [
                     {
                         "name": key.name,
-                        "type": key.type,
+                        # text only where the class's module postpones its annotations
+                        "type": key.type
+                        if isinstance(key.type, str)
+                        else formatannotation(key.type),
                         "default": None if key.default is MISSING else repr(key.default),
                         **{bound: repr(value) for bound, value in key.metadata.items()},
                     }
@@ -47,120 +75,39 @@ class Device(ABC):
         }
 
 
-PERCENT = {"min": 0.0, "max": 100.0}
-WORKER = Path("backend/robif2b/worker.hpp")
-GRIPPER_2F85 = Path("backend/robif2b/gripper_2f85.hpp")
+REQUIRED = ("cpp_class", "header", "cmake_package", "cmake", "config")
 
 
-@dataclass(frozen=True)
-class KinovaConfig:
-    """How a Kinova arm is reached, and how the 2F-85 on its tool connector closes.
+@cache
+def known_devices() -> dict[str, Device]:
+    """Every installed device, by the kind a model names in `realized by`.
 
-    The gripper's velocity is measured over `gripper_velocity_window_ms`: over 100 ms one count of
-    its position is 0.03 rad/s, well under its slowest 0.19 rad/s, for 50 ms of delay.
+    Loaded on the first call, not on import: a package that defines a device imports this module.
+
+    Raises:
+        RuntimeError: a device fails to load, is no complete `Device`, names a header that is no
+            file, or has the name of another.
     """
-
-    ip: str
-    user: str
-    password: str
-    port: int
-    port_real_time: int
-    session_timeout_ms: int
-    connection_timeout_ms: int
-    gripper_speed_pct: float = field(default=50.0, metadata=PERCENT)
-    gripper_force_pct: float = field(default=50.0, metadata=PERCENT)
-    gripper_velocity_window_ms: float = field(default=100.0, metadata={"above": 0.0})
-
-
-@dataclass(frozen=True)
-class SerialConfig:
-    """How a device on a serial line is reached, and how long the loop goes without it.
-
-    A device that answers a request has `timeout_ms` for the answer, one that streams has it for
-    the next frame. The run stops after `stale_after_ms` without a completed transaction.
-    """
-
-    port: str
-    baudrate: int
-    slave_address: int
-    timeout_ms: float = 1000.0
-    stale_after_ms: float = field(default=100.0, metadata={"above": 0.0})
-
-
-@dataclass(frozen=True)
-class Robotiq2F85Config(SerialConfig):
-    """Speed and force are the deployment's to state, not the model's: they depend on what the
-    gripper may touch. 50 % keeps up with a motion without crushing."""
-
-    gripper_speed_pct: float = field(default=50.0, metadata=PERCENT)
-    gripper_force_pct: float = field(default=50.0, metadata=PERCENT)
-
-
-@dataclass(frozen=True)
-class RobotiqFT300sConfig(SerialConfig):
-    """`poll_interval_ms` is the quiet time between reads. Failed reads may persist for
-    `invalid_after_ms`, the time the driver needs to reconnect; 0 stops on the first one."""
-
-    poll_interval_ms: float = field(default=10.0, metadata={"min": 0.0})
-    invalid_after_ms: float = field(default=0.0, metadata={"min": 0.0})
-
-
-@dataclass(frozen=True)
-class KeloDriveConfig:
-    """The network interface the EtherCAT bus is on and each drive's place on that bus, from 1.
-
-    At the end of a run the wheels are commanded to stand still, and the bus is stopped once they
-    do, or after `stop_timeout_ms`.
-    """
-
-    interface: str
-    slave_index: list[int]
-    stop_timeout_ms: float = field(default=1000.0, metadata={"min": 0.0})
-
-
-class KinovaGen3(Device):
-    """The Gen3 arm, with the 2F-85 driven over its connection when one is fitted."""
-
-    cmake = "robif2b::kinova_gen3"
-    header = Path("backend/robif2b/kinova_gen3.hpp")
-    shared_headers = (GRIPPER_2F85,)
-    config = KinovaConfig
-
-
-class Robotiq2F85(Device):
-    """The 2F-85 on its own serial line."""
-
-    cmake = "robif2b::robotiq_gripper"
-    header = Path("backend/robif2b/robotiq_2f85.hpp")
-    shared_headers = (GRIPPER_2F85, WORKER)
-    config = Robotiq2F85Config
-
-
-class RobotiqFT300s(Device):
-    """The FT 300-S force/torque sensor on its own serial line."""
-
-    cmake = "robif2b::robotiq_ft_sensor"
-    header = Path("backend/robif2b/robotiq_ft300s.hpp")
-    shared_headers = (WORKER,)
-    config = RobotiqFT300sConfig
-
-
-class KeloDrive(Device):
-    """All KELO drives of one mobile base, on one EtherCAT bus."""
-
-    cmake = "robif2b::kelo robif2b::ethercat"
-    header = Path("backend/robif2b/kelo_drive.hpp")
-    shared_headers = (Path("backend/robif2b/wheel_odometry.hpp"),)
-    config = KeloDriveConfig
-
-
-KINOVA_GEN3 = KinovaGen3()
-
-# by the kind a model binds
-DEVICES = {
-    "KinovaGen3": KINOVA_GEN3,
-    "KinovaGen3-2F85": KINOVA_GEN3,
-    "Robotiq2F85": Robotiq2F85(),
-    "RobotiqFT300s": RobotiqFT300s(),
-    "KeloDrive": KeloDrive(),
-}
+    devices = {}
+    for entry in entry_points(group="motion_spec.devices"):
+        origin = f"device '{entry.name}' ({entry.value})"
+        if entry.name in devices:
+            other = type(devices[entry.name])
+            raise RuntimeError(
+                f"{origin} has the name of another installed device, "
+                f"{other.__module__}:{other.__name__}"
+            )
+        try:
+            kind = entry.load()
+        except Exception as problem:
+            raise RuntimeError(f"{origin} failed to load: {problem}") from problem
+        if not (isinstance(kind, type) and issubclass(kind, Device)):
+            raise RuntimeError(f"{origin} is no subclass of {Device.__module__}.Device")
+        if missing := [name for name in REQUIRED if not hasattr(kind, name)]:
+            raise RuntimeError(f"{origin} does not state {', '.join(missing)}")
+        if absent := [
+            str(header) for header in (kind.header, *kind.shared_headers) if not header.is_file()
+        ]:
+            raise RuntimeError(f"{origin} names headers that are no files: {', '.join(absent)}")
+        devices[entry.name] = kind()
+    return devices

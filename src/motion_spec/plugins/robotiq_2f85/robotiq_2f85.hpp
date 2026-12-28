@@ -23,9 +23,9 @@ public:
     std::string name;  // its section of the robot config
     config::Robotiq2F85Config config;
 
-    double pos_rad = 0.0;
-    double vel_rads = 0.0;
-    double cmd_rad = 0.0;
+    double gripper_pos_rad = 0.0;
+    double gripper_vel_rads = 0.0;
+    double gripper_cmd_rad = 0.0;
 
     explicit Robotiq2F85(double period_s) : period_s_(period_s) {
         State &state = worker_.state;
@@ -76,14 +76,14 @@ public:
             return false;
         }
         take(first.value);
-        cmd_rad = pos_rad;
+        gripper_cmd_rad = gripper_pos_rad;
         return true;
     }
 
     // No bus transaction: hands over the command and takes the thread's last reading.
     bool exchange() {
         wire_cmd_ = static_cast<std::uint8_t>(
-            std::lround(255.0 * gripper_2f85::closed_fraction(cmd_rad)));
+            std::lround(255.0 * gripper_2f85::closed_fraction(gripper_cmd_rad)));
         const auto reading = worker_.read();
         take(reading.value);
         return stale_.acceptable(reading.seq, reading.value.success, name);
@@ -176,8 +176,8 @@ private:
     }
 
     void take(const State &reading) {
-        pos_rad = gripper_2f85::kTravel * (reading.position_msr / 255.0);
-        vel_rads = gripper_2f85::kTravel * (reading.velocity_counts_per_s / 255.0);
+        gripper_pos_rad = gripper_2f85::kTravel * (reading.position_msr / 255.0);
+        gripper_vel_rads = gripper_2f85::kTravel * (reading.velocity_counts_per_s / 255.0);
     }
 
     double period_s_;

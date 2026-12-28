@@ -207,7 +207,8 @@ motion-spec health [--profile PROFILE] [--target TARGET] [--env FILE | --no-env]
   `all`. Default `all`.
 
 `--target`
-: `mujoco` or `robif2b`. Default: both.
+: `mujoco` or `robif2b`. Default: both. `robif2b` includes the CMake package of
+  every [installed device](../contributors/backend.md#5-new-devices).
 
 ### `examples`
 

@@ -44,6 +44,7 @@ from scene_dsl.rdf_parser.sensors import CameraModel
 from scene_dsl.rdf_parser.vocab import NS_MM_ROS, NS_MM_SENS, URI_BDD_PRED_ELEMS
 
 from motion_spec.backends import BACKENDS
+from motion_spec.backends.device import known_devices
 from motion_spec.classes.base import unique_by_id
 from motion_spec.classes.bindings import (
     CameraBinding,
@@ -61,7 +62,6 @@ from motion_spec.classes.solvers import (
 )
 from motion_spec.rdf_parser import constraint_handler, operations, quantities, ros_messages
 from motion_spec.rdf_parser.deployment import device_kinds, platform_facts
-from motion_spec.rdf_parser.devices import DEVICES
 from motion_spec.rdf_parser.model import local_name, reader
 from motion_spec.rdf_parser.scene import gravity_field, scene_kinematics, world_trees
 
@@ -254,7 +254,12 @@ def agent_assemblies(model) -> list[AgentAssembly]:
                     sensors=[],
                     cameras=cameras(model, hosted, ""),
                     devices=[
-                        DeviceBinding(kind=kind, config_key=agent_key, realizes="base")
+                        DeviceBinding(
+                            kind=kind,
+                            config_key=agent_key,
+                            realizes="base",
+                            cpp_class=known_devices()[kind].cpp_class,
+                        )
                         for kind in device_kinds(model).get(agent, [])
                     ],
                     hardware=HardwareBinding(
@@ -347,6 +352,9 @@ def agent_assemblies(model) -> list[AgentAssembly]:
                     if bound_node == agent
                     else "tool"
                 ),
+                cpp_class=known_devices()[kind].cpp_class,
+                gripper=known_devices()[kind].gripper,
+                wrench=known_devices()[kind].wrench,
                 drives=drives,
             )
             for bound_node, drives in bound
@@ -383,8 +391,8 @@ def agent_assemblies(model) -> list[AgentAssembly]:
                 devices=devices,
                 hardware=HardwareBinding(
                     urdf=str(urdf),
-                    # the bound device states the model; with none, only a simulator drives it
-                    model=DEVICES[device_kind].robot_model if device_kind else "",
+                    # empty when only a simulator drives it
+                    model=device_kind,
                     tool_body=(
                         f"{runtime_prefix}{model_name(model, tip_body) or local_name(tip_body)}"
                         if mounted_tool
@@ -704,9 +712,13 @@ def serial_chain_solver(
 
     Parameters:
         detect_pose_ids: the world poses a detect result writes, dropped from the outputs
-        observed: the world observations the setup's chain answers, from `chain_observations`
+        observed: the world observations the setup's chain answers, from `chain_observations`; the
+            solver commanding the agent reports them, so a log-only one lists none
     """
     graph = model.graph
+    log_only = constraint_handler.is_log_only(graph, node)
+    if log_only:
+        observed = []
     outputs = []
     for output_node in graph[node : SLV["output"]]:
         types = get_node_types(graph, output_node)
@@ -748,6 +760,7 @@ def serial_chain_solver(
         algorithm=family,
         algorithm_name=family.name,
         velocity_ik=constraint_handler.velocity_ik(model, node, chain),
+        log_only=log_only,
         gravity=gravity,
         derived_root_acceleration=[-component or 0.0 for component in gravity],
         gravity_source=model.id(field),
@@ -893,8 +906,8 @@ def build_robots(model, setups, derivation, backend: str, detect_pose_ids=()) ->
                 "motion-spec code generator does not implement yet. Use velocity-composition or "
                 "force-distribution instead.",
             )
-    driven_devices = BACKENDS[backend].devices
-    if driven_devices is not None:
+    if not BACKENDS[backend].world.simulated:
+        driven_devices = known_devices()
         unsupported = {
             solver.hardware.model or "(unrecognised)"
             for solver in serial_chains
@@ -910,14 +923,14 @@ def build_robots(model, setups, derivation, backend: str, detect_pose_ids=()) ->
         for assembly in agent_assemblies(model):
             kinds = [device.kind for device in assembly.devices]
             if str(assembly.agent) in base_agents and [
-                DEVICES[kind].mobile_base for kind in kinds
+                driven_devices[kind].mobile_base for kind in kinds
             ] != [True]:
                 raise ConstraintViolation(
                     "platform",
                     f"mobile base '{local_name(assembly.agent)}' is realized by "
                     f"{', '.join(kinds) or 'no device'} -- on hardware one mobile-base device "
                     "drives it. Bind one in the platform block: "
-                    f"{', '.join(kind for kind, device in DEVICES.items() if device.mobile_base)}",
+                    f"{', '.join(kind for kind, device in driven_devices.items() if device.mobile_base)}",
                 )
 
     return Robots(serial_chains, platform_velocity, platform_force)

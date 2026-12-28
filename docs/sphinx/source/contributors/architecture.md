@@ -141,7 +141,7 @@ Which entry template writes which file:
 
 `entry/robot.stg`
 : `headers/robot.hpp`, every robot input and output; `backend/<name>/robot.stg`
-  (and for robif2b `devices.stg`, `kelo.stg`) and `resources/mobile_base.stg`
+  (and for robif2b `devices.stg`) and `resources/mobile_base.stg`
   fill its parts
 
 `coordination/fsm.stg`

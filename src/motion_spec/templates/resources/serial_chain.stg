@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MPL-2.0
 // SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de)
 // Author: Vamsi Kalagaturu
-// backend rules: solver-state-extra-ACHD, solver-init-extra-ACHD, solver-run-finalize, wrench-raw, wrench-gravity, estimator-tau, joint-effort
+// backend rules: solver-state-extra-ACHD, solver-init-extra-ACHD, solver-run-finalize, wrench-raw, wrench-gravity
 
 import "../computation/values.stg"
 import "../computation/functions.stg"
@@ -264,7 +264,7 @@ for (int i = 0; i \< robot.<solver.id>_state.num_joints; ++i) {
 
 // On entry the arm takes this motion's mode, and a position command restarts from where it stands.
 solver-enter(solver, chain_solver) ::= <<
-<if(solver.command_mode)>        *robot.ctrl_mode_<chain_solver.runtime.id> = <runtime-ctrl-mode(solver.command_mode)>;
+<if(solver.command_mode)>        *robot.ctrl_mode_<chain_solver.runtime.id> = <runtime-ctrl-mode(chain_solver, solver.command_mode)>;
 <endif><({<solver-enter-algorithm.(chain_solver.algorithm_name)>})(solver)>
 >>
 
@@ -358,9 +358,9 @@ solver-output-JointVelocity(solver, chain_solver, out) ::= <<
 <if(out.on_chain)>data.<out.id> = *robot.ports_<chain_solver.runtime.id>[<out.joint_index>].velocity;  // <out.joint_name><else>data.<out.id> = *robot.world_joint_<out.world_slot>_velocity;  // <out.joint_name><endif>
 >>
 
-// Only a chain joint reports its torque; the sign it is read with is the backend's.
+// Only a chain joint reports its torque.
 solver-output-JointForce(solver, chain_solver, out) ::= <<
-data.<out.id> = <joint-effort(chain_solver, out.joint_index)>;  // <out.joint_name>
+data.<out.id> = *robot.ports_<chain_solver.runtime.id>[<out.joint_index>].effort;  // <out.joint_name>
 >>
 
 // a device-reported joint reads its world port, as any off-chain joint
@@ -484,7 +484,7 @@ solver-output-Wrench-estimated(solver, chain_solver, out) ::= <<
     for (unsigned i = 0; i \< nj_<out.id>; ++i) {
         q_<out.id>(i) = *robot.ports_<solver.runtime.id>[i].position;
         qd_<out.id>(i) = *robot.ports_<solver.runtime.id>[i].velocity;
-        tau_<out.id>(i) = <estimator-tau(solver)>;
+        tau_<out.id>(i) = *robot.ports_<solver.runtime.id>[i].effort;
     \}
 <retare-on-estimator(out)>    KDL::Wrench tip_<out.id>;
     if (est_<out.id>.JntToExtWrench(q_<out.id>, qd_<out.id>, tau_<out.id>, tip_<out.id>) != KDL::SolverI::E_NOERROR) {
@@ -560,9 +560,8 @@ joint-space-expr-q(s, solver, chain_solver)        ::= "robot.<solver.id>_state.
 joint-space-expr-qd(s, solver, chain_solver)       ::= "robot.<solver.id>_state.qd(<s.index>)"
 joint-space-expr-qdd(s, solver, chain_solver)      ::= "robot.<solver.id>_state.qdd(<s.index>)"
 joint-space-expr-tau_ctrl(s, solver, chain_solver) ::= "robot.<solver.id>_state.tau_ctrl(<s.index>)"
-
-// negated: only robif2b emits this, and Kortex feedback torque has its command's opposite sign
-joint-space-expr-tau_msr(s, solver, chain_solver) ::= "-*robot.ports_<chain_solver.runtime.id>[<s.index>].effort"
+joint-space-expr-qd_des(s, solver, chain_solver)   ::= "robot.<solver.id>_state.qd_des(<s.index>)"
+joint-space-expr-tau_msr(s, solver, chain_solver)  ::= "*robot.ports_<chain_solver.runtime.id>[<s.index>].effort"
 
 // read back from the port: what is logged is what was sent
 solver-log-joint-space-cmd(solver, chain_solver) ::= <<
@@ -589,9 +588,10 @@ solver-clear-external-forces-RNE(solver, motion_driver) ::= <<
 solver-clear-external-forces-IVK(solver, motion_driver) ::= <<>>
 solver-clear-external-forces-IPK(solver, motion_driver) ::= <<>>
 
+// The bounds are applied to the shared signals, by the solver commanding the arm, which runs first.
 solver-assign-acceleration-input(solver, chain_solver, motion_driver) ::= <<
-<motion_driver.norm_saturations:{saturation | <norm-saturation(saturation)>}; separator="\n">
-<motion_driver.axis_saturations:{saturation | <axis-saturation(saturation)>}; separator="\n">
+<if(!solver.log_only)><motion_driver.norm_saturations:{saturation | <norm-saturation(saturation)>}; separator="\n">
+<motion_driver.axis_saturations:{saturation | <axis-saturation(saturation)>}; separator="\n"><endif>
 <({solver-assign-acceleration-input-<chain_solver.algorithm_name>})(solver, chain_solver, motion_driver)>
 >>
 
@@ -688,7 +688,7 @@ solver-execute-algorithm-IVK(solver, motion_driver) ::= <<
         robot.<solver.id>_state.q_cmd = robot.<solver.id>_state.q;
         robot.<solver.id>_state.q_cmd_seeded = true;
     }
-<if(solver.velocity_ik)><velocity-ik-solve(solver)><else>
+<if(chain_solver.velocity_ik)><velocity-ik-solve(solver, chain_solver)><else>
     robot.<solver.id>_state.jac_solver->JntToJac(robot.<solver.id>_state.q, robot.<solver.id>_state.jac);
     motion_spec::runtime::resolve_cartesian_acceleration(
         robot.<solver.id>_state.jac,
@@ -706,13 +706,13 @@ solver-execute-algorithm-IVK(solver, motion_driver) ::= <<
 // The constrained directions are orthonormal rows, so their values summed along them are the twist
 // that has those values there and zero on every direction no constraint drives. wdls weighs the
 // task by its stated weights on the constrained directions only, leaving the rest free.
-velocity-ik-solve(solver) ::= <<
+velocity-ik-solve(solver, chain_solver) ::= <<
     {
         const Eigen::Matrix\<double, 6, 1\> _velocity =
             robot.<solver.id>_state.spatial_directions.data * robot.<solver.id>_state.cartesian_velocity.data;
         const KDL::Twist _twist(
             KDL::Vector(_velocity(0), _velocity(1), _velocity(2)),
-            KDL::Vector(_velocity(3), _velocity(4), _velocity(5)));<if(velocity-ik-weighs-task.(solver.velocity_ik.method))>
+            KDL::Vector(_velocity(3), _velocity(4), _velocity(5)));<if(velocity-ik-weighs-task.(chain_solver.velocity_ik.method))>
         const Eigen::Matrix\<double, 6, 6\> _constrained =
             robot.<solver.id>_state.spatial_directions.data * robot.<solver.id>_state.spatial_directions.data.transpose();
         const Eigen::Matrix\<double, 6, 6\> _root_weights = robot.<solver.id>_state.task_weights.cwiseSqrt();
@@ -769,8 +769,8 @@ robot.<solver.id>_state.f_ext[<force.attached_to.segment> - 1] -= data.<force.fo
 >>
 
 solver-stage-output(solver, chain_solver) ::= <<
-<({<solver-stage-mode.(solver.command_mode)>})(solver, chain_solver)>
-<solver-log-joint-space-cmd(solver, chain_solver)>
+<if(!solver.log_only)><({<solver-stage-mode.(solver.command_mode)>})(solver, chain_solver)>
+<solver-log-joint-space-cmd(solver, chain_solver)><endif>
 >>
 
 solver-stage-mode ::= [

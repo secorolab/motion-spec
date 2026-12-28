@@ -13,11 +13,12 @@ from pathlib import Path
 
 import pytest
 
-from motion_spec.backends.device import DEVICES
+from motion_spec.backends.device import known_devices
 from motion_spec.generation.codegen import TEMPLATES, render_template
 from motion_spec.setup import find_stst
 
 TESTS = Path(__file__).resolve().parent
+PLUGINS = TESTS.parent / "src" / "motion_spec" / "plugins"
 ROBIF2B = TESTS.parents[2] / "install" / "robif2b" / "include"
 KDL = TESTS.parents[2] / "install" / "orocos_kdl"
 COMPILER = shutil.which("g++") or shutil.which("c++")
@@ -38,6 +39,7 @@ def run_fixture(fixture: str, build: Path, times: int = 1, flags: tuple[str, ...
             "-pthread",
             f"-I{build}",
             f"-I{TEMPLATES / 'backend' / 'robif2b'}",
+            *(f"-I{folder}" for folder in PLUGINS.iterdir()),
             f"-I{ROBIF2B}",
             str(TESTS / fixture),
             *flags,
@@ -87,7 +89,7 @@ def test_wheel_odometry_follows_the_driven_circle(tmp_path: Path) -> None:
 def test_a_device_keeps_its_promises_when_its_driver_fails(
     tmp_path: Path, fixture: str, kinds: list[str]
 ) -> None:
-    facts = {kind: DEVICES[kind].template_facts() for kind in kinds}
+    facts = {kind: known_devices()[kind].template_facts() for kind in kinds}
     payload = tmp_path / "ir.json"
     payload.write_text(
         json.dumps(

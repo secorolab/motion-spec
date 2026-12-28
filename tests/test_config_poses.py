@@ -12,7 +12,7 @@ from motion_spec_dsl.vocab import EXEC
 from rdf_utils.constraints import ConstraintViolation
 from rdflib import Dataset
 
-from motion_spec.backends.device import DEVICES
+from motion_spec.backends.device import known_devices
 from motion_spec.generation.codegen import CONFIG_CHECK, render_template
 from motion_spec.rdf_parser.deployment import (
     AGENT_HOME_KEY,
@@ -97,7 +97,7 @@ CONFIGURATION = {
     "config_check": {"home_key": AGENT_HOME_KEY, "pose_fields": list(CONFIG_POSE_FIELDS)},
 }
 ARM_ROBOT = {"id": "arm_solver", "runtime": {"owner": True}}
-DEVICE_KINDS = {kind: device.template_facts() for kind, device in DEVICES.items()}
+DEVICE_KINDS = {kind: device.template_facts() for kind, device in known_devices().items()}
 STST = find_stst()
 
 

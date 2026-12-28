@@ -18,7 +18,7 @@ from rdflib import URIRef
 from rdflib.namespace import PROV, RDF
 
 from motion_spec.backends import BACKENDS
-from motion_spec.backends.device import DEVICES
+from motion_spec.backends.device import known_devices
 from motion_spec.classes.base import published
 from motion_spec.classes.dynamics import JointQuantity
 from motion_spec.classes.geometry import Orientation, Position
@@ -432,19 +432,23 @@ def resources(
         }
 
     chain_devices = (device for robot in robots.serial_chains for device in robot.devices)
-    device_kinds = dict.fromkeys(device.kind for device in (*chain_devices, *base_devices))
+    bound = {
+        device.kind: known_devices()[device.kind] for device in (*chain_devices, *base_devices)
+    }
     sensor_kinds = {sensor.type for robot in robots.serial_chains for sensor in robot.sensors}
 
     section = {
         "by_kind": robots_by_kind,
         "driven": bool(robots_by_kind) or None,
         "by_id": robots.by_id,
-        "device_kinds": {kind: DEVICES[kind].template_facts() for kind in device_kinds} or None,
-        # one per driver: two kinds may share one
+        "device_kinds": {kind: device.template_facts() for kind, device in bound.items()} or None,
+        # one per header: two kinds may share one
         "devices": [
             device.template_facts()
-            for device in dict.fromkeys(DEVICES[kind] for kind in device_kinds)
+            for device in {device.header: device for device in bound.values()}.values()
         ]
+        or None,
+        "device_packages": list(dict.fromkeys(device.cmake_package for device in bound.values()))
         or None,
         "sensor_kinds": dict.fromkeys(sensor_kinds, True) or None,
         "world_observations": runtime.world_observations(robots.serial_chains),

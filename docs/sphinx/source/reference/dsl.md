@@ -244,16 +244,20 @@ Explained in [Controllers](../concepts/control.md#controllers).
 
 ## Solvers
 
-`NAME: serial-chain { agent: algorithm: [limits { torque: saturation { } }] }`
+`NAME: serial-chain { agent: algorithm: [limits { torque: saturation { } } | log-only] }`
 : Algorithms: `achd`, `rne`, `ipk`, `ivk [pinv|nso|wdls { ... }]`, `fpk`,
-  `fvk`.
+  `fvk`. `log-only`, on `achd`, `rne` and `ivk`: computed and logged beside the
+  solver commanding the arm. `achd`, `rne` and `ivk` need a controller in every
+  handler that lists them; `ipk`, `fpk` and `fvk` run without one.
 
 `NAME: mobile-platform { agent: algorithm: configuration: quantity: }`
 : Algorithms: `velocity-composition`, `velocity-distribution`,
-  `force-composition`, `force-distribution`.
+  `force-composition`, `force-distribution`. `force-distribution` needs a
+  controller in every handler that lists it.
 
 `NAME: command-forwarding { agent: }`
-: Forwards a command to a device.
+: Forwards a controller's command to a device, so it needs one in every handler
+  that lists it.
 
 Settings of the `ivk` methods
 : `pinv`: `singular-value-threshold`, `max-iterations`. `nso`: also `target`,

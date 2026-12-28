@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import collections
 
-from motion_spec_dsl.vocab import KC_OP, SENSORS
+from motion_spec_dsl.vocab import KC_OP, KC_STAT, SENSORS, SLV
 from rdf_utils.constraints import ConstraintViolation
 from rdf_utils.namespace import NS_MM_QUDT_QTY, NS_MM_QUDT_UNIT
 from rdf_utils.naming import get_valid_var_name
@@ -18,6 +18,7 @@ from rdflib.namespace import PROV
 from scene_dsl.rdf_parser.kinematics import body_of_frame
 
 from motion_spec.backends import BACKENDS
+from motion_spec.backends.device import known_devices
 from motion_spec.classes.bindings import JointSpaceChannel, WorldPort
 from motion_spec.classes.dynamics import JointQuantity
 from motion_spec.classes.geometry import (
@@ -34,12 +35,26 @@ from motion_spec.classes.solvers import AccelerationConstraint, CartesianForceSp
 from motion_spec.rdf_parser import quantities
 from motion_spec.rdf_parser.agents import model_name
 from motion_spec.rdf_parser.constraint_handler import SOLVER_FAMILIES
-from motion_spec.rdf_parser.devices import DEVICES
 from motion_spec.rdf_parser.model import identifier, local_name
 from motion_spec.rdf_parser.scene import scene_kinematics, segment_index
 
 # the owner of the world-model reads no solver makes
 WORLD_MODEL_OWNER = "world"
+
+# what an arm has to accept to be driven in each command mode
+COORDINATE_BY_COMMAND_MODE = {
+    "torque": KC_STAT.JointForceCoordinate,
+    "position": KC_STAT.JointPositionCoordinate,
+}
+
+# what every simulated arm measures
+SIMULATED_STATE = {KC_STAT.JointPositionCoordinate, KC_STAT.JointVelocityCoordinate}
+
+# the solvers of the equations of motion, which joint velocity enters
+DYNAMICS_FAMILIES = (
+    SOLVER_FAMILIES[SLV["AccelerationConstrainedHybridDynamicsAlgorithm"]],
+    SOLVER_FAMILIES[SLV["RecursiveNewtonEulerAlgorithm"]],
+)
 
 
 def runtime_data(model, serial_chains, control_period_ns: int, platform_uri) -> tuple[list, dict]:
@@ -327,8 +342,8 @@ def annotate_runtime(serial_chains, motions, world_index, root_by_segment) -> li
     Raises:
         ConstraintViolation: a joint output falls outside the chain with no gripper bound to report
             it, a frame is named that the solver's chain never reaches, a motion declares a
-            read-only solver on a runtime commanded elsewhere, or two solvers in one motion
-            command one runtime in different modes.
+            read-only solver on a runtime commanded elsewhere, two solvers in one motion command
+            one runtime, or a runtime is commanded in a mode its arm does not accept.
     """
     runtime_by_agent: dict[str, str] = {}
     keys_by_runtime: dict[str, dict] = {}
@@ -348,7 +363,7 @@ def annotate_runtime(serial_chains, motions, world_index, root_by_segment) -> li
     modes = collections.defaultdict(set)
     mode_by_driver = {}
     for solver in serial_chains:
-        if solver.algorithm.read_only:
+        if solver.algorithm.read_only or solver.log_only:
             continue
         for driver in solver.motion_drivers:
             joint_impedance = any(force.controller is not None for force in driver.joint_force)
@@ -461,8 +476,8 @@ def fold_solver_outputs(solver, found_modes: set) -> None:
     the world model, and where each joint sits on the chain.
 
     Raises:
-        ConstraintViolation: a twist is read through forward position kinematics, or a joint
-            output has no chain joint or gripper to report it.
+        ConstraintViolation: a twist is read through forward position kinematics, a joint output
+            has no chain joint or gripper to report it, or a device does not measure what is read.
     """
     solver.runtime.command_mode = (
         next(iter(found_modes)) if len(found_modes) == 1 else "position" if found_modes else None
@@ -476,11 +491,56 @@ def fold_solver_outputs(solver, found_modes: set) -> None:
         )
     if solver.devices:
         split_gripper_outputs(solver)
-    reported = DEVICES[solver.hardware.model].joint_state if solver.hardware.model else frozenset()
-    from_state = {"VelocityTwist", *reported}
+    refuse_unmeasured_reads(solver)
+    measured = known_devices()[solver.hardware.model].state if solver.hardware.model else ()
+    from_state = {"VelocityTwist", *(quantities.JOINT_QUANTITY_TYPES[term] for term in measured)}
     solver.state_output = [out for out in solver.output if out.type in from_state]
     solver.world_output = [out for out in solver.output if out.type not in from_state]
     index_chain_joints(solver)
+
+
+def refuse_unmeasured_reads(solver) -> None:
+    """Refuse a value SOLVER reads that the device bound for it does not measure: the driver never
+    writes it, so the program would run on its initial zero. Every solver reads the position of
+    its joints; their velocity only dynamics, damping, twists and wrench estimates.
+
+    Raises:
+        ConstraintViolation: the arm's device does not measure a joint coordinate that is read, or
+            a force/torque sensor's device reports no wrench.
+    """
+    if arm := solver.hardware.model:
+        reads = [(f"solver '{solver.id}'", KC_STAT.JointPositionCoordinate)]
+        if solver.algorithm in DYNAMICS_FAMILIES:
+            reads.append((f"solver '{solver.id}'", KC_STAT.JointVelocityCoordinate))
+        for driver in solver.motion_drivers:
+            for force in driver.joint_force:
+                if force.controller is not None and force.controller.damping:
+                    reads.append(
+                        (f"the damping of '{force.controller.id}'", KC_STAT.JointVelocityCoordinate)
+                    )
+        for out in solver.output:
+            if isinstance(out, VelocityTwist):
+                reads.append((f"twist '{out.id}'", KC_STAT.JointVelocityCoordinate))
+            elif isinstance(out, Wrench) and out.estimator is not None:
+                reads.append((f"wrench estimate '{out.id}'", KC_STAT.JointVelocityCoordinate))
+                reads.append((f"wrench estimate '{out.id}'", KC_STAT.JointForceCoordinate))
+            elif out.type == "JointForce":
+                reads.append((f"joint-force '{out.id}'", KC_STAT.JointForceCoordinate))
+        for reader, coordinate in reads:
+            if coordinate not in known_devices()[arm].state:
+                keyword = KEYWORD_BY_JOINT_OUTPUT[quantities.JOINT_QUANTITY_TYPES[coordinate]]
+                raise ConstraintViolation(
+                    "solver",
+                    f"{reader} needs the arm's {keyword}, which its device '{arm}' does not "
+                    "measure",
+                )
+    for device in solver.devices:
+        if device.realizes == str(SENSORS.ForceTorqueSensor) and not device.wrench:
+            raise ConstraintViolation(
+                "solver",
+                f"force/torque sensor '{device.config_key}' is realized by '{device.kind}', which "
+                "reports no wrench",
+            )
 
 
 def split_gripper_outputs(solver) -> None:
@@ -491,7 +551,7 @@ def split_gripper_outputs(solver) -> None:
             has no gripper device to report it.
     """
     chain_joints = {joint.iri for joint in solver.chain.joints}
-    grippers = [device for device in solver.devices if DEVICES[device.kind].gripper]
+    grippers = [device for device in solver.devices if known_devices()[device.kind].gripper]
     outputs, gripper_outputs = [], []
     for out in solver.output:
         joint = str(out.joint_name) if isinstance(out, JointQuantity) else ""
@@ -523,22 +583,34 @@ def bind_motion_runtimes(motion, by_id: dict, mode_by_driver: dict, commanding: 
     """Bind MOTION's solver copies and forwarded commands to their canonical solver's runtime.
 
     Raises:
-        ConstraintViolation: the motion commands one runtime in two modes, or only reads a
-            runtime another motion commands.
+        ConstraintViolation: two of the motion's solvers command one runtime, one commands it in a
+            mode its arm does not accept, or one only reads a runtime another motion commands.
     """
-    mode_by_runtime = {}
+    commander_by_runtime = {}
     for solver in motion.serial_chain_solvers:
         canonical = by_id[solver.id]
         solver.command_mode = mode_by_driver.get(solver.motion_driver.id)
-        held = mode_by_runtime.get(canonical.runtime.id)
-        if held and solver.command_mode and held != solver.command_mode:
-            raise ConstraintViolation(
-                "solver",
-                f"motion '{motion.id}' commands arm '{canonical.runtime.id}' with both "
-                f"{held} and {solver.command_mode}; an arm takes one mode at a time",
-            )
         if solver.command_mode:
-            mode_by_runtime[canonical.runtime.id] = solver.command_mode
+            commander = commander_by_runtime.setdefault(canonical.runtime.id, solver)
+            if commander is not solver:
+                raise ConstraintViolation(
+                    "solver",
+                    f"motion '{motion.id}' commands one arm through '{commander.id}' "
+                    f"({commander.command_mode}) and '{solver.id}' ({solver.command_mode}); each "
+                    "sets the whole command, so only the last would act -- route the "
+                    "controllers through one solver",
+                )
+            arm = canonical.hardware.model
+            if (
+                arm
+                and COORDINATE_BY_COMMAND_MODE[solver.command_mode]
+                not in known_devices()[arm].command
+            ):
+                raise ConstraintViolation(
+                    "solver",
+                    f"motion '{motion.id}' commands arm '{canonical.runtime.id}' with "
+                    f"{solver.command_mode}, which its device '{arm}' does not accept",
+                )
         solver.output = canonical.output
         solver.gripper_joint_outputs = [
             out for device in canonical.devices for out in device.joint_outputs
@@ -637,18 +709,29 @@ def index_chain_joints(solver) -> None:
 JOINT_SPACE_CHANNELS = (
     JointSpaceChannel("q", "port", NS_MM_QUDT_QTY["Angle"], NS_MM_QUDT_UNIT["RAD"]),
     JointSpaceChannel(
-        "qd", "port", NS_MM_QUDT_QTY["AngularVelocity"], NS_MM_QUDT_UNIT["RAD-PER-SEC"]
+        "qd",
+        "port",
+        NS_MM_QUDT_QTY["AngularVelocity"],
+        NS_MM_QUDT_UNIT["RAD-PER-SEC"],
+        measures=KC_STAT.JointVelocityCoordinate,
     ),
     JointSpaceChannel(
         "qdd", "solver", NS_MM_QUDT_QTY["AngularAcceleration"], NS_MM_QUDT_UNIT["RAD-PER-SEC2"]
     ),
     JointSpaceChannel("tau_ctrl", "solver", NS_MM_QUDT_QTY["Torque"], NS_MM_QUDT_UNIT["N-M"]),
     JointSpaceChannel(
-        "tau_msr", "sensor", NS_MM_QUDT_QTY["Torque"], NS_MM_QUDT_UNIT["N-M"], measured_torque=True
+        "tau_msr",
+        "sensor",
+        NS_MM_QUDT_QTY["Torque"],
+        NS_MM_QUDT_UNIT["N-M"],
+        measures=KC_STAT.JointForceCoordinate,
     ),
 )
 JOINT_SPACE_COMMAND_CHANNEL = JointSpaceChannel(
     "tau_cmd", "saturation", NS_MM_QUDT_QTY["Torque"], NS_MM_QUDT_UNIT["N-M"]
+)
+RESOLVED_VELOCITY_CHANNEL = JointSpaceChannel(
+    "qd_des", "solver", NS_MM_QUDT_QTY["AngularVelocity"], NS_MM_QUDT_UNIT["RAD-PER-SEC"]
 )
 
 
@@ -659,7 +742,8 @@ def add_joint_space_mirrors(model, robots, motions, algorithm_data: list) -> Non
     Keyed by runtime, not by solver: these are the arm's ports, and the command port is
     last-writer-wins, so a runtime-keyed value holds what the port received even when several
     solvers on one runtime run in the same tick. Keying by solver would multiply the values by the
-    number of motions to hold the same ports.
+    number of motions to hold the same ports. A log-only solver writes no port, so what it computes
+    is keyed by solver, as is the joint velocity of the IVK solver it is compared with.
     """
     copies_by_id: dict[str, list] = {}
     for motion in motions:
@@ -672,13 +756,80 @@ def add_joint_space_mirrors(model, robots, motions, algorithm_data: list) -> Non
 
     present = {item.id for item in algorithm_data}
     for runtime_id, solvers in by_runtime.items():
+        commanding = [solver for solver in solvers if not solver.log_only]
         samples, command_ids = mirror_runtime(
-            model, runtime_id, solvers, algorithm_data, present
+            model, runtime_id, commanding, algorithm_data, present
         )
+        compared_handlers = {
+            driver.handler
+            for solver in solvers
+            if solver.log_only
+            for driver in solver.motion_drivers
+        }
         for solver in solvers:
+            channels = ()
+            if solver.algorithm.driver_field == "cartesian_velocity":
+                if any(driver.handler in compared_handlers for driver in solver.motion_drivers):
+                    channels = (RESOLVED_VELOCITY_CHANNEL,)
+            elif solver.log_only:
+                channels = tuple(c for c in JOINT_SPACE_CHANNELS if c.writer == "solver")
+            own = mirror_channels(
+                model, solver.id, solver, channels, {"solver": solver.id}, algorithm_data, present
+            )
             for target in (solver, *copies_by_id.get(solver.id, ())):
-                target.joint_space_samples = samples
+                target.joint_space_samples = own if solver.log_only else samples + own
                 target.joint_space_cmd_samples = command_ids if solver.torque_saturation else []
+
+
+def mirror_channels(
+    model, owner_id: str, solver, channels: tuple, writer_id: dict, algorithm_data: list, present: set
+) -> list[dict]:
+    """Mirror CHANNELS per joint of SOLVER's chain into ALGORITHM_DATA under OWNER_ID, minting each
+    id into PRESENT.
+
+    Returns:
+        one `{id, channel, index}` sample per channel and joint, channel by channel
+
+    Raises:
+        RuntimeError: the owner has no IRI, or a minted id collides with an existing D-block.
+    """
+    parent = model.iri_of(owner_id) or model.iri_of(solver.id)
+    if parent is None:
+        raise RuntimeError(f"joint-space mirror: '{owner_id}' has no IRI to derive from")
+    joints = [f"{solver.runtime.prefix}{joint.name}" for joint in solver.chain.joints]
+    ids_by_channel: dict[str, list] = {channel.name: [] for channel in channels}
+    for joint in joints:
+        for channel in channels:
+            member_id = f"{owner_id}_{channel.name}_{identifier(joint)}"
+            if member_id in present:
+                raise RuntimeError(
+                    f"joint-space mirror: id '{member_id}' collides with an existing D-block"
+                )
+            present.add(member_id)
+            algorithm_data.append(
+                DataValue(
+                    id=member_id,
+                    type="Quantity",
+                    role="joint_space",
+                    writer={"kind": channel.writer, "id": writer_id[channel.writer]},
+                    quantity_kind=QuantityKind(
+                        identifier(local_name(channel.quantity_kind)), str(channel.quantity_kind)
+                    ),
+                    unit=Unit(identifier(local_name(channel.unit)), str(channel.unit)),
+                    runtime=solver.runtime.id,
+                    channel=channel.name,
+                    joint=joint,
+                )
+            )
+            model.register_derived(
+                member_id, parent, f"{channel.name}-{identifier(joint)}", PROV.wasDerivedFrom
+            )
+            ids_by_channel[channel.name].append(member_id)
+    return [
+        {"id": member_id, "channel": channel.name, "index": index}
+        for channel in channels
+        for index, member_id in enumerate(ids_by_channel[channel.name])
+    ]
 
 
 def mirror_runtime(
@@ -701,14 +852,12 @@ def mirror_runtime(
             "ids are compile-time names, so a wrong joint count mislabels every channel"
         )
     saturations = {solver.torque_saturation.id for solver in solvers if solver.torque_saturation}
+    arm = solvers[0].hardware.model
+    measured = known_devices()[arm].state if arm else SIMULATED_STATE
     available = tuple(
         channel
         for channel in JOINT_SPACE_CHANNELS
-        if not channel.measured_torque
-        or (
-            bool(solvers[0].hardware.model)
-            and "JointForce" in DEVICES[solvers[0].hardware.model].joint_state
-        )
+        if channel.measures is None or channel.measures in measured
     )
     channels = available + ((JOINT_SPACE_COMMAND_CHANNEL,) if saturations else ())
     writer_id = {
@@ -717,45 +866,11 @@ def mirror_runtime(
         "solver": solvers[0].id if len(solvers) == 1 else None,
         "saturation": next(iter(saturations)) if len(saturations) == 1 else None,
     }
-    parent = model.iri_of(runtime_id) or model.iri_of(solvers[0].id)
-    if parent is None:
-        raise RuntimeError(f"joint-space mirror: runtime '{runtime_id}' has no IRI to derive from")
-
-    ids_by_channel: dict[str, list] = {channel.name: [] for channel in channels}
-    for index, joint in enumerate(joints):
-        for channel in channels:
-            member_id = f"{runtime_id}_{channel.name}_{identifier(joint)}"
-            if member_id in present:
-                raise RuntimeError(
-                    f"joint-space mirror: id '{member_id}' collides with an existing D-block"
-                )
-            present.add(member_id)
-            algorithm_data.append(
-                DataValue(
-                    id=member_id,
-                    type="Quantity",
-                    role="joint_space",
-                    writer={"kind": channel.writer, "id": writer_id[channel.writer]},
-                    quantity_kind=QuantityKind(
-                        identifier(local_name(channel.quantity_kind)), str(channel.quantity_kind)
-                    ),
-                    unit=Unit(identifier(local_name(channel.unit)), str(channel.unit)),
-                    runtime=runtime_id,
-                    channel=channel.name,
-                    joint=joint,
-                )
-            )
-            model.register_derived(
-                member_id, parent, f"{channel.name}-{identifier(joint)}", PROV.wasDerivedFrom
-            )
-            ids_by_channel[channel.name].append({"id": member_id, "index": index})
-
-    samples = [
-        {"id": entry["id"], "channel": channel.name, "index": entry["index"]}
-        for channel in available
-        for entry in ids_by_channel[channel.name]
-    ]
-    return samples, ids_by_channel.get(JOINT_SPACE_COMMAND_CHANNEL.name, [])
+    samples = mirror_channels(
+        model, runtime_id, solvers[0], channels, writer_id, algorithm_data, present
+    )
+    split = len(available) * len(joints)
+    return samples[:split], samples[split:]
 
 
 def kinematic_reads(carrier) -> tuple[tuple[object, bool], ...]:

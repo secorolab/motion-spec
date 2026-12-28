@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from motion_spec.backends import BACKEND_BY_TARGET, BACKENDS
+from motion_spec.backends.device import known_devices
 from motion_spec.setup import BUILD_TYPE
 
 PROFILE_IMPORTS = {
@@ -560,7 +561,8 @@ def ros_checks(profile: str, checks: list[HealthCheck], targets, env, on_progres
 
 
 def build_checks(profile: str, checks: list[HealthCheck], targets, env, on_progress) -> None:
-    """The compilers and CMake packages every build needs, then those of each of TARGETS."""
+    """The compilers and CMake packages every build needs, then those of each of TARGETS and, on
+    hardware, of every installed device."""
     for executable in ("cmake", "c++"):
         on_progress(len(checks), executable)
         path = which(executable, env)
@@ -594,6 +596,34 @@ def build_checks(profile: str, checks: list[HealthCheck], targets, env, on_progr
             )
         if backend.build_checks is not None:
             backend.build_checks(checks, env, on_progress)
+        if backend.world.simulated:
+            continue
+        try:
+            devices = known_devices()
+        except RuntimeError as problem:
+            checks.append(
+                HealthCheck(
+                    f"build[{target}]", "devices", "Python packages", None, False, str(problem)
+                )
+            )
+            continue
+        kinds_by_package = {}
+        for kind, device in devices.items():
+            if device.cmake_package not in backend.build_packages:
+                kinds_by_package.setdefault(device.cmake_package, []).append(kind)
+        for name, kinds in kinds_by_package.items():
+            on_progress(len(checks), name)
+            path = cmake_package_path(name, env=env)
+            checks.append(
+                HealthCheck(
+                    f"build[{target}]",
+                    name,
+                    f"CMake package, for {', '.join(kinds)}",
+                    path,
+                    path is not None,
+                    remedy(name),
+                )
+            )
 
 
 def runtime_checks(profile: str, checks: list[HealthCheck], targets, env, on_progress) -> None:

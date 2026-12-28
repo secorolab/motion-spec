@@ -63,8 +63,7 @@ Folders follow the IR sections.
 | `communication/` | `ros.stg` | `ros_header`: the ROS node, executor, publishers, per-cycle tick, shutdown |
 | `backend/mj_kdl/` | `main.stg` | root: imports `robot.stg`, then the entry groups |
 | | `robot.stg` | MuJoCo+KDL robot, camera, simulated mobile base |
-| `backend/robif2b/` | `main.stg` | root: imports `robot.stg`, `kelo.stg`, then the entry groups |
+| `backend/robif2b/` | `main.stg` | root: imports `robot.stg`, then the entry groups |
 | | `robot.stg` | robif2b robot; imports `devices.stg` |
-| | `devices.stg` | a chain's devices: their names and calls |
-| | `kelo.stg` | the KELO drives of a mobile base: their name and calls |
-| | `*.hpp` | what each device does; copied beside the generated code |
+| | `devices.stg` | every device, whichever it is: its name, members and calls |
+| | `wheel_odometry.hpp` | the pose of a mobile base from its wheels; copied beside the generated code, as each device's own header is |

@@ -1,15 +1,14 @@
 # SPDX-License-Identifier: MPL-2.0
 # SPDX-FileCopyrightText: 2026 SECORO AG (secoro.uni-bremen.de)
 """The runtimes a generated program drives. The shared readers ask whether a backend simulates
-the world and which devices it drives, never its name; what a measurement comes from is the bound
-device's fact, or the simulator's."""
+the world, never its name; what a measurement comes from is the bound device's fact, or the
+simulator's."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from motion_spec.backends.device import DEVICES
 from motion_spec.backends.mj_kdl import (
     MujocoWorld,
     mj_kdl_build_checks,
@@ -26,7 +25,6 @@ class Backend:
 
     Parameters:
         world: the world its program runs in
-        devices: the device kinds it has drivers for; None for a simulator, which drives none
         tree_entity_is_root: a tree mapping's entity is what its model names the tree's root
             body, so the root is known by it
         extra_renders: the further (template, file) pairs its program is generated with
@@ -43,7 +41,6 @@ class Backend:
 
     name: str
     world: World
-    devices: frozenset | None
     tree_entity_is_root: bool
     extra_renders: tuple
     runtime_package: str
@@ -59,7 +56,6 @@ BACKENDS = {
     "mj_kdl": Backend(
         name="mj_kdl",
         world=MujocoWorld(),
-        devices=None,
         tree_entity_is_root=True,
         extra_renders=(),
         runtime_package="mj_kdl_wrapper",
@@ -73,7 +69,6 @@ BACKENDS = {
     "robif2b": Backend(
         name="robif2b",
         world=HardwareWorld(),
-        devices=frozenset(DEVICES),
         tree_entity_is_root=False,
         extra_renders=(("config_check", CONFIG_CHECK),),
         runtime_package="robif2b",

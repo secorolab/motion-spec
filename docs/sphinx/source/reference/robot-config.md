@@ -164,8 +164,8 @@ reading in time, ends the start.
 A device section on hardware must not contain `home`: a real arm starts where
 it is.
 
-A device's keys, defaults and limits are its config dataclass in
-`backends/device.py`; `bias_samples` and `bias_max_drift` are read by
+A device's keys, defaults and limits are its config dataclass, for the shipped
+devices in `plugins/`; `bias_samples` and `bias_max_drift` are read by
 `templates/entry/build.stg`, in simulation too. The other keys are read by
 `rdf_parser/deployment.py`, `templates/entry/build.stg` and
 `templates/entry/config_check.stg`.

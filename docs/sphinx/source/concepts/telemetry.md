@@ -80,7 +80,8 @@ shortened:
 `quantities`
 : Every scalar the active motion wrote in this cycle, by name: joint positions
   (`_q_`), velocities (`_qd_`), accelerations (`_qdd_`), torques (`_tau_ctrl_`,
-  `_tau_cmd_`), controller errors and integrals, the clock.
+  `_tau_cmd_`), controller errors and integrals, the clock. A `log-only` solver's
+  results are under its own name.
 
 `poses`, `twists`, `wrenches`
 : Spatial quantities: position and quaternion, linear and angular velocity,

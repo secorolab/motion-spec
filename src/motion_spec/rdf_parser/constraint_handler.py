@@ -645,6 +645,29 @@ def check_handler_domains(model, handler, plans: tuple, algorithms: dict) -> Non
         )
 
 
+def input_controllers(graph, solver: URIRef) -> set:
+    """The controllers a solver's constraint and force specifications derive from."""
+    specifications = (
+        SLV["acceleration-constraint"] | SLV["joint-force"] | SLV["cartesian-force"]
+    )
+    return {
+        source
+        for source in graph.objects(
+            solver, SLV["motion-drivers"] / specifications / PROV.wasDerivedFrom
+        )
+        if (source, CSTR_HDL_EXT.solver, None) in graph
+    }
+
+
+def is_log_only(graph, solver: URIRef) -> bool:
+    """Whether a solver is computed and logged but commands nothing: its inputs come from
+    controllers, and every one of them is routed to another solver."""
+    controllers = input_controllers(graph, solver)
+    return bool(controllers) and not any(
+        (controller, CSTR_HDL_EXT.solver, solver) in graph for controller in controllers
+    )
+
+
 def solver_derivation_context(model) -> SolverDerivationContext:
     """Resolve controller ownership and command shape, before any solver node is generated.
 
@@ -722,6 +745,10 @@ def solver_derivation_context(model) -> SolverDerivationContext:
             plans.append(plan)
             by_solver[solver].append(plan)
         by_handler[handler] = tuple(plans)
+        for solver in graph.objects(handler, CSTR_HDL_EXT["runs-solver"]):
+            if is_log_only(graph, solver):
+                controllers = input_controllers(graph, solver)
+                by_solver[solver] = [plan for plan in plans if plan.controller in controllers]
 
     solver_nodes = set(by_solver) | set(graph.subjects(RDF.type, SLV.SolverWithInputAndOutput))
     algorithms = {solver: solver_algorithm(model, solver) for solver in solver_nodes}

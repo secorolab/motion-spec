@@ -32,10 +32,6 @@ fields:
 `world`
 : An instance of its `World`.
 
-`devices`
-: The device kinds a model may bind with `realized by`. `None` for a
-  simulation.
-
 `extra_renders`
 : Output files only this backend renders (`check_config.py` for `robif2b`).
 
@@ -93,18 +89,69 @@ a rule both define is one a new backend must define too.
 The health targets and the dashboard's target list are derived from the
 registry.
 
-## 5. New device kinds
+## 5. New devices
 
-A new kind of device touches more than the registry:
+A device comes from any installed Python package, without a change in
+motion-spec. It is one Python class and one C++ header. The devices motion-spec
+ships are added the same way.
 
-- `rdf_parser/devices.py`, which holds the name a model binds it by, and knows
-  which kinds hold a gripper or drive a mobile base and what joint state each
-  provides;
-- `backends/device.py`, which names its CMake target and its header, and holds
-  the keys of its section in the robot configuration;
-- its header under `templates/backend/robif2b/`: one class with `configure`,
-  `activate`, `exchange`, `deactivate` and `cleanup`;
-- `templates/backend/robif2b/devices.stg`, which names it in the program.
+Name the class in the package's `pyproject.toml`. The key is what a model binds
+it by, `realized by AcmeArm`:
+
+```toml
+[project.entry-points."motion_spec.devices"]
+AcmeArm = "acme_motion_spec:AcmeArm"
+```
+
+The class subclasses `Device` of `backends/device.py`, which describes each
+attribute:
+
+```python
+class AcmeArm(Device):
+    cpp_class = "acme::Arm"
+    header = Path(__file__).parent / "acme_arm.hpp"
+    cmake_package = "acme_driver"
+    cmake = "acme_driver::acme_driver"
+    config = AcmeArmConfig
+    state = frozenset({KC_STAT.JointPositionCoordinate, KC_STAT.JointVelocityCoordinate})
+    command = frozenset({KC_STAT.JointPositionCoordinate})
+```
+
+`config` is a dataclass of `str`, `int`, `float` and `list[int]` fields, the keys
+of the device's section in the robot configuration. The header finds it as
+`motion_spec::config::AcmeArmConfig` in `robot_config.hpp`.
+
+The C++ class is built with the control period in seconds. Every one has:
+
+- `name`, a `std::string`, and `config`;
+- `configure`, `activate` and `exchange`, which return whether they succeeded;
+- `deactivate` and `cleanup`.
+
+What else it has depends on what it is:
+
+An arm
+: `pos_msr`, `vel_msr`, `eff_msr`, `pos_cmd` and `eff_cmd`, one value per joint,
+  and `ctrl_mode` of its type `Mode`, with the constants `kTorque` and
+  `kPosition`. All of them exist even where `state` or `command` leaves one out.
+  The measured torque has the sign of the command. A model is refused when it
+  reads or commands what `state` or `command` leaves out. Every program reads
+  position. Velocity is read by `achd`, `rne`, a damped joint impedance, a
+  velocity twist and an estimated wrench.
+
+A gripper, `gripper = True`
+: `gripper_pos_rad`, `gripper_vel_rads` and `gripper_cmd_rad`.
+
+A force/torque sensor, `wrench = True`
+: `force`, `moment`, `seq` and `valid`.
+
+A mobile base, `mobile_base = True`
+: A template on the number of drives with `pvt_pos`, `whl_vel`, `trq` and
+  `brake`.
+
+`plugins/` holds the devices motion-spec ships, one folder each with its class
+and its header: `kinova_gen3`, `robotiq_2f85`, `robotiq_ft300s` and
+`kelo_drive` are one example of each. After changing the entry points of a
+package, install it again.
 
 ## Check your work
 

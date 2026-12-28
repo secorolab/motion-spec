@@ -196,7 +196,7 @@ def generate_model(
     from scene_dsl import gens as scene_gens
 
     from motion_spec.backends import BACKENDS
-    from motion_spec.backends.device import DEVICES
+    from motion_spec.backends.device import known_devices
     from motion_spec.classes.base import published
     from motion_spec.generation.artifacts import IR_FILE
     from motion_spec.generation.codegen import TEMPLATES, generate_code, write_payload
@@ -344,9 +344,17 @@ def generate_model(
             renders,
             header_record,
         )
-        devices = [DEVICES[kind] for kind in ir["resources"]["device_kinds"] or {}]
-        for header in {h for d in devices for h in (d.header, *d.shared_headers)}:
-            written_code.append(Path(shutil.copy(TEMPLATES / header, headers / header.name)))
+        devices = [known_devices()[kind] for kind in ir["resources"]["device_kinds"] or {}]
+        device_headers = {h for d in devices for h in (d.header, *d.shared_headers)}
+        if any(device.mobile_base for device in devices):
+            device_headers.add(TEMPLATES / "backend" / "robif2b" / "wheel_odometry.hpp")
+        for header in device_headers:
+            target = headers / header.name
+            if target in written_code:
+                raise RuntimeError(
+                    f"device header {header} has the name of another file of the program"
+                )
+            written_code.append(Path(shutil.copy(header, target)))
         log.debug("wrote %s", header_file)
         for path in written_code:
             log.debug("wrote %s", path)

@@ -12,7 +12,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 find_package(Eigen3 REQUIRED)
 find_package(orocos_kdl REQUIRED CONFIG)
 find_package(coord2b REQUIRED)
-<cmake-find()>
+<cmake-find(resources)>
 find_package(tomlplusplus REQUIRED CONFIG)
 find_package(Threads REQUIRED)
 <if(resources.by_kind.mobile_base)>

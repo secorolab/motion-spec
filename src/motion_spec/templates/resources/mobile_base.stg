@@ -4,8 +4,8 @@
 //
 // None of this is backend-specific. A backend supplies only the two ends -- filling the measured
 // pivot angles and hub rates, and draining the commanded hub torques -- as `base-read` and
-// `base-write`. The KELO drive over EtherCAT states them in backend/robif2b/kelo.stg, the
-// MuJoCo simulation in backend/mj_kdl/robot.stg.
+// `base-write`. A real base states them in backend/robif2b/devices.stg, the MuJoCo simulation
+// in backend/mj_kdl/robot.stg.
 //
 // The platform's geometry (where each pivot stands, how far apart the axles are, how far the
 // axle trails the pivot) comes from the scene's kinematic tree through the IR, so the deployment

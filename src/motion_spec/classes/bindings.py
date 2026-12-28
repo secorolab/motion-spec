@@ -135,12 +135,15 @@ class DeviceBinding:
 
     `realizes` is what the model has it realize: "arm" for the chain's own agent, "tool" for
     another agent mounted on the chain, "base" for a mobile base, or a sensor's metamodel class
-    IRI.
+    IRI. `cpp_class`, `gripper` and `wrench` are its `Device`'s, which the templates declare it by.
     """
 
     kind: str
     config_key: str
     realizes: str
+    cpp_class: str = ""
+    gripper: bool = False
+    wrench: bool = False
     drives: str = ""
     required_by_motion: list[int] = field(default_factory=list)
     health_index: int | None = None
@@ -152,12 +155,12 @@ class JointSpaceChannel:
     """One joint-space signal a runtime mirrors into the frame log.
 
     Declared in one place so the writer and the template's mirror expression cannot drift. All
-    chain joints are revolute, so a position is an angle. A `measured_torque` signal is carried
-    only by a backend whose joints measure their torque.
+    chain joints are revolute, so a position is an angle. A signal that `measures` a joint
+    coordinate is carried only where the arm measures it.
     """
 
     name: str
     writer: str
     quantity_kind: URIRef
     unit: URIRef
-    measured_torque: bool = False
+    measures: URIRef | None = None

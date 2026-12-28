@@ -53,7 +53,7 @@ robot_header(configuration, resources, composition, computation, coordination, c
 <robot-driver-include(first(resources.by_kind.serial_chain), resources)>
 <endif>
 <if(resources.by_kind.mobile_base)>
-<mobile-base-driver-include()>
+<mobile-base-driver-include(resources)>
 <endif>
 <if(resources.driven)>
 <app-chain-includes(resources.driven, resources, communication.ros, composition.scene.cameras)>
@@ -84,7 +84,7 @@ struct manipulator_robot {
 struct world_ports {
     const double *position = nullptr;
     const double *velocity = nullptr;
-    const double *effort = nullptr;
+    const double *effort = nullptr;  // in the sign of effort_cmd
     double *effort_cmd = nullptr;
     double *position_cmd = nullptr;
 };
@@ -281,7 +281,7 @@ chain-port-wiring(solver) ::= <<
 // One array per runtime, not per solver record: the solvers sharing a chain read one set of ports.
 chain-port-member(solver) ::= <<
 <if(solver.runtime.owner)>    world_ports ports_<solver.runtime.id>[<length(solver.chain.joints)>];
-    <runtime-ctrl-mode-type()> *ctrl_mode_<solver.runtime.id> = nullptr;
+    <runtime-ctrl-mode-type(solver)> *ctrl_mode_<solver.runtime.id> = nullptr;
 <endif>
 >>
 

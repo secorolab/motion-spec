@@ -104,6 +104,7 @@ class MotionSolverSlice:
     output: list
     motion_driver: MotionDrivers
     read_only: bool = False
+    log_only: bool = False
     command_mode: str | None = None
     gripper_joint_outputs: list = field(default_factory=list)
     joint_space_samples: list = field(default_factory=list)

@@ -25,10 +25,15 @@ public:
     std::string name;  // its section of the robot config
     config::KinovaConfig config;
 
-    enum robif2b_ctrl_mode ctrl_mode = ROBIF2B_CTRL_MODE_FORCE;
+    // The driver's update switches every actuator when ctrl_mode changes.
+    using Mode = enum robif2b_ctrl_mode;
+    static constexpr Mode kTorque = ROBIF2B_CTRL_MODE_FORCE;
+    static constexpr Mode kPosition = ROBIF2B_CTRL_MODE_POSITION;
+
+    Mode ctrl_mode = kTorque;
     double pos_msr[kJoints] = {0.0};
     double vel_msr[kJoints] = {0.0};
-    double eff_msr[kJoints] = {0.0};
+    double eff_msr[kJoints] = {0.0};  // in the sign of eff_cmd
     double pos_cmd[kJoints] = {0.0};
     double eff_cmd[kJoints] = {0.0};
 
@@ -38,12 +43,13 @@ public:
     double gripper_cmd_rad = 0.0;
 
     // The driver reads PERIOD_S on every update, so it must outlive the device.
-    KinovaGen3(const double &period_s, bool has_gripper) : has_gripper_(has_gripper) {
+    explicit KinovaGen3(const double &period_s, bool has_gripper = false)
+        : has_gripper_(has_gripper) {
         arm_.cycle_time = &period_s;
         arm_.ctrl_mode = &ctrl_mode;
         arm_.jnt_pos_msr = pos_msr;
         arm_.jnt_vel_msr = vel_msr;
-        arm_.jnt_trq_msr = eff_msr;
+        arm_.jnt_trq_msr = trq_msr_;
         arm_.act_cur_msr = cur_msr_;
         arm_.imu_ang_vel_msr = imu_ang_vel_msr_;
         arm_.imu_lin_acc_msr = imu_lin_acc_msr_;
@@ -78,6 +84,7 @@ public:
         arm_.conf.connection_timeout = config.connection_timeout_ms;
         robif2b_kinova_gen3_configure(&arm_);
         connected_ = succeeded("connect");
+        if (connected_) read_torque();
         return connected_;
     }
 
@@ -97,6 +104,7 @@ public:
     bool exchange() {
         robif2b_kinova_gen3_update(&arm_);
         if (!succeeded("exchange a cycle")) return false;
+        read_torque();
         if (!has_gripper_) return true;
         gripper_pos_cmd_ =
             static_cast<float>(100.0 * gripper_2f85::closed_fraction(gripper_cmd_rad));
@@ -126,6 +134,12 @@ public:
     }
 
 private:
+    // Kortex feedback torque has the opposite sign to the command it answers.
+    void read_torque() {
+        std::transform(std::begin(trq_msr_), std::end(trq_msr_), std::begin(eff_msr),
+                       [](double torque) { return -torque; });
+    }
+
     bool activate_gripper() {
         gripper_vel_cmd_ = static_cast<float>(config.gripper_speed_pct);
         gripper_frc_cmd_ = static_cast<float>(config.gripper_force_pct);
@@ -185,6 +199,7 @@ private:
 
     bool success_ = false;
     enum robif2b_kinova_gen3_error error_ = ROBIF2B_KINOVA_NO_ERROR;
+    double trq_msr_[kJoints] = {0.0};
     double cur_msr_[kJoints] = {0.0};
     double vel_cmd_[kJoints] = {0.0};
     double cur_cmd_[kJoints] = {0.0};
@@ -209,6 +224,11 @@ private:
     std::vector<GripperReading> readings_;
     std::size_t next_reading_ = 0;
     bool window_full_ = false;
+};
+
+class KinovaGen3With2F85 : public KinovaGen3 {
+public:
+    explicit KinovaGen3With2F85(const double &period_s) : KinovaGen3(period_s, true) {}
 };
 
 }  // namespace motion_spec::devices

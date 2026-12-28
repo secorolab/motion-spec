@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MPL-2.0
-// The robif2b hardware: the KinovaGen3 robot, the devices bound on it, and its CMake.
+// The robif2b hardware: the arms, the devices bound on them, and its CMake.
 
 import "devices.stg"
 
 backend-name() ::= "robif2b"
 
 cmake-languages() ::= "C CXX"
-cmake-find() ::= "find_package(robif2b REQUIRED CONFIG)"
+cmake-find(resources) ::= <<
+<resources.device_packages:{package | find_package(<package> REQUIRED CONFIG)}; separator="\n">
+>>
 cmake-link(resources) ::= <<
 <resources.devices:{device |     <device.cmake>}; separator="\n">
 >>
@@ -59,10 +61,6 @@ solver-run-finalize(solver, motion_driver) ::= <<
 <endif>
 >>
 
-// Kortex actuator feedback torque carries the opposite sign to the command it answers.
-estimator-tau(solver) ::= "-*robot.ports_<solver.runtime.id>[i].effort"
-joint-effort(solver, index) ::= "-*robot.ports_<solver.runtime.id>[<index>].effort"
-
 // What each driven chain's runtime holds for the run: its devices.
 backend-io-members(resources, scene, ros) ::= <<
 <resources.by_kind.serial_chain:{solver | <if(solver.runtime.owner)><robot-io-members(solver)><endif>}; separator="">
@@ -77,8 +75,12 @@ robot-io-members(solver) ::= <<
 <solver.devices:{device | <device-members(solver, device)><\n>}; separator="">
 >>
 
+// A chain's first device is its arm. Its class holds pos_msr, vel_msr, eff_msr, pos_cmd, eff_cmd
+// and ctrl_mode, and names its Mode, kTorque and kPosition.
+arm-name(solver) ::= "<device-name(solver, first(solver.devices))>"
+
 world-chain-port-address(solver, index) ::= <<
-world_ports{.position = &robot.kinova_<solver.runtime.id>.pos_msr[<index>], .velocity = &robot.kinova_<solver.runtime.id>.vel_msr[<index>], .effort = &robot.kinova_<solver.runtime.id>.eff_msr[<index>], .effort_cmd = &robot.kinova_<solver.runtime.id>.eff_cmd[<index>], .position_cmd = &robot.kinova_<solver.runtime.id>.pos_cmd[<index>]\}
+world_ports{.position = &robot.<arm-name(solver)>.pos_msr[<index>], .velocity = &robot.<arm-name(solver)>.vel_msr[<index>], .effort = &robot.<arm-name(solver)>.eff_msr[<index>], .effort_cmd = &robot.<arm-name(solver)>.eff_cmd[<index>], .position_cmd = &robot.<arm-name(solver)>.pos_cmd[<index>]\}
 >>
 
 // off-chain joints are the gripper's, in radians; raw device units stay in the device update
@@ -99,48 +101,23 @@ wrench-raw(solver, out) ::= <<
 >>
 
 // A runtime only read has no mode and is held in position.
-kinova-ctrl-mode ::= [
-    "torque": "ROBIF2B_CTRL_MODE_FORCE",
-    default: "ROBIF2B_CTRL_MODE_POSITION"
+arm-ctrl-mode ::= [
+    "torque": "kTorque",
+    default: "kPosition"
 ]
 
-// The driver's update switches every actuator when ctrl_mode changes.
-runtime-ctrl-mode-type() ::= "enum robif2b_ctrl_mode"
-runtime-ctrl-mode-address(solver) ::= "&robot.kinova_<solver.runtime.id>.ctrl_mode"
-runtime-ctrl-mode(mode) ::= "<kinova-ctrl-mode.(mode)>"
+arm-class(device) ::= "<device.cpp_class>"
+runtime-ctrl-mode-type(solver) ::= "<arm-class(first(solver.devices))>::Mode"
+runtime-ctrl-mode-address(solver) ::= "&robot.<arm-name(solver)>.ctrl_mode"
+runtime-ctrl-mode(solver, mode) ::= "<arm-class(first(solver.devices))>::<arm-ctrl-mode.(mode)>"
 
 robot-state-init(solver) ::= <<
-<if(solver.runtime.owner)>    robot.kinova_<solver.runtime.id>.ctrl_mode = <kinova-ctrl-mode.(solver.runtime.command_mode)>;
+<if(solver.runtime.owner)>    robot.<arm-name(solver)>.ctrl_mode = <runtime-ctrl-mode(solver, solver.runtime.command_mode)>;
 <endif>
 >>
 
-// kinds with nothing to emit fall through to this default
-device-nothing(solver, device) ::= <<>>
-
-device-io-member-impl ::= [
-    "RobotiqFT300s": "device-io-member-RobotiqFT300s",
-    default: "device-nothing"
-]
-
 chain-device-members(solver) ::= <<
-<solver.devices:{device | <({<device-io-member-impl.(device.kind)>})(solver, device)>}; separator="">
->>
-
-device-io-member-RobotiqFT300s(solver, device) ::= <<
-    int ft_<device.drives>_bias_samples = 0;
-    double ft_<device.drives>_bias_max_drift = 0.0;
-    // What hangs off the sensor, in its frame: the tare predicts this weight at every pose.
-    KDL::RigidBodyInertia ft_<device.drives>_load = KDL::RigidBodyInertia::Zero();
->>
-
-device-io-assign-impl ::= [
-    "RobotiqFT300s": "device-io-assign-RobotiqFT300s",
-    default: "device-nothing"
-]
-
-device-io-assign-RobotiqFT300s(solver, device) ::= <<
-    robot.ft_<device.drives>_bias_samples = motion_spec::config::bias_samples(robot.config, "<device.config_key>");
-    robot.ft_<device.drives>_bias_max_drift = motion_spec::config::bias_max_drift(robot.config, "<device.config_key>");
+<solver.devices:{device | <device-io-member(solver, device)>}; separator="">
 >>
 
 robot-chain(solver) ::= <<
@@ -173,7 +150,7 @@ world-configure(resources, scene, config_path, ros) ::= <<
 <robot-chain(solver)>
 
 <robot-assign(solver)>
-<if(solver.runtime.owner)><solver.devices:{device | <({<device-io-assign-impl.(device.kind)>})(solver, device)>}; separator=""><endif>
+<if(solver.runtime.owner)><solver.devices:{device | <device-io-assign(solver, device)>}; separator=""><endif>
 }; separator="\n">
 <if(resources.by_kind.mobile_base)>
 
@@ -181,8 +158,7 @@ world-configure(resources, scene, config_path, ros) ::= <<
 <endif>
 >>
 
-// A chain's first device is its arm. Arms start last, so no other device can fail to start while
-// one is live, and stop first.
+// Arms start last, so no other device can fail to start while one is live, and stop first.
 world-activate(resources) ::= <<
 <if(resources.by_kind.mobile_base)>
 <base-configure()>
@@ -236,17 +212,8 @@ world-deactivate(resources) ::= <<
 <endif>
 >>
 
-device-telemetry-sample-impl ::= [
-    "RobotiqFT300s": "device-telemetry-sample-RobotiqFT300s",
-    default: "device-nothing"
-]
-
-device-telemetry-sample-RobotiqFT300s(solver, device) ::= <<
-        _telemetry.device_sample(<device.health_index>, robot.ft_<device.drives>.seq, robot.ft_<device.drives>.valid);
->>
-
 app-chain-telemetry-sample(serial_chain_solvers) ::= <<
-<serial_chain_solvers:{solver | <if(solver.runtime.owner)><solver.devices:{device | <({<device-telemetry-sample-impl.(device.kind)>})(solver, device)>}; separator=""><endif>}; separator="">
+<serial_chain_solvers:{solver | <if(solver.runtime.owner)><solver.devices:{device | <device-telemetry-sample(solver, device)>}; separator=""><endif>}; separator="">
 >>
 
 world-cleanup(resources, scene) ::= <<
@@ -282,7 +249,7 @@ config-connections(resources) ::= <<
 config-field-type ::= ["str": "std::string", "int": "int", "float": "double", "list[int]": {std::vector\<int>}]
 config-field-reader ::= ["str": "required_string", "int": "required_int", "list[int]": "required_ints"]
 
-// CONFIG is the device's config dataclass in backends/device.py.
+// CONFIG is the config dataclass the device's class names.
 config-device(config) ::= <<
 struct <config.name> {
     <config.fields:{field | <config-field-type.(field.type)> <field.name>{<field.default>\};}; separator="\n">

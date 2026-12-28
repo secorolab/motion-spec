@@ -4,7 +4,7 @@
 backend-name() ::= "mj_kdl"
 
 cmake-languages() ::= "CXX"
-cmake-find() ::= "find_package(mj_kdl_wrapper 0.6.0 REQUIRED CONFIG COMPONENTS render viewer)"
+cmake-find(resources) ::= "find_package(mj_kdl_wrapper 0.6.0 REQUIRED CONFIG COMPONENTS render viewer)"
 cmake-link(resources) ::= <<
     mj_kdl_wrapper::mj_kdl_wrapper
     mj_kdl_wrapper::render
@@ -36,7 +36,7 @@ world-port ::= [
 ]
 
 // for a platform with no chain; with one, the header guard makes this include free
-mobile-base-driver-include() ::= <<
+mobile-base-driver-include(resources) ::= <<
 #include \<mj_kdl_wrapper/mj_kdl_wrapper.hpp\>
 >>
 
@@ -69,10 +69,6 @@ solver-run-finalize(solver, motion_driver) ::= <<
         robot.<solver.id>_state.tau_ctrl);
 >>
 
-// The drive torque the torque actuators actually produced (qfrc_actuator), after MuJoCo's clamp.
-estimator-tau(solver) ::= "*robot.ports_<solver.runtime.id>[i].effort"
-joint-effort(solver, index) ::= "*robot.ports_<solver.runtime.id>[<index>].effort"
-
 robot-driver-include(solver, resources) ::= <<
 #include \<mj_kdl_wrapper/mj_kdl_wrapper.hpp\>
 >>
@@ -81,6 +77,7 @@ robot-manipulator-members() ::= <<
     mj_kdl::Robot *robot = nullptr;
 >>
 
+// The effort is what the torque actuators produced (qfrc_actuator), after MuJoCo's clamp.
 world-chain-port-address(solver, index) ::= <<
 world_ports{.position = &robot.mj_<solver.runtime.id>.jnt_pos_msr[<index>], .velocity = &robot.mj_<solver.runtime.id>.jnt_vel_msr[<index>], .effort = &robot.mj_<solver.runtime.id>.jnt_trq_msr[<index>], .effort_cmd = &robot.mj_<solver.runtime.id>.jnt_trq_cmd[<index>], .position_cmd = &robot.mj_<solver.runtime.id>.jnt_pos_cmd[<index>]\}
 >>
@@ -179,9 +176,9 @@ robot-init(solver, scene) ::= <<
 ctrl-mode(solver) ::= "<mj-ctrl-mode.(solver.runtime.command_mode)>"
 
 // update() switches the arm when ctrl_mode changes, before it applies the new mode's command.
-runtime-ctrl-mode-type() ::= "mj_kdl::CtrlMode"
+runtime-ctrl-mode-type(solver) ::= "mj_kdl::CtrlMode"
 runtime-ctrl-mode-address(solver) ::= "&robot.mj_<solver.runtime.id>.ctrl_mode"
-runtime-ctrl-mode(mode) ::= "mj_kdl::CtrlMode::<mj-ctrl-mode.(mode)>"
+runtime-ctrl-mode(solver, mode) ::= "mj_kdl::CtrlMode::<mj-ctrl-mode.(mode)>"
 
 // A runtime only read has no mode and is held by its position servos.
 mj-ctrl-mode ::= [

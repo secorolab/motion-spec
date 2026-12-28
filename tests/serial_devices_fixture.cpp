@@ -167,18 +167,18 @@ void check_gripper() {
     device.config.gripper_speed_pct = 0.0;
     device.config.gripper_force_pct = 100.0;
     expect(device.configure() && device.activate(), "the gripper did not start");
-    expect(std::fabs(device.pos_rad - 0.8 * 100 / 255.0) < 1e-12, "wrong position");
-    expect(device.cmd_rad == device.pos_rad, "not commanded to where it is");
+    expect(std::fabs(device.gripper_pos_rad - 0.8 * 100 / 255.0) < 1e-12, "wrong position");
+    expect(device.gripper_cmd_rad == device.gripper_pos_rad, "not commanded to where it is");
     {
         const std::lock_guard lock(gripper);
         expect(requests.front() == 100, "the first request moved the gripper");
     }
 
     const auto reaches = [&](double command, double at) {
-        device.cmd_rad = command;
+        device.gripper_cmd_rad = command;
         return eventually([&] {
             expect(device.exchange(), "a healthy gripper failed");
-            return std::fabs(device.pos_rad - at) < 1e-12;
+            return std::fabs(device.gripper_pos_rad - at) < 1e-12;
         });
     };
     expect(reaches(2.0, 0.8), "a command past the stroke is not clamped");

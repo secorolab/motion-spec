@@ -25,6 +25,7 @@ from rdflib.namespace import DCTERMS, PROV, RDF, SDO, SSN
 from scene_dsl.rdf_parser.mappings import get_model_mappings
 
 from motion_spec.backends import BACKENDS
+from motion_spec.backends.device import known_devices
 from motion_spec.rdf_parser import quantities
 from motion_spec.rdf_parser.model import local_name, reader
 
@@ -131,7 +132,7 @@ def read_platform(model) -> dict:
         )
     reject_scene_objects_on_hardware(model)
     kinds_by_element = device_kinds(model)
-    driven = BACKENDS[platform["backend"]].devices
+    driven = known_devices()
     for element, kinds in kinds_by_element.items():
         for kind in kinds:
             if kind not in driven:
@@ -353,7 +354,8 @@ def ros_joint_states(config: dict, serial_chains) -> dict | None:
                 {
                     "name": f"{solver.runtime.prefix}{joint.name}",
                     "position": by_channel["q"][index],
-                    "velocity": by_channel["qd"][index],
+                    # None where the arm does not measure it
+                    "velocity": by_channel.get("qd", {}).get(index),
                     "effort": by_channel["tau_ctrl"][index],
                 }
             )

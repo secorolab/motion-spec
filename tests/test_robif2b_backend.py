@@ -22,7 +22,7 @@ from motion_spec.rdf_parser.ir import generate_ir
 from motion_spec.rdf_parser.runtime import split_gripper_outputs
 from motion_spec.setup import find_stst
 
-TEMPLATES = Path(__file__).resolve().parents[1] / "src" / "motion_spec" / "templates"
+PLUGINS = Path(__file__).resolve().parents[1] / "src" / "motion_spec" / "plugins"
 
 
 def test_a_commanded_joint_position_reaches_each_route_as_that_devices_units(tmp_path) -> None:
@@ -55,7 +55,7 @@ def test_a_commanded_joint_position_reaches_each_route_as_that_devices_units(tmp
         "}\n"
     )
     binary = tmp_path / "gripper"
-    include = f"-I{TEMPLATES / 'backend' / 'robif2b'}"
+    include = f"-I{PLUGINS / 'robotiq_2f85'}"
     subprocess.run(
         [compiler, "-std=c++20", "-O0", include, str(source), "-o", str(binary)], check=True
     )

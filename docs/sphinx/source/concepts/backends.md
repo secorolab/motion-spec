@@ -28,9 +28,10 @@ This is from
                 }
 ```
 
-Each agent or sensor of the scene is bound to a device kind. The program drives
-the devices through [robif2b](https://github.com/secorolab/robif2b). The device
-kinds are:
+Each agent or sensor of the scene is bound to a device kind. The kinds below
+come with motion-spec and are driven through
+[robif2b](https://github.com/secorolab/robif2b); an installed package can
+[add more](../contributors/backend.md#5-new-devices).
 
 - `KinovaGen3`: a Kinova Gen3 arm;
 - `KinovaGen3-2F85`: the arm with a Robotiq 2F-85 gripper attached, as one
